@@ -11,85 +11,54 @@ import { strengthGuardrailsForPrompt, strengthProgressionPlan } from "./strength
 import { percent, STRENGTH_LIMITS } from "./strength-limits";
 import { STRENGTH_PHASE_LIMITS, strengthPhaseForPrompt } from "./strength-phase";
 
-// The strength planner skill and its progression policy, from where the proxy
-// loads them (server.ts).
+// The strength planner skill, from where the proxy loads it (server.ts), and
+// its limits reference for use without the app's data.
 const ROOT = join(process.cwd(), "src", "coach", "skills", "fitness-coach-planner");
-const TEXTS: Array<[file: string, text: string]> = [
-  ["SKILL.md", readFileSync(join(ROOT, "SKILL.md"), "utf8")],
-  ["progression-policy.md", readFileSync(join(ROOT, "references", "progression-policy.md"), "utf8")]
-];
+const SKILL = readFileSync(join(ROOT, "SKILL.md"), "utf8");
+const LIMITS = readFileSync(join(ROOT, "references", "limits.md"), "utf8");
 
-// Plan-owner decision: free text never lowers the session minimum; logged pain
-// (4 or more) does, through readiness.
-test("the strength skill lowers the session minimum for logged pain, never for a pain note", () => {
-  for (const [file, text] of TEXTS) {
-    assert.ok(!/with a pain note/i.test(text), `${file}: a pain note does not lower the minimum`);
-    assert.match(text, /logged pain/i, file);
-  }
-});
-
-// The readiness ladder, assessment, session budget, exposures and ladders the
-// proxy enforces (14 Nov audit), stated in the skill and the policy with the
-// code's numbers; the contradicted old rules are gone.
-test("the strength skill and policy state the readiness ladder, due tests, budget and exposures the proxy enforces", () => {
-  const { responseDays, hardSetRatio, hardSetCutUpTo } = STRENGTH_PHASE_LIMITS.overreaching;
+// The app's request carries the computed limits; limits.md states them for use
+// without that data (Codex, ChatGPT). It must keep the code's numbers.
+test("the strength limits reference carries the code's numbers", () => {
+  const { workingCapRatio: cap, sessionBudgetRatio: budget, maxHardSessions } = STRENGTH_LIMITS;
+  const { overreaching, recovery, race, postRace } = STRENGTH_PHASE_LIMITS;
   const rest = ASSESSMENT_LIMITS.restBetweenTestsMinutes;
-  for (const [file, text] of TEXTS) {
-    const ladder = ["calibrate", "overreaching", "recovery_needed"].map((word) => text.indexOf(word));
-    assert.ok(ladder.every((index) => index >= 0), `${file}: names calibrate, overreaching and recovery_needed`);
-    for (const expected of [
-      `${EFFORT_LIMITS.abovePlanLogs} of the last ${EFFORT_LIMITS.window}`,
-      `within ${EFFORT_LIMITS.coSignalDays} days`,
-      `${EFFORT_LIMITS.persistentLogs} of the last ${EFFORT_LIMITS.window}`,
-      `${responseDays.min}-${responseDays.max} days`,
-      `${percent(1 - hardSetRatio)}-${percent(hardSetCutUpTo)}%`,
-      `${ASSESSMENT_LIMITS.dueAfterDays} days`,
-      `${ASSESSMENT_LIMITS.blockedDueAfterDays} days`,
-      `last ${STRENGTH_PHASE_LIMITS.recovery.testDays} days`,
-      `${rest.min}-${rest.max} min`,
-      `${STRENGTH_LIMITS.sessionBudgetRatio.pullUps.toFixed(1)}x`,
-      `${STRENGTH_LIMITS.sessionBudgetRatio.pushUps.toFixed(1)}x`,
-      `at least ${STRENGTH_LIMITS.minSessionsPerGoalExercise} sessions`
-    ]) {
-      assert.ok(text.includes(expected), `${file} should say: ${expected}`);
-    }
-    for (const gone of ["reduce as needed", "keep one high-rep", "instead of longer holds", "near-max (RPE 9+) on planned work"]) {
-      assert.ok(!text.includes(gone), `${file} no longer says: ${gone}`);
-    }
-  }
-  const [, skill] = TEXTS[0];
-  for (const field of ["assessment.protocol", "formStandard", `${rest.min}-${rest.max} minutes`]) {
-    assert.ok(skill.includes(field), `SKILL.md's test protocol names ${field}`);
-  }
-  for (const field of ["strengthGuardrails.assessment", "testDayOffsets", "sessionBudget", "goalExposures", "readiness.calibration", "`reduce`", "two push-up goal days", "two plank holds a week", "two pull-up volume days"]) {
-    assert.ok(skill.includes(field), `SKILL.md names ${field}`);
+  for (const expected of [
+    `| ${percent(cap.pullUps)}% of best | ${percent(cap.pushUps)}% of best | ${percent(cap.plankSeconds)}% of best |`,
+    `| ${budget.pullUps.toFixed(1)}x best | ${budget.pushUps.toFixed(1)}x best | ${budget.plankSeconds.toFixed(1)}x best |`,
+    `at least ${percent(STRENGTH_LIMITS.usefulFloorRatio)}% of the best`,
+    `${STRENGTH_LIMITS.normalWeekGoalSets}-${STRENGTH_LIMITS.goalSets.max} sets`,
+    `at least ${STRENGTH_LIMITS.minSessions.normalWeek} strength sessions`,
+    `in at least ${STRENGTH_LIMITS.minSessionsPerGoalExercise} sessions`,
+    `At most ${maxHardSessions.withRunning} hard sessions beside running, ${maxHardSessions.strengthOnly} without`,
+    `more than ${STRENGTH_LIMITS.maxConsecutiveHardDays} consecutive days`,
+    `After ${STRENGTH_LIMITS.missedSessionsLowerMinimum} or more missed sessions in 14 days`,
+    `due ${ASSESSMENT_LIMITS.dueAfterDays} days after the last one, or ${ASSESSMENT_LIMITS.blockedDueAfterDays} days when progress is stuck, and never sooner than ${ASSESSMENT_LIMITS.spacingDays} days`,
+    `${rest.min}-${rest.max} minutes between exercises`,
+    `last ${SEASON_LIMITS.phaseUntilDays.taper} days before a race or in the ${ASSESSMENT_LIMITS.postRaceNoTestDays} days after it`,
+    `${EFFORT_LIMITS.abovePlanLogs} of the last ${EFFORT_LIMITS.window} sessions`,
+    `within ${EFFORT_LIMITS.coSignalDays} days`,
+    `${overreaching.responseDays.min}-${overreaching.responseDays.max} days: hold or one step back`,
+    `at most ${percent(overreaching.hardSetRatio)}% of the usual hard sets`,
+    `At most ${percent(recovery.hardSetRatio)}% of the usual hard sets, ${recovery.maxHardSessions} hard session, ${STRENGTH_LIMITS.goalSets.min}-${recovery.maxGoalSets} sets`,
+    `only on the last ${recovery.testDays} days`,
+    `Last ${race.lightWithinDays} days before a race`,
+    `nothing hard in the last ${race.noHardWithinDays} days`,
+    `Days 1-${postRace.noHardThroughDay} after a race`,
+    `Days ${postRace.noHardThroughDay + 1}-${postRace.atMostHardThroughDay} after a race`
+  ]) {
+    assert.ok(LIMITS.includes(expected), `limits.md should say: ${expected}`);
   }
 });
 
-// Spec review fixes, stated with the code's numbers: the overreaching hard-set
-// cap, the budget giving way on second blocks, the end of a calibration, the
-// taper phase versus the 10-day strength taper, post-race days per day, and
-// the session maximum around the rest day.
-test("the strength skill and policy state the spec-review rules", () => {
-  const { hardSetRatio, maxFreeGoalSets } = STRENGTH_PHASE_LIMITS.overreaching;
-  for (const [file, text] of TEXTS) {
-    for (const expected of [
-      `${Math.round(hardSetRatio * 100)}% of the last loading week`,
-      `at most ${maxFreeGoalSets} sets`,
-      "light technique work",
-      "done as planned",
-      "clearly more than planned",
-      `last ${SEASON_LIMITS.phaseUntilDays.taper} days before the race`,
-      `last ${STRENGTH_PHASE_LIMITS.race.lightWithinDays} days`,
-      `post-race days 1-${ASSESSMENT_LIMITS.postRaceNoTestDays}`
-    ]) {
-      assert.ok(text.includes(expected), `${file} should say: ${expected}`);
-    }
-    assert.ok(!text.includes("overreaching week cannot be all light") && !/all-light week in a normal, maintenance or overreaching week/.test(text), `${file}: an all-light overreaching week is allowed`);
-  }
-  const [, skill] = TEXTS[0];
-  for (const field of ["maxSessionsThisWeek", "strengthGuardrails.overreaching", "top block of each goal exercise"]) {
-    assert.ok(skill.includes(field), `SKILL.md names ${field}`);
+// A capable model plans worse when every computed limit is repeated as prose:
+// the skill holds judgement, the request holds the limits.
+test("the strength skill stays short and leaves the computed limits to the request", () => {
+  assert.ok(SKILL.length < 9_000, `SKILL.md is ${SKILL.length} characters`);
+  assert.match(SKILL, /`outputRules` with `strengthGuardrails`/);
+  assert.match(SKILL, /Notes and flags never waive a limit/);
+  for (const computed of ["maxSetsOnTopTarget", "allowedTopTarget", "sessionBudget", "hardSetCap", "42 days"]) {
+    assert.ok(!SKILL.includes(computed), `SKILL.md repeats a computed limit: ${computed}`);
   }
 });
 
@@ -145,39 +114,6 @@ function recoveryRule(): string {
   return phase.recoveryWeek.rule;
 }
 
-// Task 8: upper-body goal work never enters maintenance (running load, hard
-// runs and the weeks after a race never hold it or lower the 3-session
-// minimum), and the days after a race cap strength effort per day. The skill
-// and policy say so with the code's numbers; the old maintenance wording is gone.
-test("the strength skill and policy drop the upper-body maintenance week and state the post-race rule", () => {
-  const { noHardThroughDay, atMostHardThroughDay } = STRENGTH_PHASE_LIMITS.postRace;
-  for (const [file, text] of TEXTS) {
-    for (const gone of [
-      "the two weeks after the race",
-      "2 in a heavy running week",
-      "strengthGuardrails.maintenance",
-      "maintenance.allowed",
-      "`Maintenance`",
-      "maintenance weeks included",
-      "normal or maintenance week",
-      "running load is the priority and blocks a safe strength increase"
-    ]) {
-      assert.ok(!text.includes(gone), `${file} no longer says: ${gone}`);
-    }
-    for (const expected of [
-      `${STRENGTH_LIMITS.minSessions.normalWeek} strength sessions`,
-      `post-race days 1-${noHardThroughDay}`,
-      `days ${noHardThroughDay + 1}-${atMostHardThroughDay}`,
-      `from day ${atMostHardThroughDay + 1}`,
-      "never holds upper-body progression"
-    ]) {
-      assert.ok(text.includes(expected), `${file} should say: ${expected}`);
-    }
-  }
-  const [, skill] = TEXTS[0];
-  assert.ok(skill.includes("phase.postRace"), "SKILL.md names phase.postRace");
-});
-
 // Task 8: the planner cannot prescribe heavy leg strength or plyometrics yet
 // (Part 2), so the coach read no longer promises them.
 test("the coach read reference points make no heavy-strength or plyometrics claim", () => {
@@ -187,70 +123,4 @@ test("the coach read reference points make no heavy-strength or plyometrics clai
       assert.ok(!/1RM|plyometric|ultra build/i.test(point), `${weekStart}: ${point}`);
     }
   }
-});
-
-// Final review item 1: repeated misses open the hold band down to the useful
-// floor, never below it; the skill and the policy say exactly that, with the
-// code's ratio, and no longer offer a larger change.
-test("the strength skill and policy say missed sessions lower the target only down to the useful floor", () => {
-  const floor = `down to the useful floor (${percent(STRENGTH_LIMITS.usefulFloorRatio)}% of the current best), never below it`;
-  for (const [file, text] of TEXTS) {
-    assert.ok(text.includes(floor), `${file} should say: ${floor}`);
-    assert.ok(!text.includes("open a larger change"), `${file} no longer says: open a larger change`);
-  }
-});
-
-// Final review item 3: the useful floor applies from a best of 2 reps (the
-// plank from 10 s); the skill and the policy state where it starts.
-test("the strength skill and policy say where the useful floor starts", () => {
-  const { usefulFloorFromBest } = STRENGTH_LIMITS;
-  assert.equal(usefulFloorFromBest.pullUps, usefulFloorFromBest.pushUps, "one rep threshold for pull-ups and push-ups");
-  const expected = `from a best of ${usefulFloorFromBest.pushUps} reps (the plank from ${usefulFloorFromBest.plankSeconds} s)`;
-  for (const [file, text] of TEXTS) assert.ok(text.includes(expected), `${file} should say: ${expected}`);
-});
-
-// Final review item 2: an exposure is useful work at the useful floor (or a
-// test); the prompt rule, the skill and the policy all say so.
-test("the exposure rule says work below the useful floor does not count", () => {
-  const context = buildCoachContext({
-    model: "test-model", baseline: { pullUps: 8, pushUps: 40, plankSeconds: 90 }, goals: { pullUps: 20, pushUps: 100, plankSeconds: 300 },
-    profileNotes: "", weekStart: "2026-11-16T00:00:00Z", weeklySessions: 3, trainingDays: [], trainingDayOffsets: [], equipment: ["pullUpBar"],
-    targetDate: "2027-11-01T00:00:00Z", plannedSessions: [], trainingLogs: []
-  }, new Date("2026-11-16T01:30:00Z"));
-  const rule = (strengthGuardrailsForPrompt(context) as { goalExposures: { rule: string } }).goalExposures.rule;
-  assert.ok(rule.includes("progression.<metric>.usefulFloor") && rule.includes("below the useful floor"), rule);
-  for (const [file, text] of TEXTS) {
-    assert.ok(text.includes("work below the useful floor do not count"), `${file} should say: work below the useful floor do not count`);
-  }
-});
-
-// Final review item 5: the taper pause is judged per planned day.
-test("the strength texts say the taper pause is judged per day", () => {
-  const context = buildCoachContext({
-    model: "test-model", baseline: { pullUps: 8, pushUps: 40, plankSeconds: 90 }, goals: { pullUps: 20, pushUps: 100, plankSeconds: 300 },
-    profileNotes: "", weekStart: "2026-11-16T00:00:00Z", weeklySessions: 3, trainingDays: [], trainingDayOffsets: [], equipment: ["pullUpBar"],
-    targetDate: "2027-11-01T00:00:00Z", plannedSessions: [], trainingLogs: []
-  }, new Date("2026-11-16T01:30:00Z"));
-  const expected = "a week that starts before the taper takes no test on its days inside it";
-  const rule = (strengthGuardrailsForPrompt(context) as { assessmentRule: string }).assessmentRule;
-  assert.ok(rule.includes(expected), rule);
-  for (const [file, text] of TEXTS) assert.ok(text.includes(expected), `${file} should say: ${expected}`);
-});
-
-// Final review item 8: the set range names the phase maximum.
-test("the strength texts state the lighter weeks' set maximum", () => {
-  const { recovery, race } = STRENGTH_PHASE_LIMITS;
-  assert.equal(recovery.maxGoalSets, race.maxGoalSets, "one maximum for both lighter weeks");
-  const expected = `${STRENGTH_LIMITS.goalSets.min}-${recovery.maxGoalSets} in a planned recovery week or the race taper`;
-  for (const [file, text] of TEXTS) {
-    assert.ok(text.includes(expected), `${file} should say: ${expected}`);
-    assert.ok(!text.includes("2-6 in a planned recovery week"), `${file} no longer says: 2-6 in a planned recovery week`);
-  }
-});
-
-// The last gap of the final review: a session's goal work at medium effort or
-// harder below the useful floor is raised to it (clampWeeklyPlan).
-test("the strength texts say a session's medium-or-harder goal work below the useful floor is raised to it", () => {
-  const expected = "a session whose goal work of an exercise is all below the useful floor at medium effort or harder has its top block raised to the floor";
-  for (const [file, text] of TEXTS) assert.ok(text.includes(expected), `${file} should say: ${expected}`);
 });

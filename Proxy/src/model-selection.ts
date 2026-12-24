@@ -1,8 +1,22 @@
-export const defaultCoachModel = "gpt-6.1-sol";
+export const defaultCoachModel = "gpt-6.3-astra";
 
 // Models the proxy will spend the OpenAI key on: the default plus the app's
 // model catalog. COACH_ALLOWED_MODELS (comma-separated) replaces this list.
-const builtInAllowedModels = [defaultCoachModel, "gpt-5.5", "gpt-5-mini"];
+const builtInAllowedModels = [defaultCoachModel, "gpt-6.1-sol", "gpt-5.5", "gpt-5-mini"];
+
+const reasoningEfforts = ["low", "medium", "high", "xhigh", "max"];
+
+/**
+ * How hard the coach thinks about a plan, a coach read or a chat answer:
+ * medium. COACH_REASONING_EFFORT overrides it; "off" leaves the parameter out. Older mini models stop at "high".
+ */
+export function coachReasoning(model: string, env: NodeJS.ProcessEnv = process.env): { effort: string } | undefined {
+  const configured = (env.COACH_REASONING_EFFORT ?? "").trim().toLowerCase();
+  if (configured === "off" || !/^(gpt-5|gpt-6|o\d)/i.test(model)) return undefined;
+  const effort = reasoningEfforts.includes(configured) ? configured : "medium";
+  const stopsAtHigh = /mini|nano|^o\d/i.test(model);
+  return { effort: stopsAtHigh && (effort === "xhigh" || effort === "max") ? "high" : effort };
+}
 
 type OpenAIModelListItem = {
   id?: unknown;

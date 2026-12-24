@@ -14,7 +14,7 @@ test("parses a chat payload into a coach request and normalized turns", () => {
     messages: [...question, { role: "coach", text: " Rest. ", createdAt: "2026-06-28T12:00:00Z" }, { role: "user", text: "Why?" }]
   });
 
-  assert.equal(parsed.request.model, "gpt-6.1-sol");
+  assert.equal(parsed.request.model, "gpt-6.3-astra");
   assert.deepEqual(parsed.messages.map((message) => message.text), ["What should I do today?", "Rest.", "Why?"]);
   assert.equal(parsed.messages[1].createdAt, "2026-06-28T12:00:00Z");
 });
@@ -72,7 +72,7 @@ test("turns a context-builder crash on bad input into a client error, and rethro
 });
 
 test("plan and coach-read bodies give client errors for invalid JSON or a malformed request", () => {
-  assert.equal(parseCoachRequestBody(JSON.stringify(chatRequest())).model, "gpt-6.1-sol");
+  assert.equal(parseCoachRequestBody(JSON.stringify(chatRequest())).model, "gpt-6.3-astra");
   for (const [body, pattern] of [
     ["{\"baseline\":", /valid JSON/],
     ["", /request body is required/],

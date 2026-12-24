@@ -232,7 +232,7 @@ test("scheduler waits for nextRetryAt before retrying (S8b)", async (t) => {
 });
 
 test("scheduler recovers a user stuck in generating after a restart (S8c)", async (t) => {
-  const { store, cleanup } = await testStore(() => new Date("2026-06-13T11:31:00Z"));
+  const { store, cleanup } = await testStore(() => new Date("2026-06-13T11:46:00Z"));
   t.after(cleanup);
   await decide(store, "manual", requestFixture(), new Date("2026-06-13T11:00:00Z"));
   assert.equal((await store.read()).users["user-1"].status, "generating");
@@ -247,9 +247,9 @@ test("scheduler recovers a user stuck in generating after a restart (S8c)", asyn
 });
 
 test("scheduler leaves a generation that is still running alone (S8c)", async (t) => {
-  // 25 minutes in: past the old 15-minute cutoff, but a generation can make
-  // four OpenAI calls of up to five minutes each, so it may still be live.
-  const { store, cleanup } = await testStore(() => new Date("2026-06-13T11:25:00Z"));
+  // 44 minutes in: a generation can make four OpenAI calls of up to ten
+  // minutes each, so it may still be live.
+  const { store, cleanup } = await testStore(() => new Date("2026-06-13T11:44:00Z"));
   t.after(cleanup);
   await decide(store, "manual", requestFixture(), new Date("2026-06-13T11:00:00Z"));
 
@@ -357,7 +357,7 @@ async function testStore(now?: () => Date): Promise<{ store: AutoPlanStore; clea
 function requestFixture(overrides: Partial<CoachRequest> = {}): CoachRequest {
   return {
     userId: "user-1",
-    model: "gpt-6.1-sol",
+    model: "gpt-6.3-astra",
     baseline: { pullUps: 5, pushUps: 20, plankSeconds: 60 },
     goals: { pullUps: 10, pushUps: 40, plankSeconds: 180 },
     profileNotes: "",

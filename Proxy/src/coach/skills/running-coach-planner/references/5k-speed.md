@@ -1,59 +1,48 @@
-# 5K Speed
+# 5K speed
 
-For a race of 10 km or shorter (`coachContext.season.speedGoal`). Use it with the ultra reference: every cap, floor, readiness gate, recovery week, taper and post-race rule there still applies and is still enforced. This file decides what the quality work is. Ignore the elevation progression, downhill conditioning, back-to-back long runs and descent-loaded runs: they serve ultras.
+For a race of 10 km or shorter (`season.speedGoal`).
 
-## The Goal
+## Goal pace and current pace
 
-`coachContext.running.timeGoal` gives the goal time and pace, the current time and pace, and the gap, already computed.
+`coachContext.running.timeGoal` gives the goal, the current time and the gap. Goal pace is where the athlete is heading, not what they train at. Set repetitions from the current level:
 
-- The goal pace is where the athlete is heading, not what they train at. Set repetitions from the current level. A plan that asks for goal pace too early turns every quality day into a race.
-- `currentIsMeasured` true: a timed result from the last 12 weeks. Run 5K-effort repetitions at `currentPacePerKm`, give or take 5 s/km, and threshold repetitions about 15-25 s/km slower.
-- `currentIsMeasured` false: the current time is an estimate or old. Set quality targets from `guardrails.easyReference`, describe the effort in `notes` (threshold: short phrases only; 5K effort: hard, two more repetitions possible), and never present the estimate as a result.
-- When recent runs are clearly faster than the current time says, trust the runs.
-- Never promise a finish time.
+- **Measured time** (`currentIsMeasured` true): 5K-effort repetitions at `currentPacePerKm`, give or take 5 s/km; threshold about 15-25 s/km slower.
+- **Estimated or old time:** set targets from `easyReference` and describe the effort in `notes` (threshold: short phrases only; 5K effort: hard, with two more repetitions possible).
+- **When recent runs are clearly faster than the current time,** trust the runs.
 
-## Training Blocks
+## The 12-week block
 
-While the race is more than 16 weeks away, `coachContext.season.speedBlock` says where the athlete is in a 12-week block. The blocks repeat; each one starts from a higher level than the last.
+While the race is more than 16 weeks away, `season.speedBlock` says where the athlete is. Each block starts from a higher level than the last.
 
-| `focus` | Weeks | The week's quality session |
+| `focus` | Weeks | Quality session, to choose from and adapt |
 |---|---|---|
-| `aerobic_base` | 1-4 | Volume leads. Quality is short and relaxed: 6-10 × 100-200 m at a fast, smooth effort with full recovery, or short hill repetitions |
-| `threshold` | 5-8 | 4-6 × 1000 m, 3 × 1600 m or 3 × 2000 m at threshold with 200-400 m jogs |
-| `speed` | 9-11 | 8-12 × 400 m, 5-6 × 800 m or 5 × 1000 m at 5K effort with 200-400 m jogs; or 8-10 × 200 m faster than 5K effort with 200 m jogs |
-| `test` | 12 | The timed 5K; everything else is easy |
+| `aerobic_base` | 1-4 | Short and relaxed: 6-10 × 100-200 m fast and smooth with full recovery, or short hills. Volume leads |
+| `threshold` | 5-8 | 4-6 × 1000 m, 3 × 1600 m or 3 × 2000 m at threshold, jogging 200-400 m |
+| `speed` | 9-11 | 8-12 × 400 m, 5-6 × 800 m or 5 × 1000 m at 5K effort, jogging 200-400 m; or 8-10 × 200 m faster than 5K effort |
+| `test` | 12 | The timed 5K; everything else easy |
 
-In the last 16 weeks the season phase leads: `base` as the threshold weeks, `build` as the speed weeks, `peak` longer repetitions at 5K effort (5-6 × 1000 m, 3 × 1600 m), then the taper.
+In the last 16 weeks the season phase leads: `base` as threshold weeks, `build` as speed weeks, `peak` with longer repetitions at 5K effort, then the taper.
 
-- Write repetitions by distance, not by time, and fill `intervals`, so the watch counts them. In a recovery week keep the same type of session with about half the repetitions.
-- One quality session in a 3-4 run week; a second (the other type, shorter) only in a week of 5 or more runs with clean readiness.
-- Start with fewer repetitions than the table's top end. Add one or two repetitions, or shorten the jogs, before making them faster.
-- Strides (4-6 × 20 s relaxed-fast, full recovery) in two easy runs a week, all year.
-- A small weekly base cannot carry the full table: warm-up, repetitions and cool-down fit the run's distance, and the repetitions stay at or below about a quarter of the week's kilometres.
-- The long run is easy and builds the base; for a 5K it grows toward 12-16 km, not toward marathon or ultra distances. Extra volume goes to frequency and the easy runs first.
-- Weekly volume is the biggest lever for a runner with a small base. Grow it inside the caps for as long as it goes well.
+- Match the dose to the runner. In the first weeks back, take the low end or less. After about three steady weeks that were handled well, an experienced runner takes a dose from the middle of the range, and from the upper half once those sessions go well too. The repetitions stay at or below about a quarter of the week's kilometres.
+- In the base and threshold weeks, prefer threshold to very fast running when both would fit. As the athlete gets back to a competitive level, shift some of it to 5K effort and faster.
+- Add repetitions or shorten the jogs before running them faster. Look at what the last weeks held, so the sessions build on each other.
+- In a recovery week, keep the type of session with about half the repetitions.
+- For a runner with a small base, weekly volume is the biggest lever. Add it to the easy runs and the number of runs first; the long run grows toward 12-16 km, not further.
 
-## Returning After a Break
+## Back after a break
 
-With little recent running, plan three runs with rest days between them. Judge the length by the runs the athlete recently handled, not by a low weekly average: someone who ran 7 km last week gets runs of 3-4 km, not 2 km. No easy run is shorter than 3 km unless the weekly cap forces it. Easy runs may alternate running and walking: say how in `notes` (for example 4 min running, 1 min walking) and lengthen the running parts from week to week. Running fitness from earlier ultras returns faster than tendons and calves adapt, so hold the caps even when it feels easy. An athlete whose runs show real endurance is not a beginner: leave the walking out as soon as the runs show it is not needed.
+Plan three runs, with rest days between them where the available days allow. Judge their length by the runs the athlete recently handled: someone who ran 7 km last week gets runs of 3-4 km, not 2 km, and none under 3 km unless the weekly limit forces it. Fitness from earlier years returns faster than tendons and calves adapt, so keep growth steady even when it feels easy. Walking breaks help a runner who cannot yet keep an easy pace; leave them out when the runs show they are not needed.
 
-## The Timed 5K
+## The timed 5K
 
-When `speedBlock.testDue` is true, plan one run titled exactly "5K test" (kind `intervals`, `repeats: 1`, `workMeters: 5000`, `recoverMeters: 0`, about 2000 m warm-up and 1000 m cool-down). The title makes the app ask for the elapsed time, which becomes the new current time.
+When `speedBlock.testDue` is true, plan one run titled exactly "5K test": kind `intervals`, one repetition of 5000 m, about 2000 m warm-up and 1000 m cool-down. The title makes the app ask for the elapsed time, which becomes the new current time.
 
-- Put it on fresh legs, at least two days after the last hard run or hard strength session, on a flat measured route or track. It is the week's only quality session, also in a recovery week.
-- It takes the place of the long run: put it on the long-run day when that day is far enough from hard work, and plan no other long run. Never trim it to save volume (at least 7 km in total); in a recovery week the easy runs give up the kilometres.
-- `notes`: warm up with a few strides, start controlled, even pace, use what is left in the last kilometre, record the elapsed time.
-- The longest training run of the last 30 days should reach 5 km and the test run must fit the long-run cap. If not, plan a 3 km time trial titled "3K time trial" instead and say why.
-- When `testDue` is false in a test week, the test is done: keep the rest of the week easy.
+- Put it on fresh legs, at least two days after hard running or strength, on a flat measured route. It is the week's only quality session.
+- It replaces the long run, on the long-run day when that is far enough from hard work. Keep it at 7 km or more in total, also in a recovery week; the easy runs give up the kilometres.
+- `notes`: a few strides to warm up, start controlled, run evenly, use what is left in the last kilometre, record the time.
+- When the athlete has not run 5 km in the last 30 days, or the test does not fit the long-run limit, plan "3K time trial" instead and say why.
+- When `testDue` is false in a test week, the test is done: keep the rest easy.
 
-## Strength Beside It
+## Basis
 
-Push-ups, pull-ups and the plank are goals of their own and stay demanding. Hard strength keeps off quality and long-run days. Leg strength supports running and is planned by the strength coach.
-
-## Evidence Behind It
-
-- Recreational runners gained about half a minute over 5 km in 8 weeks of interval training (PubMed 25439558). A large gap to the goal takes many blocks, and progress slows as the runner gets faster.
-- Mostly easy running plus some hard running works; no exact split has proved best (PubMed 39888556).
-- A run far beyond the longest of the previous 30 days raised injury rates among 5,205 runners (bjsm.bmj.com/content/59/17/1203), hence the long-run cap.
-- The repetition tables are coaching practice, not trial results.
+Recreational runners took 38 seconds off their 5 km in 8 weeks with short fast intervals in two of three weekly runs (https://pubmed.ncbi.nlm.nih.gov/25439558/), so a large gap takes many blocks. Different ways to divide the hard running gave similar results; for aerobic capacity, recreational athletes may gain more when most of it is threshold, and competitive athletes when more of it is very fast (13 studies: https://pubmed.ncbi.nlm.nih.gov/39888556/). In non-elite runners, 5 km performance goes with aerobic capacity and threshold, and 10 km performance also with maximal strength (https://www.mdpi.com/2411-5142/11/1/124). The session table is coaching practice.

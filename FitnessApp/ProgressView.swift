@@ -3,6 +3,7 @@ import SwiftData
 import SwiftUI
 
 struct ProgressView: View {
+    @Environment(\.currentDay) private var today
     @Query(sort: \PerformanceLog.completedAt, order: .reverse) private var logs: [PerformanceLog]
     @Query(sort: \WorkoutSession.scheduledDate) private var sessions: [WorkoutSession]
     @Query private var ranks: [RankState]
@@ -33,7 +34,7 @@ struct ProgressView: View {
     }
 
     private var streakSnapshot: TrainingStreakSnapshot {
-        let computed = trainingStreakSnapshot(from: sessions)
+        let computed = trainingStreakSnapshot(from: sessions, now: today)
         if computed.best > 0 { return computed }
         return TrainingStreakSnapshot(current: rank.streak, best: rank.displayedBestStreak)
     }
@@ -53,7 +54,7 @@ struct ProgressView: View {
                 strengthGoals
                 // Only today's or yesterday's wellness reads as current
                 // readiness; older snapshots would mislead.
-                if let snapshot = freshReadinessSnapshot(from: snapshots) {
+                if let snapshot = freshReadinessSnapshot(from: snapshots, now: today) {
                     ReadinessCard(snapshot: snapshot, history: Array(snapshots.prefix(14)))
                 }
                 ConsistencyRow(streak: streakSnapshot, missedTrainingCount: missedTrainingCount)
@@ -120,6 +121,7 @@ struct ProgressView: View {
 /// The route's destination: race name, what it asks, and the weeks left on
 /// a yellow plate.
 private struct RaceHeader: View {
+    @Environment(\.currentDay) private var today
     var raceGoal: RaceGoal
 
     private var calendar: Calendar { Calendar.current }
@@ -128,7 +130,7 @@ private struct RaceHeader: View {
     private var daysToRace: Int {
         calendar.dateComponents(
             [.day],
-            from: calendar.startOfDay(for: Date()),
+            from: calendar.startOfDay(for: today),
             to: calendar.startOfDay(for: raceGoal.raceDate)
         ).day ?? 0
     }
@@ -196,6 +198,7 @@ private struct RaceHeader: View {
 /// Eight calendar weeks of running drawn like an elevation profile, with
 /// you marked on the current week and the trail running on to race day.
 private struct WeeklyDistanceCard: View {
+    @Environment(\.currentDay) private var today
     var runLogs: [RunLog]
     var sessions: [WorkoutSession] = []
     var raceGoal: RaceGoal?
@@ -211,7 +214,7 @@ private struct WeeklyDistanceCard: View {
 
     // Calendar weeks (Garmin convention), intentionally not the coach's rolling plan window.
     private var thisWeekInterval: DateInterval? {
-        calendar.dateInterval(of: .weekOfYear, for: Date())
+        calendar.dateInterval(of: .weekOfYear, for: today)
     }
 
     private var lastWeekInterval: DateInterval? {
@@ -222,7 +225,7 @@ private struct WeeklyDistanceCard: View {
     }
 
     private var longestRecentRunKm: Double {
-        let cutoff = calendar.date(byAdding: .weekOfYear, value: -6, to: calendar.startOfDay(for: Date())) ?? Date()
+        let cutoff = calendar.date(byAdding: .weekOfYear, value: -6, to: calendar.startOfDay(for: today)) ?? today
         return confirmedLogs
             .filter { $0.completedAt >= cutoff }
             .map(\.distanceKm)
@@ -264,7 +267,7 @@ private struct WeeklyDistanceCard: View {
 
     private var raceIsAhead: Bool {
         guard let raceGoal else { return false }
-        return calendar.startOfDay(for: raceGoal.raceDate) >= calendar.startOfDay(for: Date())
+        return calendar.startOfDay(for: raceGoal.raceDate) >= calendar.startOfDay(for: today)
     }
 
     private var yMax: Double {
@@ -564,6 +567,7 @@ private struct SummitGoalRow: View {
 // MARK: - Readiness
 
 private struct ReadinessCard: View {
+    @Environment(\.currentDay) private var today
     var snapshot: GarminDailySnapshot
     var history: [GarminDailySnapshot] = []
 
@@ -578,7 +582,7 @@ private struct ReadinessCard: View {
         return calendar.dateComponents(
             [.day],
             from: calendar.startOfDay(for: snapshot.date),
-            to: calendar.startOfDay(for: Date())
+            to: calendar.startOfDay(for: today)
         ).day ?? 0
     }
 

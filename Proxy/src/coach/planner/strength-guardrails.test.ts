@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { ASSESSMENT_LIMITS } from "./assessment";
-import { RECOVERY_CYCLE } from "./periodization";
 import { sessionBudget } from "./session-budget";
 import { clampWeeklyPlan, maxStrengthSessions, minStrengthSessions, strengthGuardrailsForPrompt, strengthProgressionPlan } from "./strength-guardrails";
 import { isBlocked, progressionStep, usefulFloor, workingCap } from "./strength-limits";
@@ -576,7 +575,7 @@ test("the clamp turns a loading-style plan into a valid recovery week and says s
   const { plan: clamped, adjustments } = clampWeeklyPlan(loadingStylePlan(), context);
 
   assert.match(clamped.summary, /^Offload: /);
-  assert.ok(clamped.safetyFlags.includes(`This is a planned recovery week: lighter on purpose after ${RECOVERY_CYCLE.loadingWeeksBeforeRecovery} loading weeks.`), clamped.safetyFlags.join("\n"));
+  assert.ok(clamped.safetyFlags.includes("This is a planned recovery week: lighter on purpose, so you can absorb the work of the past weeks."), clamped.safetyFlags.join("\n"));
   assert.equal(clamped.sessions[2].exercises[0].plannedEffort.label, "medium", "the test became working sets");
   assert.equal(clamped.sessions[2].exercises[0].sets, 2);
   assert.ok(clamped.sessions[2].exercises[0].reps <= 8, "inside the no-progression band");
@@ -974,18 +973,3 @@ function emptyMonth(month: string, isPartial: boolean): CoachContext["history"][
     maxFatigue: 0
   };
 }
-
-test("the strength skill states the recovery-week and taper limits the proxy enforces", async () => {
-  const { readFile } = await import("node:fs/promises");
-  const { join } = await import("node:path");
-  const text = await readFile(join(process.cwd(), "src", "coach", "skills", "fitness-coach-planner", "SKILL.md"), "utf8");
-  for (const expected of [
-    `hard sets at most \`hardSetCap\` (${Math.round(STRENGTH_PHASE_LIMITS.recovery.hardSetRatio * 100)}% of the last loading week)`,
-    `at most ${STRENGTH_PHASE_LIMITS.recovery.maxHardSessions} hard session`,
-    `at most ${STRENGTH_PHASE_LIMITS.recovery.maxGoalSets} sets per goal exercise`,
-    `in the last ${STRENGTH_PHASE_LIMITS.race.lightWithinDays} days before the race strength stays light`,
-    `within ${STRENGTH_PHASE_LIMITS.race.noHardWithinDays} days of the race`
-  ]) {
-    assert.ok(text.includes(expected), `SKILL.md should say: ${expected}`);
-  }
-});

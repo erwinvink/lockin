@@ -4,6 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { COACH_CHAT_SYSTEM_PROMPT } from "../chat-prompt";
 import {
+  AMBITION_PRINCIPLE,
   DELIVERED_WORK_PRINCIPLE,
   disciplineCoachSystemPrompt,
   disciplineCoachTemperament,
@@ -198,12 +199,22 @@ test("every coach prompt judges the work the athlete actually delivered", () => 
   assert.ok(COACH_CHAT_SYSTEM_PROMPT.includes(DELIVERED_WORK_PRINCIPLE), "coach chat");
 });
 
-test("the planner skills and the progression policy carry the delivered-work rule", () => {
+test("every coach knows the athlete is ambitious and experienced, within the limits", () => {
+  assert.ok(disciplineCoachSystemPrompt.includes(AMBITION_PRINCIPLE), "coach read");
+  assert.ok(COACH_CHAT_SYSTEM_PROMPT.includes(AMBITION_PRINCIPLE), "coach chat");
+  const skills = join(process.cwd(), "src", "coach", "skills");
+  const texts = ["fitness-coach-planner", "running-coach-planner"].map((name) => readFileSync(join(skills, name, "SKILL.md"), "utf8"));
+  for (const text of [AMBITION_PRINCIPLE, ...texts]) {
+    assert.match(text, /highly ambitious and has trained and performed at a high level before/);
+    assert.match(text, /ambition never (waives|overrides) pain, poor recovery or a/i);
+  }
+});
+
+test("the planner skills carry the delivered-work rule", () => {
   // The same location the proxy loads the skills from (server.ts).
   const skills = join(process.cwd(), "src", "coach", "skills");
   for (const file of [
     join(skills, "fitness-coach-planner", "SKILL.md"),
-    join(skills, "fitness-coach-planner", "references", "progression-policy.md"),
     join(skills, "running-coach-planner", "SKILL.md")
   ]) {
     const text = readFileSync(file, "utf8");

@@ -106,7 +106,7 @@ export function chatRequest(): CoachRequest {
   const base = context();
   return {
     userId: "athlete-1",
-    model: "gpt-6.1-sol",
+    model: "gpt-6.3-astra",
     timeZone: "UTC",
     baseline: base.profile.baseline,
     goals: base.profile.goals,

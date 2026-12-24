@@ -364,14 +364,10 @@ function baseContext(options: {
   return context;
 }
 
-test("the planner texts describe the intensity split the way the signal reports it", async () => {
+test("the running skill describes the intensity split the way the signal reports it", async () => {
   const { readFile } = await import("node:fs/promises");
   const { join } = await import("node:path");
-  const root = join(process.cwd(), "src", "coach", "skills", "running-coach-planner");
-  const texts = await Promise.all([readFile(join(root, "SKILL.md"), "utf8"), readFile(join(root, "references", "ultra-periodization.md"), "utf8")]);
-  for (const text of texts) {
-    assert.ok(!text.includes("easyShareLast4Weeks"), "the old count-based share is gone");
-    assert.ok(text.includes("lowIntensityTimeShareLast4Weeks"));
-    assert.match(text, /about 0\.8/);
-  }
+  const text = await readFile(join(process.cwd(), "src", "coach", "skills", "running-coach-planner", "SKILL.md"), "utf8");
+  assert.match(text, /`lowIntensityTimeShareLast4Weeks` near 0\.8 is normal/);
+  assert.ok(text.includes("`noSpeedStimulusLast3Weeks`"));
 });

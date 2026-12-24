@@ -1,3 +1,6 @@
-display_name: Fitness Coach Planner
-short_description: Builds safe strict calisthenics week plans from goals, equipment, and training history.
-default_prompt: Generate a validated weekly strict calisthenics plan from my current profile and logs.
+interface:
+  display_name: "Strength coach"
+  short_description: "Plan a week of pull-ups, push-ups and planks"
+  default_prompt: "Use $fitness-coach-planner to plan my next strength week around my runs."
+policy:
+  allow_implicit_invocation: true
