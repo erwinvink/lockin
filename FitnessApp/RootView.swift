@@ -14,6 +14,7 @@ struct RootView: View {
             AppTheme.background.ignoresSafeArea()
             if let profile = profiles.first {
                 AppShellView(profile: profile)
+                    .modifier(CurrentDayModifier())
             } else {
                 OnboardingView()
             }

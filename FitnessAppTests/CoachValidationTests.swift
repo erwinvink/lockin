@@ -2225,13 +2225,13 @@ extension CoachValidationTests {
     }
 
     func testCoachModelCatalogDefaultsToGpt61SolAndMigratesStoredSelectionOnce() throws {
-        XCTAssertEqual(CoachModelCatalog.defaultModelID, "gpt-6.1-sol")
-        XCTAssertEqual(CoachModelCatalog.defaultModelIDs.first, "gpt-6.1-sol")
+        XCTAssertEqual(CoachModelCatalog.defaultModelID, "gpt-6.3-astra")
+        XCTAssertEqual(CoachModelCatalog.defaultModelIDs.first, "gpt-6.3-astra")
 
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "lockin-model-migration-\(UUID().uuidString)"))
         defaults.set("gpt-5.5", forKey: CoachModelCatalog.selectedModelKey)
         CoachModelCatalog.migrateStoredSelection(defaults: defaults)
-        XCTAssertEqual(defaults.string(forKey: CoachModelCatalog.selectedModelKey), "gpt-6.1-sol")
+        XCTAssertEqual(defaults.string(forKey: CoachModelCatalog.selectedModelKey), "gpt-6.3-astra")
 
         defaults.set("gpt-5-mini", forKey: CoachModelCatalog.selectedModelKey)
         CoachModelCatalog.migrateStoredSelection(defaults: defaults)

@@ -21,8 +21,57 @@ extension EnvironmentValues {
     }
 }
 
+private struct CurrentDayKey: EnvironmentKey {
+    static var defaultValue: Date { Calendar.current.startOfDay(for: Date()) }
+}
+
+extension EnvironmentValues {
+    /// The start of today. A screen that shows "today" reads this instead of
+    /// `Date()`: iOS keeps the app in memory overnight and does not redraw a
+    /// screen because the date changed, so `Date()` leaves it on yesterday.
+    var currentDay: Date {
+        get { self[CurrentDayKey.self] }
+        set { self[CurrentDayKey.self] = newValue }
+    }
+}
+
+/// Keeps `currentDay` right: at midnight, after a time zone change, and when
+/// the app comes back to the front.
+struct CurrentDayModifier: ViewModifier {
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var day: Date
+    private let now: () -> Date
+
+    init(now: @escaping () -> Date = Date.init) {
+        self.now = now
+        _day = State(initialValue: Calendar.current.startOfDay(for: now()))
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.currentDay, day)
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in update() }
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in update() }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active { update() }
+            }
+    }
+
+    private func update() {
+        let today = Calendar.current.startOfDay(for: now())
+        if today != day { day = today }
+    }
+}
+
+/// Whether `date` falls `offset` days from `today`.
+func isDay(_ date: Date, daysFrom today: Date, offset: Int = 0, calendar: Calendar = .current) -> Bool {
+    guard let day = calendar.date(byAdding: .day, value: offset, to: today) else { return false }
+    return calendar.isDate(date, inSameDayAs: day)
+}
+
 struct AppShellView: View {
     @Environment(\.modelContext) private var modelContext
+    @Environment(\.currentDay) private var today
     @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \WorkoutSession.scheduledDate) private var sessions: [WorkoutSession]
     @Query(sort: \PerformanceLog.completedAt, order: .reverse) private var logs: [PerformanceLog]
@@ -72,6 +121,12 @@ struct AppShellView: View {
         }
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
+                refreshTrainingPlanState()
+            }
+        }
+        .onChange(of: today) {
+            // Midnight with the app open; coming back to the front is handled above.
+            if scenePhase == .active {
                 refreshTrainingPlanState()
             }
         }

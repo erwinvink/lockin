@@ -4,6 +4,7 @@ import SwiftUI
 struct TodayView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.openTab) private var openTab
+    @Environment(\.currentDay) private var today
     @Query(sort: \WorkoutSession.scheduledDate) private var sessions: [WorkoutSession]
     @Query(sort: \WorkoutBlock.orderIndex) private var blocks: [WorkoutBlock]
     @Query(sort: \SetPrescription.orderIndex) private var prescriptions: [SetPrescription]
@@ -23,15 +24,15 @@ struct TodayView: View {
     /// Today's planned sessions plus yesterday's unlogged ones, so a late
     /// evening session can still be logged the next morning.
     private var dueSessions: [WorkoutSession] {
-        duePlannedSessions(from: sessions) + lateLoggableSessions(from: sessions, logs: performanceLogs, runLogs: runLogs)
+        duePlannedSessions(from: sessions, now: today) + lateLoggableSessions(from: sessions, logs: performanceLogs, runLogs: runLogs, now: today)
     }
 
     private func isFromYesterday(_ session: WorkoutSession) -> Bool {
-        Calendar.current.isDateInYesterday(session.scheduledDate)
+        isDay(session.scheduledDate, daysFrom: today, offset: -1)
     }
 
     private var futureSession: WorkoutSession? {
-        nextFuturePlannedSession(from: sessions)
+        nextFuturePlannedSession(from: sessions, now: today)
     }
 
     private var rank: RankState {
@@ -39,7 +40,7 @@ struct TodayView: View {
     }
 
     private var streakSnapshot: TrainingStreakSnapshot {
-        let computed = trainingStreakSnapshot(from: sessions)
+        let computed = trainingStreakSnapshot(from: sessions, now: today)
         if computed.best > 0 { return computed }
         return TrainingStreakSnapshot(current: rank.streak, best: rank.displayedBestStreak)
     }
@@ -52,7 +53,7 @@ struct TodayView: View {
         let age = calendar.dateComponents(
             [.day],
             from: calendar.startOfDay(for: snapshot.date),
-            to: calendar.startOfDay(for: Date())
+            to: calendar.startOfDay(for: today)
         ).day ?? .max
         return age <= 1 ? snapshot : nil
     }
@@ -61,7 +62,7 @@ struct TodayView: View {
     /// quiet Today reads "done", not "rest".
     private var finishedToday: Bool {
         sessions.contains {
-            Calendar.current.isDateInToday($0.scheduledDate) && [.completed, .partial, .deload].contains($0.status)
+            isDay($0.scheduledDate, daysFrom: today) && [.completed, .partial, .deload].contains($0.status)
         }
     }
 
@@ -69,13 +70,13 @@ struct TodayView: View {
     private var upcomingRace: RaceGoal? {
         guard let race = raceGoals.first else { return nil }
         let calendar = Calendar.current
-        return calendar.startOfDay(for: race.raceDate) >= calendar.startOfDay(for: Date()) ? race : nil
+        return calendar.startOfDay(for: race.raceDate) >= calendar.startOfDay(for: today) ? race : nil
     }
 
     // MARK: Week context (display only)
 
     private var weekInterval: DateInterval? {
-        Calendar.current.dateInterval(of: .weekOfYear, for: Date())
+        Calendar.current.dateInterval(of: .weekOfYear, for: today)
     }
 
     private var thisWeekSessions: [WorkoutSession] {
@@ -113,7 +114,7 @@ struct TodayView: View {
                 if !thisWeekSessions.isEmpty {
                     WeekTrail(
                         sessions: thisWeekSessions,
-                        weekStart: weekInterval?.start ?? Date(),
+                        weekStart: weekInterval?.start ?? today,
                         streak: streakSnapshot,
                         weekKm: thisWeekKm,
                         onSelect: { previewSession = $0 }
@@ -182,9 +183,9 @@ struct TodayView: View {
 
     private func raceSign(_ race: RaceGoal) -> some View {
         Signpost(
-            eyebrow: raceSignEyebrow(race.raceDate),
+            eyebrow: raceSignEyebrow(race.raceDate, now: today),
             title: race.name.isEmpty ? "Race" : race.name,
-            trailing: raceCountdownText(race.raceDate),
+            trailing: raceCountdownText(race.raceDate, now: today),
             grade: .mountain,
             size: .small
         )
@@ -298,7 +299,7 @@ struct TodayView: View {
     }
 
     private func relativeDayText(_ date: Date) -> String {
-        if Calendar.current.isDateInTomorrow(date) { return "Tomorrow" }
+        if isDay(date, daysFrom: today, offset: 1) { return "Tomorrow" }
         return date.formatted(.dateTime.weekday(.wide))
     }
 
@@ -388,11 +389,12 @@ private extension View {
 // MARK: - Header and conditions
 
 private struct TodayHeader: View {
+    @Environment(\.currentDay) private var today
     var readiness: Int
 
     var body: some View {
         HStack(alignment: .center) {
-            Text(Date.now, format: .dateTime.weekday(.wide).day().month(.wide))
+            Text(today, format: .dateTime.weekday(.wide).day().month(.wide))
                 .font(.trail(15, .medium, relativeTo: .subheadline))
                 .foregroundStyle(AppTheme.muted)
             Spacer()
@@ -769,6 +771,7 @@ private struct WatchStatusRow: View {
 /// The week as a short trail: one waypoint per day, today in sign yellow.
 /// Tapping a day with a session opens its preview.
 private struct WeekTrail: View {
+    @Environment(\.currentDay) private var today
     var sessions: [WorkoutSession]
     var weekStart: Date
     var streak: TrainingStreakSnapshot
@@ -796,7 +799,7 @@ private struct WeekTrail: View {
         guard !daySessions.isEmpty else { return .rest }
         if daySessions.contains(where: { $0.status == .missed }) { return .missed }
         if daySessions.allSatisfy({ $0.status != .planned }) { return .done }
-        return Calendar.current.isDateInToday(day) ? .current : .planned
+        return isDay(day, daysFrom: today) ? .current : .planned
     }
 
     var body: some View {
@@ -848,7 +851,7 @@ private struct WeekTrail: View {
         let label = VStack(spacing: 8) {
             Text(day, format: .dateTime.weekday(.abbreviated))
                 .font(.trail(12, .semibold, relativeTo: .caption1))
-                .foregroundStyle(Calendar.current.isDateInToday(day) ? AppTheme.text : AppTheme.muted)
+                .foregroundStyle(isDay(day, daysFrom: today) ? AppTheme.text : AppTheme.muted)
             // Session waypoints sit on a white disc that cuts the trail;
             // rest days are small dots the trail runs straight through.
             WaypointMarker(state: dayState, size: 26)

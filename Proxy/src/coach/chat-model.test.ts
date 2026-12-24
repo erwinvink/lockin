@@ -56,7 +56,7 @@ function chatInput(messages: CoachChatMessage[], callModel: CoachChatModelCall |
     signals: signals(),
     evaluation: evaluation(),
     request: chatRequest(),
-    model: "gpt-6.1-sol",
+    model: "gpt-6.3-astra",
     callModel,
     generatedAt: NOW,
     env: {},
@@ -130,13 +130,13 @@ test("sends the system prompt, a compact athlete summary, and the conversation",
   ]);
 });
 
-test("asks for strict structured output with a bounded, fast, unstored response", async () => {
+test("asks for strict structured output with a bounded, unstored response", async () => {
   const caller = recordingCaller(okResponse(modelAnswer));
   await answerCoachChat(chatInput(conversation, caller.call, { timeoutMs: 12_345 }));
 
   const body = caller.bodies[0];
-  assert.equal(body.model, "gpt-6.1-sol");
-  assert.deepEqual(body.reasoning, { effort: "low" });
+  assert.equal(body.model, "gpt-6.3-astra");
+  assert.deepEqual(body.reasoning, { effort: "medium" });
   assert.equal(body.max_output_tokens, COACH_CHAT_MAX_OUTPUT_TOKENS);
   assert.equal(body.store, false);
   const format = (body.text as { format: Record<string, unknown> }).format;
@@ -151,11 +151,12 @@ test("asks for strict structured output with a bounded, fast, unstored response"
 test("uses the athlete's chosen model and only sends reasoning effort to reasoning models", () => {
   const body = buildCoachChatRequestBody({ ...chatInput(conversation, null), model: "gpt-5-mini" });
   assert.equal(body.model, "gpt-5-mini");
-  assert.deepEqual(body.reasoning, { effort: "low" });
+  assert.deepEqual(body.reasoning, { effort: "medium" });
 
-  assert.deepEqual(coachChatReasoning("gpt-6.1-sol", {}), { effort: "low" });
+  assert.deepEqual(coachChatReasoning("gpt-6.3-astra", {}), { effort: "medium" });
+  assert.deepEqual(coachChatReasoning("gpt-6.3-astra", { COACH_REASONING_EFFORT: "high" }), { effort: "high" });
   assert.equal(coachChatReasoning("gpt-4.1", {}), undefined);
-  assert.deepEqual(coachChatReasoning("gpt-5.5", { COACH_CHAT_REASONING_EFFORT: "minimal" }), { effort: "minimal" });
+  assert.deepEqual(coachChatReasoning("gpt-5.5", { COACH_CHAT_REASONING_EFFORT: "low" }), { effort: "low" });
   assert.equal(coachChatReasoning("gpt-5.5", { COACH_CHAT_REASONING_EFFORT: "off" }), undefined);
 });
 

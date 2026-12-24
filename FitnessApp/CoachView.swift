@@ -214,6 +214,7 @@ struct CoachChip: View {
 // MARK: - Coach read
 
 private struct CoachReadSectionView: View {
+    @Environment(\.currentDay) private var today
     var verdict: CoachVerdict?
     var latestPlan: CoachPlan?
     var profile: UserProfile
@@ -225,7 +226,7 @@ private struct CoachReadSectionView: View {
     private var raceLensText: String? {
         guard let raceGoal else { return nil }
         let trimmedName = raceGoal.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return coachRaceLensText(raceName: trimmedName.isEmpty ? "Race" : trimmedName, raceDate: raceGoal.raceDate)
+        return coachRaceLensText(raceName: trimmedName.isEmpty ? "Race" : trimmedName, raceDate: raceGoal.raceDate, now: today)
     }
 
     var body: some View {
@@ -658,6 +659,7 @@ func coachRaceLensText(raceName: String, raceDate: Date, now: Date = Date(), cal
 // MARK: - Advanced
 
 private struct CoachInputsCard: View {
+    @Environment(\.currentDay) private var today
     var profile: UserProfile
     var historyCount: Int
     var plannedCount: Int
@@ -676,7 +678,7 @@ private struct CoachInputsCard: View {
                     .accessibilityIdentifier("coach-week-shape")
                 if let raceGoal {
                     InfoLine(title: "Race goal", value: raceGoalSummary(raceGoal))
-                    InfoLine(title: coachRaceCountdownTitle(raceDate: raceGoal.raceDate), value: coachRaceCountdownText(raceDate: raceGoal.raceDate))
+                    InfoLine(title: coachRaceCountdownTitle(raceDate: raceGoal.raceDate, now: today), value: coachRaceCountdownText(raceDate: raceGoal.raceDate, now: today))
                     InfoLine(title: "Running days", value: runningDaysText)
                 }
                 InfoLine(title: "Recent training", value: historyCount == 0 ? "No logged sessions yet" : "\(historyCount) logged sessions with readiness and notes")

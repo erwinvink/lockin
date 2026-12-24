@@ -235,12 +235,13 @@ private struct DayColumn: View {
 
 /// An open session: when, what, how long and how hard. Opens the preview.
 private struct ComingUpRow: View {
+    @Environment(\.currentDay) private var today
     var session: WorkoutSession
     var durationMinutes: Int
     var onSelect: () -> Void
 
     private var isToday: Bool {
-        Calendar.current.isDateInToday(session.scheduledDate)
+        isDay(session.scheduledDate, daysFrom: today)
     }
 
     private var metaText: String {
@@ -558,6 +559,7 @@ struct FutureWorkoutPreviewSheet: View {
 
 /// When this session can be logged, or how it ended.
 private struct AvailabilityNote: View {
+    @Environment(\.currentDay) private var today
     var session: WorkoutSession
 
     private var content: (icon: String, text: String, isProblem: Bool) {
@@ -572,10 +574,10 @@ private struct AvailabilityNote: View {
         case .missed:
             return ("xmark.circle", "Missed. If you did train, log it from Today.", true)
         case .planned:
-            if calendar.isDateInToday(session.scheduledDate) {
+            if isDay(session.scheduledDate, daysFrom: today) {
                 return ("calendar", "Due today. Check it off and log it from Today.", false)
             }
-            if session.scheduledDate < calendar.startOfDay(for: Date()) {
+            if session.scheduledDate < calendar.startOfDay(for: today) {
                 return ("clock", "Not logged yet. Log it from Today.", false)
             }
             let weekday = session.scheduledDate.formatted(.dateTime.weekday(.wide))

@@ -78,6 +78,7 @@ type ModelPrice = {
 };
 
 const defaultModelPrices: Array<[RegExp, string, ModelPrice]> = [
+  [/^gpt-6\.3-astra(?:-|$)/, "gpt-6.3-astra", { inputPerMillion: 8, cachedInputPerMillion: 0.4, outputPerMillion: 40 }],
   [/^gpt-5-mini(?:-|$)/, "gpt-5-mini", { inputPerMillion: 0.25, cachedInputPerMillion: 0.025, outputPerMillion: 2.0 }],
   [/^gpt-5\.4-mini(?:-|$)/, "gpt-5.4-mini", { inputPerMillion: 0.375, cachedInputPerMillion: 0.0375, outputPerMillion: 2.25 }],
   [/^gpt-5\.4-nano(?:-|$)/, "gpt-5.4-nano", { inputPerMillion: 0.1, cachedInputPerMillion: 0.01, outputPerMillion: 0.625 }],
@@ -85,13 +86,23 @@ const defaultModelPrices: Array<[RegExp, string, ModelPrice]> = [
   [/^gpt-5\.5(?:-|$)/, "gpt-5.5", { inputPerMillion: 2.5, cachedInputPerMillion: 0.25, outputPerMillion: 15.0 }]
 ];
 
-// One Responses call may not run longer than this (OPENAI_TIMEOUT_MS). The
-// auto-plan "stuck in generating" cutoff in coach/auto-plan.ts assumes it.
-export const DEFAULT_OPENAI_TIMEOUT_MS = 5 * 60_000;
+// One Responses call may not run longer than this (OPENAI_TIMEOUT_MS): a plan
+// can take a few minutes of reasoning. The auto-plan
+// "stuck in generating" cutoff in coach/auto-plan.ts is derived from it.
+export const DEFAULT_OPENAI_TIMEOUT_MS = 10 * 60_000;
+const DEFAULT_POLL_INTERVAL_MS = 3_000;
+const RESPONSES_URL = "https://api.openai.com/v1/responses";
 
 export type OpenAIFetchOptions = {
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  /**
+   * Run the response in OpenAI's background mode and poll for it. Long
+   * reasoning then never hangs on one open connection (Node's fetch gives up
+   * after 5 minutes without response headers).
+   */
+  background?: boolean;
+  pollIntervalMs?: number;
 };
 
 export function openAITimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
@@ -113,6 +124,7 @@ export async function fetchOpenAIResponse(
   await writeTelemetryEvent(baseEvent("openai_response_start", id, telemetry, { request }));
 
   const controller = new AbortController();
+  let responseId: string | null = null;
   let timer: NodeJS.Timeout | undefined;
   // Race the whole exchange (headers and body) against the budget, so a
   // stalled connection can't hold a coach request or an auto-plan forever.
@@ -123,31 +135,45 @@ export async function fetchOpenAIResponse(
     }, timeoutMs);
   });
   const exchange = async (): Promise<OpenAIResponseFetchResult> => {
-    const response = await fetchImpl("https://api.openai.com/v1/responses", {
+    const headers = { authorization: `Bearer ${apiKey}`, "content-type": "application/json" };
+    const response = await fetchImpl(RESPONSES_URL, {
       method: "POST",
-      headers: {
-        authorization: `Bearer ${apiKey}`,
-        "content-type": "application/json"
-      },
-      body: JSON.stringify(body),
+      headers,
+      body: JSON.stringify(options.background ? { ...body, background: true } : body),
       signal: controller.signal
     });
 
-    if (!response.ok) {
-      const responseBody = await response.text();
+    const failed = async (status: number, responseBody: string): Promise<OpenAIResponseFetchResult> => {
       await writeTelemetryEvent(
         baseEvent("openai_response_finish", id, telemetry, {
           request,
           durationMs: Date.now() - startedAt,
-          httpStatus: response.status,
+          httpStatus: status,
           ok: false,
           errorBodyChars: responseBody.length
         })
       );
-      return { ok: false, status: response.status, body: responseBody };
+      return { ok: false, status, body: responseBody };
+    };
+
+    if (!response.ok) {
+      return failed(response.status, await response.text());
     }
 
-    const json = await response.json();
+    let json: unknown = await response.json();
+    if (options.background) {
+      responseId = isRecord(json) && typeof json.id === "string" ? json.id : null;
+      json = await pollBackgroundResponse(json, {
+        fetchImpl,
+        headers,
+        signal: controller.signal,
+        intervalMs: options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
+      });
+      const status = isRecord(json) ? json.status : null;
+      if (status !== "completed") {
+        return failed(502, JSON.stringify({ error: `OpenAI response ended as ${String(status)}.`, detail: backgroundFailureDetail(json) }));
+      }
+    }
     const usage = extractOpenAIUsage(json);
     const cost = estimateOpenAICostUSD(telemetry.model, usage);
     await writeTelemetryEvent(
@@ -171,6 +197,14 @@ export async function fetchOpenAIResponse(
     exchanging.catch(() => undefined); // a late rejection after a timeout is expected
     const outcome = await Promise.race([exchanging, timedOut]);
     if (outcome === "timeout") {
+      if (responseId) {
+        // A background response keeps running (and costing) until it is cancelled.
+        void fetchImpl(`${RESPONSES_URL}/${responseId}/cancel`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${apiKey}` },
+          signal: AbortSignal.timeout(10_000)
+        }).catch(() => undefined);
+      }
       const message = `OpenAI request timed out after ${Math.round(timeoutMs / 1000)}s.`;
       await writeTelemetryEvent(
         baseEvent("openai_response_finish", id, telemetry, {
@@ -197,6 +231,39 @@ export async function fetchOpenAIResponse(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Polls a background response until it leaves queued/in_progress. A dropped or refused poll is tried again. */
+async function pollBackgroundResponse(
+  initial: unknown,
+  options: { fetchImpl: typeof fetch; headers: Record<string, string>; signal: AbortSignal; intervalMs: number }
+): Promise<unknown> {
+  let current = initial;
+  while (isRecord(current) && (current.status === "queued" || current.status === "in_progress")) {
+    await new Promise((resolve) => setTimeout(resolve, options.intervalMs));
+    options.signal.throwIfAborted();
+    try {
+      const poll = await options.fetchImpl(`${RESPONSES_URL}/${String(current.id)}`, {
+        headers: options.headers,
+        signal: AbortSignal.any([options.signal, AbortSignal.timeout(30_000)])
+      });
+      if (poll.ok) {
+        current = await poll.json();
+      } else if (poll.status >= 400 && poll.status < 500 && poll.status !== 408 && poll.status !== 429) {
+        throw new BackgroundPollError(`OpenAI refused the poll with HTTP ${poll.status}.`);
+      }
+    } catch (error) {
+      if (options.signal.aborted || error instanceof BackgroundPollError) throw error;
+    }
+  }
+  return current;
+}
+
+class BackgroundPollError extends Error {}
+
+function backgroundFailureDetail(response: unknown): unknown {
+  if (!isRecord(response)) return null;
+  return response.error ?? response.incomplete_details ?? null;
 }
 
 export async function recordCoachValidationFailure(
@@ -256,7 +323,7 @@ export function summarizeOpenAIRequestBody(body: Record<string, unknown>): OpenA
   return {
     bodyBytes: Buffer.byteLength(JSON.stringify(body), "utf8"),
     inputMessageCount: input ? input.length : null,
-    systemContentChars: contentChars("system"),
+    systemContentChars: contentChars("system") + contentChars("developer"),
     userContentChars: contentChars("user"),
     schemaName,
     schemaBytes

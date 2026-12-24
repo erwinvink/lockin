@@ -1,0 +1,6 @@
+interface:
+  display_name: "Running coach"
+  short_description: "Plan a running week toward a 5K or an ultra"
+  default_prompt: "Use $running-coach-planner to plan my next running week toward my race."
+policy:
+  allow_implicit_invocation: true

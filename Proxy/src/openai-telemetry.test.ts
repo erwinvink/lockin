@@ -94,8 +94,8 @@ test("an OpenAI request that never answers times out instead of hanging", { time
 
   const result = await fetchOpenAIResponse(
     "sk-test",
-    { model: "gpt-6.1-sol", input: [] },
-    { route: "/test", phase: "test", model: "gpt-6.1-sol" },
+    { model: "gpt-6.3-astra", input: [] },
+    { route: "/test", phase: "test", model: "gpt-6.3-astra" },
     { timeoutMs: 50, fetchImpl: hangingFetch }
   );
 
@@ -117,10 +117,71 @@ test("a normal OpenAI answer within the budget is returned", async (t) => {
 
   const result = await fetchOpenAIResponse(
     "sk-test",
-    { model: "gpt-6.1-sol", input: [] },
-    { route: "/test", phase: "test", model: "gpt-6.1-sol" },
+    { model: "gpt-6.3-astra", input: [] },
+    { route: "/test", phase: "test", model: "gpt-6.3-astra" },
     { timeoutMs: 1000, fetchImpl: okFetch }
   );
 
   assert.deepEqual(result, { ok: true, status: 200, json: { output_text: "{}" } });
+});
+
+/** Answers the create call, then each poll in turn; a thrown entry is a dropped connection. */
+function backgroundFetch(steps: Array<Record<string, unknown> | Error | number>) {
+  const calls: Array<{ url: string; method: string; body: unknown }> = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    calls.push({ url: String(input), method: init?.method ?? "GET", body: init?.body ? JSON.parse(String(init.body)) : null });
+    const step = steps.length > 1 ? steps.shift()! : steps[0];
+    if (step instanceof Error) throw step;
+    if (typeof step === "number") return new Response("no", { status: step });
+    return new Response(JSON.stringify(step), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  return { calls, fetchImpl };
+}
+
+async function backgroundCall(fetchImpl: typeof fetch, timeoutMs = 1000) {
+  const previous = process.env.OPENAI_TELEMETRY_DISABLED;
+  process.env.OPENAI_TELEMETRY_DISABLED = "1";
+  try {
+    return await fetchOpenAIResponse(
+      "sk-test",
+      { model: "gpt-6.3-astra", input: [] },
+      { route: "/test", phase: "test", model: "gpt-6.3-astra" },
+      { background: true, pollIntervalMs: 1, timeoutMs, fetchImpl }
+    );
+  } finally {
+    if (previous === undefined) delete process.env.OPENAI_TELEMETRY_DISABLED;
+    else process.env.OPENAI_TELEMETRY_DISABLED = previous;
+  }
+}
+
+test("a background response is polled until it completes, through a dropped poll and a busy server", async () => {
+  const done = { id: "resp_1", status: "completed", output_text: "{}" };
+  const { calls, fetchImpl } = backgroundFetch([
+    { id: "resp_1", status: "queued" }, new Error("socket closed"), 503, { id: "resp_1", status: "in_progress" }, done
+  ]);
+
+  assert.deepEqual(await backgroundCall(fetchImpl), { ok: true, status: 200, json: done });
+  assert.deepEqual(calls[0].body, { model: "gpt-6.3-astra", input: [], background: true });
+  assert.ok(calls.slice(1).every((call) => call.method === "GET" && call.url.endsWith("/v1/responses/resp_1")));
+});
+
+test("a background response that ends without an answer is an upstream failure", async () => {
+  for (const status of ["failed", "incomplete", "cancelled"]) {
+    const { fetchImpl } = backgroundFetch([{ id: "resp_1", status: "queued" }, { id: "resp_1", status, error: { code: "server_error" } }]);
+    const result = await backgroundCall(fetchImpl);
+    assert.equal(result.ok ? 200 : result.status, 502);
+    assert.match(result.ok ? "" : result.body, new RegExp(status));
+  }
+});
+
+test("a background response past the budget is cancelled at OpenAI", async () => {
+  const { calls, fetchImpl } = backgroundFetch([{ id: "resp_1", status: "in_progress" }]);
+  const result = await backgroundCall(fetchImpl, 30);
+  assert.equal(result.ok ? 200 : result.status, 504);
+  assert.ok(calls.some((call) => call.method === "POST" && call.url.endsWith("/v1/responses/resp_1/cancel")));
+});
+
+test("Astra calls carry a cost estimate", () => {
+  const usage = { inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 100_000, reasoningTokens: 0, totalTokens: 1_100_000 };
+  assert.deepEqual(estimateOpenAICostUSD("gpt-6.3-astra", usage), { usd: 12, model: "gpt-6.3-astra" });
 });

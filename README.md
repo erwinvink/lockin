@@ -24,7 +24,7 @@ Core app flow:
 - Track streak, best streak, missed trainings, and latest measured progress against goals.
 - After a pain or "very weak" log, ask the coach for a new plan; if no new plan arrives, deload the next planned strength session on the device.
 - Keep a Log screen for open future sessions and completed/missed history.
-- Keep a Coach screen for generating a week, refreshing a coach verdict, checking proxy health, and choosing the model. The default coach model is `gpt-6.1-sol`.
+- Keep a Coach screen for generating a week, refreshing a coach verdict, checking proxy health, and choosing the model. The default coach model is `gpt-6.3-astra` at medium reasoning effort.
 - Keep a Profile screen for training-day changes, reminders, and full local reset. Changing training days, running days, the long-run day or the race goal triggers one forced replan when the athlete leaves Profile.
 
 ### Running goal
@@ -244,7 +244,7 @@ Coolify-style setup:
   - `OPENAI_API_KEY`
   - `PORT=8787` if the host does not inject its own port
   - `LOCKIN_APP_TOKEN` (recommended): requires `X-Lockin-App-Token` on every route except `GET /health`. See the iOS section for the rollout order.
-  - `COACH_ALLOWED_MODELS` (optional): comma-separated models the app may ask for; anything else falls back to the default `gpt-6.1-sol`.
+  - `COACH_ALLOWED_MODELS` (optional): comma-separated models the app may ask for; anything else falls back to the default `gpt-6.3-astra`.
   - `LOCKIN_AUTH_SECRET` and `NODE_ENV=production` when the `/v1` storage API is used. In production, `/v1` refuses to run with the built-in development secret.
   - See `Proxy/README.md` for the full list.
 - Health check: `GET /health`
@@ -256,7 +256,7 @@ After deployment, verify:
 curl https://lockin.elevenfactor.com/health
 ```
 
-Expected result is JSON with `ok: true` and `hasApiKey: true`. Also check that `GET /models` lists `gpt-6.1-sol`; when the API key can't use the default model, every coach call fails.
+Expected result is JSON with `ok: true` and `hasApiKey: true`. Also check that `GET /models` lists `gpt-6.3-astra`; when the API key can't use the default model, every coach call fails.
 
 ### Garmin sidecar (GarminService)
 

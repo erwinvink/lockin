@@ -1,4 +1,5 @@
 import SwiftData
+import SwiftUI
 import XCTest
 @testable import FitnessApp
 
@@ -503,5 +504,58 @@ final class NewPlanTests: XCTestCase {
             fatigueLevel: 5,
             notes: ""
         )
+    }
+}
+
+/// The app stays in memory overnight: every screen must move to the new day.
+@MainActor
+final class CurrentDayTests: XCTestCase {
+    private final class Clock {
+        var now = Date()
+        var shownDays: [Date] = []
+    }
+
+    private struct DayProbe: View {
+        @Environment(\.currentDay) private var today
+        let clock: Clock
+
+        var body: some View {
+            clock.shownDays.append(today)
+            return Text(today, format: .dateTime.weekday(.wide))
+        }
+    }
+
+    func testAScreenMovesToTheNewDayAtMidnight() throws {
+        let calendar = Calendar.current
+        let wednesday = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: 21)))
+        let thursday = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 7)))
+
+        for notification in [Notification.Name.NSCalendarDayChanged, UIApplication.significantTimeChangeNotification] {
+            let clock = Clock()
+            clock.now = wednesday
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+            let window = UIWindow(windowScene: scene)
+            window.rootViewController = UIHostingController(
+                rootView: DayProbe(clock: clock).modifier(CurrentDayModifier(now: { clock.now }))
+            )
+            window.isHidden = false
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            XCTAssertEqual(clock.shownDays.last, calendar.startOfDay(for: wednesday))
+
+            clock.now = thursday
+            NotificationCenter.default.post(name: notification, object: nil)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+            XCTAssertEqual(clock.shownDays.last, calendar.startOfDay(for: thursday), "\(notification.rawValue)")
+            window.isHidden = true
+        }
+    }
+
+    func testDaysAreCountedFromTheGivenToday() throws {
+        let calendar = Calendar.current
+        let today = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 24)))
+        let lastNight = today.addingTimeInterval(-60)
+        XCTAssertFalse(isDay(lastNight, daysFrom: today))
+        XCTAssertTrue(isDay(lastNight, daysFrom: today, offset: -1))
+        XCTAssertTrue(isDay(today.addingTimeInterval(25 * 3600), daysFrom: today, offset: 1))
     }
 }

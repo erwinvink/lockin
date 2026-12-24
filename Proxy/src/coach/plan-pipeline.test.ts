@@ -289,7 +289,7 @@ function ok<T>(value: T) {
 
 function hybridRequest(): CoachRequest {
   return {
-    model: "gpt-6.1-sol",
+    model: "gpt-6.3-astra",
     baseline: { pullUps: 10, pushUps: 40, plankSeconds: 90 },
     goals: { pullUps: 20, pushUps: 100, plankSeconds: 300 },
     profileNotes: "",

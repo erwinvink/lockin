@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { openAITimeoutMs } from "../openai-telemetry";
 import { localDateParts, validTimeZone, zonedDateTimeToUTC } from "./local-time";
 import { buildCoachContext } from "./planner/build-coach-context";
 import { logChangeReason } from "./planner/current-plan";
@@ -174,9 +175,8 @@ export class AutoPlanStore {
 
 // A generation older than this is treated as interrupted (process restart).
 // A live one makes at most four OpenAI calls (initial + repair for running
-// and strength), each capped at OPENAI_TIMEOUT_MS (5 min by default), so the
-// cutoff stays well above 4 x 5 min.
-const staleGeneratingMs = 30 * 60_000;
+// and strength), each capped at OPENAI_TIMEOUT_MS, plus some room.
+const staleGeneratingMs = (): number => 4 * openAITimeoutMs() + 5 * 60_000;
 
 export type AutoPlanSchedulerDeps = {
   store: AutoPlanStore;
@@ -241,7 +241,7 @@ export async function runDueAutoPlans(deps: AutoPlanSchedulerDeps): Promise<void
 function isStaleGenerating(user: AutoPlanUserState, now: Date): boolean {
   if (user.status !== "generating") return false;
   const startedAt = Date.parse(user.lastTriggeredAt ?? "");
-  return !Number.isFinite(startedAt) || now.getTime() - startedAt > staleGeneratingMs;
+  return !Number.isFinite(startedAt) || now.getTime() - startedAt > staleGeneratingMs();
 }
 
 function isDue(at: string | null, now: Date): boolean {

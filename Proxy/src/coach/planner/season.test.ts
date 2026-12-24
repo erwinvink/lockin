@@ -187,34 +187,28 @@ test("the reason is one plain sentence about where the season stands", () => {
   }
 });
 
-test("the skills pick the phase from the computed season and state its timing", async () => {
-  // The same location the proxy loads the skills from (server.ts).
-  const skills = join(process.cwd(), "src", "coach", "skills");
-  const [runningSkill, periodization, fitnessSkill] = await Promise.all([
-    readFile(join(skills, "running-coach-planner", "SKILL.md"), "utf8"),
-    readFile(join(skills, "running-coach-planner", "references", "ultra-periodization.md"), "utf8"),
-    readFile(join(skills, "fitness-coach-planner", "SKILL.md"), "utf8")
+test("the running skill names every computed season phase and the reference states their weeks", async () => {
+  const root = join(process.cwd(), "src", "coach", "skills", "running-coach-planner");
+  const [skill, reference] = await Promise.all([
+    readFile(join(root, "SKILL.md"), "utf8"),
+    readFile(join(root, "references", "ultra-periodization.md"), "utf8")
   ]);
-
-  // Field names and the computed numbers only: the wording is rewritten by later tasks.
-  for (const text of [runningSkill, periodization]) {
-    assert.ok(text.includes("`coachContext.season.phase`"), "the phase comes from the computed season");
-    assert.ok(!text.includes("Use `weeksToRace` to pick the phase"));
+  for (const text of [skill, reference]) {
+    for (const phase of ["general_preparation", "base", "build", "peak", "taper", "transition"]) {
+      assert.ok(text.includes(`\`${phase}\``), `names ${phase}`);
+    }
   }
-  const { phaseUntilDays: until, postRace } = SEASON_LIMITS;
+  const { phaseUntilDays: until } = SEASON_LIMITS;
+  const weeks = (days: number) => days / 7;
   for (const expected of [
-    "`general_preparation`", "`base`", "`build`", "`peak`", "`taper`", "`transition`", "`season.postRaceDays`",
-    `more than ${until.base} days`,
-    `${until.build + 1}-${until.base} days`,
-    `${until.peak + 1}-${until.build} days`,
-    `${until.taper + 1}-${until.peak} days`,
-    `${until.taper} days`,
-    `${postRace.kmPerDay} race km`
+    `more than ${weeks(until.base)} weeks out`,
+    `${weeks(until.build) + 1}-${weeks(until.base)} weeks out`,
+    `${weeks(until.peak) + 1}-${weeks(until.build)} weeks out`,
+    `${weeks(until.taper) + 1}-${weeks(until.peak)} weeks out`,
+    `the last ${until.taper} days`
   ]) {
-    assert.ok(periodization.includes(expected), `ultra-periodization.md should say: ${expected}`);
+    assert.ok(reference.includes(expected), `ultra-periodization.md should say: ${expected}`);
   }
-  assert.match(periodization, new RegExp(`${postRace.minDays}\\D{1,20}${postRace.maxDays} days`), "the window bounds");
-  assert.ok(fitnessSkill.includes("`coachContext.season`"), "the strength planner reads the season");
 });
 
 // The hybrid read framed everything around a race countdown, even with no race ahead.

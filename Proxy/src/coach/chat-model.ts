@@ -12,13 +12,14 @@ import {
   type CoachChatIntent,
   type CoachChatResponse
 } from "./chat";
+import { coachReasoning } from "../model-selection";
 import { buildCoachChatModelInput } from "./chat-prompt";
 import type { CoachRequest } from "./planner/types";
 
-/** The model gets this long; the app waits 60 s for the whole route. */
-export const DEFAULT_COACH_CHAT_TIMEOUT_MS = 45_000;
-/** Room for low-effort reasoning plus a 180-word answer, evidence and follow-ups. */
-export const COACH_CHAT_MAX_OUTPUT_TOKENS = 2_000;
+/** The model gets this long; the app waits 180 s for the whole route. */
+export const DEFAULT_COACH_CHAT_TIMEOUT_MS = 150_000;
+/** Room for deep reasoning (it counts as output) plus a 180-word answer, evidence and follow-ups. */
+export const COACH_CHAT_MAX_OUTPUT_TOKENS = 25_000;
 export const COACH_CHAT_MAX_EVIDENCE = 4;
 export const COACH_CHAT_MAX_EVIDENCE_LENGTH = 120;
 export const COACH_CHAT_MAX_FOLLOW_UPS = 3;
@@ -163,14 +164,13 @@ export function buildCoachChatRequestBody(
 }
 
 /**
- * Low reasoning effort keeps a chat turn fast on reasoning models.
- * COACH_CHAT_REASONING_EFFORT overrides the effort; "off" omits the parameter.
+ * The chat thinks as hard as the rest of the coach (coachReasoning).
+ * COACH_CHAT_REASONING_EFFORT overrides it for the chat alone, for example
+ * "low" for faster answers; "off" omits the parameter.
  */
 export function coachChatReasoning(model: string, env: NodeJS.ProcessEnv = process.env): { effort: string } | undefined {
-  const configured = (env.COACH_CHAT_REASONING_EFFORT ?? "").trim().toLowerCase();
-  if (configured === "off") return undefined;
-  if (!/^(gpt-5|gpt-6|o\d)/i.test(model)) return undefined;
-  return { effort: configured || "low" };
+  const configured = (env.COACH_CHAT_REASONING_EFFORT ?? "").trim();
+  return coachReasoning(model, configured ? { COACH_REASONING_EFFORT: configured } : env);
 }
 
 export function coachChatTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {

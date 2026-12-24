@@ -545,7 +545,7 @@ test("leaves running context undefined when the payload has no running request",
 
 function baseRequest(overrides: Partial<CoachRequest> = {}): CoachRequest {
   return {
-    model: "gpt-6.1-sol",
+    model: "gpt-6.3-astra",
     baseline: { pullUps: 5, pushUps: 20, plankSeconds: 60 },
     goals: { pullUps: 50, pushUps: 100, plankSeconds: 300 },
     profileNotes: "",

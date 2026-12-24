@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   allowedCoachModels,
+  coachReasoning,
   defaultCoachModel,
   filterAllowedModels,
   normalizeRequestedModel,
@@ -34,12 +35,12 @@ test("adds the default coach model when the OpenAI list omits it", () => {
   assert.deepEqual(withDefaultCoachModel([defaultCoachModel, "gpt-5.5"]), [defaultCoachModel, "gpt-5.5"]);
 });
 
-test("the coach runs on gpt-6.1-sol by default", () => {
-  assert.equal(defaultCoachModel, "gpt-6.1-sol");
+test("the coach runs on gpt-6.3-astra by default", () => {
+  assert.equal(defaultCoachModel, "gpt-6.3-astra");
 });
 
 test("allowed models pass and anything else falls back to the default (S5)", () => {
-  assert.deepEqual(allowedCoachModels({}), ["gpt-6.1-sol", "gpt-5.5", "gpt-5-mini"]);
+  assert.deepEqual(allowedCoachModels({}), ["gpt-6.3-astra", "gpt-6.1-sol", "gpt-5.5", "gpt-5-mini"]);
   assert.equal(resolveCoachModel(" gpt-5.5 ", {}), "gpt-5.5");
   assert.equal(resolveCoachModel("gpt-5-mini", {}), "gpt-5-mini");
   assert.equal(resolveCoachModel("o1-pro", {}), defaultCoachModel);
@@ -56,10 +57,20 @@ test("COACH_ALLOWED_MODELS replaces the built-in allow-list (S5)", () => {
 });
 
 test("the model list offered to the app only contains allowed models (S5)", () => {
-  assert.deepEqual(filterAllowedModels(["gpt-5.5", "o1-pro", "gpt-5-mini", "gpt-6.1-sol"], {}), [
-    "gpt-6.1-sol",
+  assert.deepEqual(filterAllowedModels(["gpt-5.5", "o1-pro", "gpt-5-mini", "gpt-6.3-astra"], {}), [
+    "gpt-6.3-astra",
     "gpt-5.5",
     "gpt-5-mini"
   ]);
   assert.deepEqual(filterAllowedModels(["o1-pro"], {}), [defaultCoachModel]);
+});
+
+test("the coach thinks at medium effort unless configured otherwise", () => {
+  assert.deepEqual(coachReasoning("gpt-6.3-astra", {}), { effort: "medium" });
+  assert.deepEqual(coachReasoning("gpt-6.3-astra", { COACH_REASONING_EFFORT: "max" }), { effort: "max" });
+  assert.deepEqual(coachReasoning("gpt-6.3-astra", { COACH_REASONING_EFFORT: "typo" }), { effort: "medium" });
+  assert.equal(coachReasoning("gpt-6.3-astra", { COACH_REASONING_EFFORT: "off" }), undefined);
+  assert.deepEqual(coachReasoning("gpt-5-mini", {}), { effort: "medium" });
+  assert.deepEqual(coachReasoning("gpt-5-mini", { COACH_REASONING_EFFORT: "xhigh" }), { effort: "high" });
+  assert.equal(coachReasoning("gpt-4.1", {}), undefined);
 });

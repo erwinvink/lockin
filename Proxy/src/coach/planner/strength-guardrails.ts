@@ -59,7 +59,6 @@ import {
   type Band,
   type MetricProgression
 } from "./strength-limits";
-import { RECOVERY_CYCLE } from "./periodization";
 import { POST_RACE_STRENGTH_TEXT, SEASON_LIMITS } from "./season";
 import type { CoachContext, PlannedEffort, WeeklyPlan } from "./types";
 import { freeOffsets, PLANNED_OFFSETS } from "./week-schedule";
@@ -779,7 +778,7 @@ export function clampWeeklyPlan(
       adjustments.push("Summary phase set to Offload: for the planned recovery week.");
     }
     const flag = phase.recoveryWeek
-      ? `${lighter}: lighter on purpose after ${RECOVERY_CYCLE.loadingWeeksBeforeRecovery} loading weeks.`
+      ? `${lighter}: lighter on purpose, so you can absorb the work of the past weeks.`
       : `${lighter}; strength stays light, and nothing hard within ${STRENGTH_PHASE_LIMITS.race.noHardWithinDays} days of the race.`;
     if (Array.isArray(safetyFlags) && !safetyFlags.includes(flag) && (fixed || safetyFlags.length === 0)) {
       safetyFlags = [...safetyFlags, flag];

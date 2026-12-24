@@ -461,9 +461,10 @@ struct CoachRunningRequest: Codable, Equatable {
 }
 
 enum CoachModelCatalog {
-    static let defaultModelID = "gpt-6.1-sol"
+    static let defaultModelID = "gpt-6.3-astra"
     static let defaultModelIDs = [
         defaultModelID,
+        "gpt-6.1-sol",
         "gpt-5.5",
         "gpt-5-mini"
     ]
@@ -508,9 +509,7 @@ enum CoachSkillDisplay {
     Proxy/src/coach/skills/fitness-coach-planner/SKILL.md
 
     Sent with the model call:
-    - SKILL.md planning workflow and non-negotiable rules
-    - references/progression-policy.md
-    - references/real-world-standards.md
+    - SKILL.md: how the coach judges and builds a week
     - references/exercise-library.json
     - references/weekly-plan.schema.json
 
@@ -2102,6 +2101,10 @@ struct LocalCoachClient {
 
     var endpoint: URL
     var session: URLSession = .shared
+    /// The coach reasons before it plans: a week can take a few minutes, and
+    /// longer when it repairs the plan. A plan that finishes after the app
+    /// stopped waiting is picked up on the next open.
+    static let planningTimeout: TimeInterval = 900
     var validator = CoachPlanValidator()
     var runningValidator = RunningWeekValidator()
     /// Sent as `X-Lockin-App-Token` when set. The proxy requires it once
@@ -2136,7 +2139,7 @@ struct LocalCoachClient {
     func generatePlan(request: CoachPlanRequest, baseline: Baseline, preferences: TrainingPreferences) async throws -> CoachPlanResponse {
         var urlRequest = URLRequest(url: endpoint)
         urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 120
+        urlRequest.timeoutInterval = Self.planningTimeout
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(request)
 
@@ -2173,7 +2176,7 @@ struct LocalCoachClient {
         guard let weekEndpoint = Self.generateWeekEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
         var urlRequest = URLRequest(url: weekEndpoint)
         urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 240
+        urlRequest.timeoutInterval = Self.planningTimeout
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(request)
 
@@ -2215,7 +2218,7 @@ struct LocalCoachClient {
         guard let verdictEndpoint = Self.verdictEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
         var urlRequest = URLRequest(url: verdictEndpoint)
         urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 90
+        urlRequest.timeoutInterval = 240
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(request)
 
@@ -2244,7 +2247,7 @@ struct LocalCoachClient {
         urlRequest.httpMethod = "POST"
         // The proxy gives the coach model 45 s before it falls back to a
         // quick answer; leave room for that answer to arrive.
-        urlRequest.timeoutInterval = 60
+        urlRequest.timeoutInterval = 180
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(request)
 
@@ -2344,7 +2347,7 @@ struct LocalCoachClient {
         guard let triggerEndpoint = Self.autoPlanTriggerEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
         var urlRequest = URLRequest(url: triggerEndpoint)
         urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = request.force ? 300 : 240
+        urlRequest.timeoutInterval = Self.planningTimeout
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(request)
 
