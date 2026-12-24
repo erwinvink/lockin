@@ -34,7 +34,15 @@ export const RUNNING_FLOOR_LIMITS = {
    * at the long-run cap (today's run plus maxRuns runs at capKm), rounded down
    * to the half kilometre: never every run at its cap.
    */
-  reachableShare: 0.9
+  reachableShare: 0.9,
+  /**
+   * After a quiet spell (an average week below the longest recent training
+   * run) last week says little about what the athlete can run. The floor is
+   * then this share of that longest run for each of the week's minimum runs,
+   * at most this share of the weekly cap.
+   */
+  quietSpellRunShare: 0.45,
+  quietSpellCapShare: 0.95
 } as const;
 
 /** A race is a hard effort, and the quality stimulus of its week (plan owner). */
@@ -46,7 +54,8 @@ export const QUALITY_FLOOR_KINDS: ReadonlySet<string> = new Set([...QUALITY_RUN_
  * of 3 or more runs, over the 7 days of today's run plus the planned runs: at
  * least one tempo, interval or hill run (the long run does not count) and at
  * least the smaller of 85% of the four-week training average and last week's
- * training km (races left out). Each says why it is lifted: the taper or
+ * training km (races left out), or after a quiet spell what the recent longest
+ * training run supports. Each says why it is lifted: the taper or
  * post-race transition, a computed relaxation, a starter base or the first
  * week back after a break, no running day away from the long run, the day
  * after a hard run today and a wellness gate (quality), or the race window's
@@ -136,6 +145,7 @@ function weeklyKmFloor(
   context: CoachContext,
   input: {
     relaxations: RunningRelaxation[];
+    weeklyVolume: WeeklyVolumeLimit;
     phase: RunningPhaseLimits;
     frequency: RunFrequencyPolicy | null;
     longRun: LongRunLimit | null;
@@ -160,6 +170,8 @@ function weeklyKmFloor(
   const averageKm = usePreTaper ? preTaperKm : fourWeekAvgKm;
   const minKm = round1(Math.min(averageKm * ratio, last7Km));
   if (minKm <= 0) return { minKm: null, reason: "no training km last week" };
+  const quietSpell = quietSpellFloor(fourWeekAvgKm, input);
+  if (quietSpell && quietSpell.minKm > minKm) return quietSpell;
   // Every run stays under the long-run cap, so few free days may not hold the floor.
   if (frequency && longRun && todayKm + frequency.maxRuns * longRun.capKm < minKm) {
     return { minKm: null, reason: `only ${frequency.maxRuns} runs of at most ${longRun.capKm} km fit this week, less than the ${minKm} km floor` };
@@ -183,6 +195,23 @@ function weeklyKmFloor(
     }
   }
   return { minKm, reason };
+}
+
+/** The floor after a quiet spell, or null: see RUNNING_FLOOR_LIMITS.quietSpellRunShare. */
+function quietSpellFloor(
+  fourWeekAvgKm: number,
+  input: { weeklyVolume: WeeklyVolumeLimit; frequency: RunFrequencyPolicy | null; longRun: LongRunLimit | null }
+): { minKm: number; reason: string } | null {
+  const { weeklyVolume, frequency, longRun } = input;
+  const longestKm = longRun?.referenceKm ?? null;
+  if (!frequency || longestKm === null || weeklyVolume.kind !== "capped" || fourWeekAvgKm >= longestKm) return null;
+  const { quietSpellRunShare, quietSpellCapShare } = RUNNING_FLOOR_LIMITS;
+  const runKm = Math.max(RUNNING_LIMITS.easyRunMinimumKm, longestKm * quietSpellRunShare);
+  const minKm = Math.floor(Math.min(frequency.minRuns * runKm, weeklyVolume.capKm * quietSpellCapShare) * 2) / 2;
+  return {
+    minKm,
+    reason: `a quiet spell (${round1(fourWeekAvgKm)} km a week over four weeks) while a recent training run was ${longestKm} km: the week restarts from runs the athlete already handles, about ${round1(runKm)} km each, inside the weekly cap`
+  };
 }
 
 /**

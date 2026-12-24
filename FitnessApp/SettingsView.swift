@@ -457,12 +457,12 @@ private struct RaceGoalEditor: View {
                 if hasConfirmedRuns {
                     // Real run history owns these numbers; editable fields here
                     // would be silently overwritten on the next sync.
-                    ListCardValueRow(title: "Weekly base", value: "\(Int(goal.baselineWeeklyKm.rounded())) km")
+                    ListCardValueRow(title: "Average last 4 weeks", value: "\(runDistanceText(km: goal.baselineWeeklyKm)) a week")
                     ListCardRule()
-                    ListCardValueRow(title: "Longest recent run", value: "\(Int(goal.longestRecentRunKm.rounded())) km")
+                    ListCardValueRow(title: "Longest recent run", value: runDistanceText(km: goal.longestRecentRunKm))
                 } else {
                     ListCardRow {
-                        IntegerField(title: "Weekly base", value: baselineWeeklyBinding, range: 0...300, suffix: "km")
+                        IntegerField(title: "Km a week now", value: baselineWeeklyBinding, range: 0...300, suffix: "km")
                     }
                     ListCardRule()
                     ListCardRow {
@@ -478,8 +478,8 @@ private struct RaceGoalEditor: View {
             }
 
             NoteText(hasConfirmedRuns
-                ? "Weekly base and longest run update from your Garmin runs."
-                : "Weekly base and longest run are starting estimates. Once runs sync from Garmin, they update themselves.")
+                ? "Counted from your Garmin runs, so you can't edit them. After a quiet spell the coach looks at the runs you handled, not only at this average."
+                : "These are starting estimates. Once runs sync from Garmin, they update themselves.")
 
             TrainingDaysPicker(
                 selectedDays: runningDaysBinding,
