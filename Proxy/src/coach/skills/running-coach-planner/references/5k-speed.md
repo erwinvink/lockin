@@ -35,7 +35,7 @@ In the last 16 weeks the season phase leads: `base` as the threshold weeks, `bui
 
 ## Returning After a Break
 
-With little recent running, plan three runs with rest days between them. Easy runs may alternate running and walking: say how in `notes` (for example 4 min running, 1 min walking) and lengthen the running parts from week to week. Running fitness from earlier ultras returns faster than tendons and calves adapt, so hold the caps even when it feels easy. An athlete whose runs show real endurance is not a beginner: leave the walking out as soon as the runs show it is not needed.
+With little recent running, plan three runs with rest days between them. Judge the length by the runs the athlete recently handled, not by a low weekly average: someone who ran 7 km last week gets runs of 3-4 km, not 2 km. No easy run is shorter than 3 km unless the weekly cap forces it. Easy runs may alternate running and walking: say how in `notes` (for example 4 min running, 1 min walking) and lengthen the running parts from week to week. Running fitness from earlier ultras returns faster than tendons and calves adapt, so hold the caps even when it feels easy. An athlete whose runs show real endurance is not a beginner: leave the walking out as soon as the runs show it is not needed.
 
 ## The Timed 5K
 

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { coachReferencePointsFor } from "./compute-training-signals";
 import { clampRunningWeek, runningGuardrails } from "./running-guardrails";
-import { recoveryContext, run, runningWeek } from "./running.fixtures";
+import { contextWith, recoveryContext, run, runningWeek, runSummary } from "./running.fixtures";
 import { fitRunSteps, withRunSteps } from "./run-steps";
 import { computeSeason, hybridCoachReadLens } from "./season";
 import { computeSpeedBlock, SPEED_GOAL, speedFocusAt, TEST_TITLE, timeGoalOf } from "./speed-goal";
@@ -113,4 +113,16 @@ test("a timed 5K keeps its length in a recovery week and may be the longest run 
   assert.doesNotMatch(messages(15), /longest run must land/);
   assert.doesNotMatch(messages(8), /warm-up and a cool-down/);
   assert.match(messages(5.4), /warm-up and a cool-down/);
+});
+
+test("after a quiet spell the week restarts from the runs the athlete handles, inside the cap", () => {
+  const recentRuns = [runSummary(40, 5, "easy"), runSummary(37, 3.6, "easy"), runSummary(34, 5.3, "easy"), runSummary(16, 7, "easy"), runSummary(2, 7.2, "easy")];
+  const quiet = runningGuardrails(contextWith({ recentRuns, baselineWeeklyKm: 3.6, longestRecentRunKm: 7.2 }));
+  assert.ok(quiet.weeklyVolume.kind === "capped");
+  assert.equal(quiet.weeklyVolume.capKm, 10.2);
+  assert.equal(quiet.floors.weeklyKm.minKm, 9.5);
+  assert.match(quiet.floors.weeklyKm.reason, /quiet spell/);
+
+  const tired = recentRuns.map((summary, index) => (index === 4 ? { ...summary, feelScore: 1 } : summary));
+  assert.equal(runningGuardrails(contextWith({ recentRuns: tired, baselineWeeklyKm: 3.6, longestRecentRunKm: 7.2 })).floors.weeklyKm.minKm, null);
 });
