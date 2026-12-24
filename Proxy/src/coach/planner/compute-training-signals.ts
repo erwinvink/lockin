@@ -168,18 +168,18 @@ export function computeTrainingSignals(context: CoachContext, now = new Date()):
  * race-centred ones only apply while a race is ahead. No running-economy
  * claim for strength: the planner prescribes no heavy leg strength or
  * plyometrics yet (Part 2 adds them, and an accurate line with them). */
-const COACH_REFERENCE_POINTS: ReadonlyArray<{ text: string; raceAhead?: true }> = [
+const COACH_REFERENCE_POINTS: ReadonlyArray<{ text: string; raceAhead?: true; trailOnly?: true }> = [
   { text: "Volume jumps: week-over-week load ratios are weak, contested evidence (acute:chronic ratios predict injury no better than chance in some cohorts) — treat a sharp rise vs the 4-week average as a hedged caution, never as an injury verdict." },
   { text: `HRV gate: when HRV is below the athlete's baseline (Garmin LOW or POOR), favor easy work for the next ${WELLNESS_GATE_LIMITS.gateHours} hours; when balanced or above the baseline, hard sessions are fine. Unbalanced alone can mean above the baseline. Use it to move the next hard session, not to rewrite the plan.` },
   { text: "Taper: 15-21 days out run at most 80% of the pre-taper volume, 8-14 days out about 50-70% with one short quality session, and in race week only short shakeouts around the race — do not add fitness in the final two weeks.", raceAhead: true },
-  { text: "Downhill conditioning: one hard downhill bout protects the legs against damage from the next one for up to about 6 weeks (the repeated-bout effect, shown in recreational runners); descent exposure matters for ultra prep, not just ascent." },
+  { text: "Downhill conditioning: one hard downhill bout protects the legs against damage from the next one for up to about 6 weeks (the repeated-bout effect, shown in recreational runners); descent exposure matters for ultra prep, not just ascent.", trailOnly: true },
   { text: `Long-run progression: grow the weekly long run gradually, at most ${Math.round((RUNNING_LIMITS.longRunCapRatio - 1) * 100)}% past the longest training run of the last ${RUNNING_LIMITS.longRunWindowDays} days (a race is not a training run), and respect recovery weeks.` },
-  { text: "Race readiness: the longest recent run versus the race distance is the key readiness gap to narrate.", raceAhead: true }
+  { text: "Race readiness: the longest recent run versus the race distance is the key readiness gap to narrate.", raceAhead: true, trailOnly: true }
 ];
 
 /** The reference points for this season: the race-centred ones only while a race is ahead. */
 export function coachReferencePointsFor(season: Season): string[] {
-  return COACH_REFERENCE_POINTS.filter((point) => !point.raceAhead || season.raceState === "upcoming").map((point) => point.text);
+  return COACH_REFERENCE_POINTS.filter((point) => (!point.raceAhead || season.raceState === "upcoming") && !(point.trailOnly && season.speedGoal)).map((point) => point.text);
 }
 
 /**

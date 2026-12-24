@@ -325,3 +325,18 @@ async function tempStore(t: test.TestContext): Promise<GarminSyncStore> {
   });
   return new GarminSyncStore(join(dir, "state.json"));
 }
+
+test("interval legs reach the watch, and legs that do not add up fall back to one block", async (t) => {
+  const store = await tempStore(t);
+  const good = [{ kind: "warmup", meters: 1500 }, { kind: "work", meters: 5000 }, { kind: "cooldown", meters: 1500 }];
+  const seen: unknown[] = [];
+  const deps = {
+    pushWorkouts: async (items: unknown[]) => {
+      seen.push((items[0] as { steps?: unknown }).steps);
+      return { results: [{ sessionId: workout.sessionId, garminWorkoutId: "123", scheduled: true, error: null }] };
+    }
+  };
+  await submitGarminSyncPlan(store, { userId: "user-1", planRevisionId: "a", workouts: [{ ...workout, steps: good }] }, deps);
+  await submitGarminSyncPlan(store, { userId: "user-2", planRevisionId: "b", workouts: [{ ...workout, steps: good.slice(1) }] }, deps);
+  assert.deepEqual(seen, [good, undefined]);
+});

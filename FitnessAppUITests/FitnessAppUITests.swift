@@ -163,6 +163,60 @@ final class DesignScreenshotTour: XCTestCase {
         snap(app, "new-plan-8-offline", in: directory)
     }
 
+    func testCaptureSpeedGoal() throws {
+        guard let directory = screenshotDirectory else {
+            throw XCTSkip("SCREENSHOT_DIR not set; the tour only runs for design capture.")
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let app = XCUIApplication()
+        app.launchArguments = ["UITesting", "SeedTwoWeeksActivity", "SeedSpeedGoal"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["This week"].waitForExistence(timeout: 8))
+        snap(app, "speed-1-today", in: directory)
+        app.swipeUp()
+        snap(app, "speed-2-today-scrolled", in: directory)
+
+        app.tabBars.buttons["Progress"].tap()
+        XCTAssertTrue(app.staticTexts["5 km time"].waitForExistence(timeout: 5))
+        snap(app, "speed-3-progress-estimate", in: directory)
+
+        app.tabBars.buttons["Log"].tap()
+        let rate = app.buttons["Rate 5K test"]
+        XCTAssertTrue(rate.waitForExistence(timeout: 5))
+        var attempts = 0
+        while !rate.isHittable, attempts < 6 {
+            app.swipeUp()
+            attempts += 1
+        }
+        rate.tap()
+        let time = app.textFields["Time over 5 km"]
+        XCTAssertTrue(time.waitForExistence(timeout: 5))
+        time.tap()
+        time.typeText("27:30")
+        app.buttons["Done"].tap()
+        snap(app, "speed-4-test-time", in: directory)
+        let save = app.buttons["save-run-log-button"]
+        attempts = 0
+        while !save.isHittable, attempts < 4 {
+            app.swipeUp()
+            attempts += 1
+        }
+        save.tap()
+
+        app.tabBars.buttons["Progress"].tap()
+        XCTAssertTrue(app.staticTexts["27:30"].waitForExistence(timeout: 5))
+        snap(app, "speed-5-progress-measured", in: directory)
+
+        app.tabBars.buttons["Profile"].tap()
+        attempts = 0
+        while !app.staticTexts["Climb"].isHittable, attempts < 6 {
+            app.swipeUp()
+            attempts += 1
+        }
+        snap(app, "speed-6-profile", in: directory)
+    }
+
     /// Needs a proxy (or a stub) answering POST /coach-chat; set
     /// TEST_RUNNER_COACH_PROXY_ENDPOINT to point at it.
     func testCaptureCoachChat() throws {

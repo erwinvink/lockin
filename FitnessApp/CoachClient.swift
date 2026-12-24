@@ -429,6 +429,10 @@ struct CoachRunningGoal: Codable, Equatable {
     var raceDate: Date
     var distanceKm: Double
     var elevationGainM: Int
+    /// Only for speed goals (10 km or shorter) with a known time.
+    var goalSeconds: Int? = nil
+    var currentSeconds: Int? = nil
+    var currentMeasuredAt: Date? = nil
 }
 
 struct CoachRunSummary: Codable, Equatable {
@@ -614,6 +618,8 @@ struct RunSessionResponse: Codable, Equatable {
     var target: RunTargetResponse
     var zone: String
     var notes: [String]
+    /// Warm-up, repetitions and cool-down; absent for a run in one block.
+    var steps: [RunStep]? = nil
 }
 
 struct RunningWeekResponse: Codable, Equatable {
@@ -876,6 +882,7 @@ struct GarminSyncWorkout: Codable, Equatable {
     var target: GarminPushTarget
     var notes: String
     var existingGarminWorkoutId: String?
+    var steps: [RunStep]? = nil
 }
 
 struct GarminSyncPlanRequest: Codable, Equatable {
@@ -1038,7 +1045,8 @@ func garminSyncWorkouts(from sessions: [WorkoutSession], calendar: Calendar = .c
                     high: session.runTargetHigh
                 ),
                 notes: session.runZone,
-                existingGarminWorkoutId: session.garminWorkoutId.isEmpty ? nil : session.garminWorkoutId
+                existingGarminWorkoutId: session.garminWorkoutId.isEmpty ? nil : session.garminWorkoutId,
+                steps: session.runSteps.isEmpty ? nil : session.runSteps
             )
         }
 }
@@ -1897,7 +1905,10 @@ func makeCoachRequest(
                 name: goal.name,
                 raceDate: Calendar.current.startOfDay(for: goal.raceDate),
                 distanceKm: goal.distanceKm,
-                elevationGainM: goal.elevationGainM
+                elevationGainM: goal.elevationGainM,
+                goalSeconds: goal.isSpeedGoal && goal.goalSeconds > 0 ? goal.goalSeconds : nil,
+                currentSeconds: goal.isSpeedGoal && goal.currentSeconds > 0 ? goal.currentSeconds : nil,
+                currentMeasuredAt: goal.isSpeedGoal && goal.currentSeconds > 0 ? goal.currentMeasuredAt : nil
             ),
             baselineWeeklyKm: goal.baselineWeeklyKm,
             longestRecentRunKm: goal.longestRecentRunKm,

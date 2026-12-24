@@ -43,6 +43,9 @@ struct ProgressView: View {
             ScreenBackground(title: "Progress") {
                 if let raceGoal = raceGoals.first {
                     RaceHeader(raceGoal: raceGoal)
+                    if raceGoal.isSpeedGoal, raceGoal.goalSeconds > 0, raceGoal.currentSeconds > 0 {
+                        raceTime(raceGoal)
+                    }
                 }
                 if raceGoals.first != nil || !runLogs.isEmpty {
                     WeeklyDistanceCard(runLogs: runLogs, sessions: sessions, raceGoal: raceGoals.first)
@@ -56,6 +59,25 @@ struct ProgressView: View {
                 ConsistencyRow(streak: streakSnapshot, missedTrainingCount: missedTrainingCount)
             }
         }
+    }
+
+    private func raceTime(_ goal: RaceGoal) -> some View {
+        func pace(_ seconds: Int) -> String {
+            runPaceText(secondsPerKm: Int((Double(seconds) / goal.distanceKm).rounded()))
+        }
+        let source = goal.currentMeasuredAt.map { "5K test on \($0.formatted(.dateTime.day().month(.wide)))." }
+            ?? "An estimate until your first 5K test."
+        return SummitGoalRow(
+            title: "\(runDistanceText(km: goal.distanceKm)) time",
+            current: goal.currentSeconds,
+            goal: goal.goalSeconds,
+            start: goal.currentSeconds,
+            seconds: true,
+            lowerIsBetter: true,
+            caption: "\(source) \(pace(goal.currentSeconds)) now, \(pace(goal.goalSeconds)) is the goal."
+        )
+        .padding(.horizontal, 14)
+        .card(padding: 0)
     }
 
     private var strengthGoals: some View {
@@ -128,7 +150,7 @@ private struct RaceHeader: View {
     }
 
     private var metaText: String {
-        var parts = [raceGoal.raceDate.formatted(.dateTime.day().month(.wide))]
+        var parts = [raceDayText(raceGoal.raceDate, month: .wide)]
         if raceGoal.distanceKm > 0 {
             parts.append("\(raceGoal.distanceKm.formatted(.number.precision(.fractionLength(0...1)))) km")
         }
@@ -461,13 +483,18 @@ private struct SummitGoalRow: View {
     var goal: Int
     var start: Int
     var seconds: Bool = false
-    var benchmark: String
+    var benchmark: String = ""
+    /// A time to bring down instead of a number to raise.
+    var lowerIsBetter: Bool = false
+    /// Replaces the start and benchmark line.
+    var caption: String? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var drawn = false
 
     private var progress: Double {
-        min(1, max(0, Double(current) / Double(max(goal, 1))))
+        let ratio = Double(current) / Double(max(goal, 1))
+        return min(1, max(0, lowerIsBetter ? 1 / max(ratio, 0.01) : ratio))
     }
 
     private func text(_ value: Int) -> String {
@@ -494,7 +521,7 @@ private struct SummitGoalRow: View {
                     .font(.trail(22, .bold, relativeTo: .title3).monospacedDigit())
                     .foregroundStyle(AppTheme.text)
                     .contentTransition(.numericText())
-                Text("of \(text(goal))")
+                Text(lowerIsBetter ? "goal \(text(goal))" : "of \(text(goal))")
                     .font(.trail(15, .regular, relativeTo: .subheadline).monospacedDigit())
                     .foregroundStyle(AppTheme.muted)
             }
@@ -519,7 +546,7 @@ private struct SummitGoalRow: View {
                     .accessibilityHidden(true)
             }
 
-            Text(startCaption)
+            Text(caption ?? startCaption)
                 .font(.lockinMeta.monospacedDigit())
                 .foregroundStyle(AppTheme.muted)
         }

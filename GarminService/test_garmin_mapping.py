@@ -581,3 +581,18 @@ class TestWorkoutTags:
             ("1", "aaaaaaaaaaaa"),
             ("4", "cccccccccccc"),
         ]
+
+
+def test_repetitions_match_distance_and_only_work_has_target():
+    parts = [{"kind": "warmup", "meters": 1500}, {"kind": "work", "meters": 800},
+             {"kind": "recover", "meters": 300}, {"kind": "work", "meters": 800},
+             {"kind": "cooldown", "meters": 600}]
+    payload = {"kind": "intervals", "distanceKm": 4, "steps": parts,
+               "target": {"type": "pace", "low": 230, "high": 240}}
+    steps = build_workout(payload)["workoutSegments"][0]["workoutSteps"]
+    assert [s["endConditionValue"] for s in steps] == [1500, 800, 300, 800, 600]
+    assert [s["stepType"]["stepTypeKey"] for s in steps] == ["warmup", "interval", "recovery", "interval", "cooldown"]
+    assert [s["stepOrder"] for s in steps if "targetValueOne" in s] == [2, 4]
+    assert workout_fingerprint(payload) != workout_fingerprint(dict(payload, steps=parts[::-1]))
+    for malformed in [[], [{}], [{"kind": [], "meters": -1}], parts[:-1]]:
+        assert len(build_workout(dict(payload, steps=malformed))["workoutSegments"][0]["workoutSteps"]) == 3

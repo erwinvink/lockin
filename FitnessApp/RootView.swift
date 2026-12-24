@@ -49,11 +49,41 @@ struct RootView: View {
 
         didSeedPreviewData = true
         try? seedTwoWeekActivityPreview(in: modelContext)
+        if arguments.contains("SeedSpeedGoal") {
+            try? seedSpeedGoalPreview(in: modelContext)
+        }
     }
     #endif
 }
 
 #if DEBUG
+/// On top of the two weeks: the 5K goal, repetitions today and a 5K test
+/// yesterday that still needs its time.
+func seedSpeedGoalPreview(in modelContext: ModelContext, now: Date = Date(), calendar: Calendar = .current) throws {
+    if let goal = try modelContext.fetch(FetchDescriptor<RaceGoal>()).first {
+        PlanInputs().apply(to: goal)
+    }
+    let yesterday = calendar.date(byAdding: .day, value: -1, to: now) ?? now
+    let test = WorkoutSession(
+        scheduledDate: yesterday, title: "5K test", weekIndex: 2, focus: .mixed, status: .completed,
+        summary: "AI: Timed 5K after an easy warm-up.", estimatedDurationMinutes: 50, discipline: .running,
+        runKind: .tempo, plannedDistanceKm: 8, runZone: "All out"
+    )
+    modelContext.insert(test)
+    modelContext.insert(RunLog(sessionId: test.id, completedAt: yesterday, distanceKm: 8.1, movingSeconds: 2_950, averageHr: 168, averagePaceSecPerKm: 364))
+    let repetition = [RunStep(kind: "work", meters: 400), RunStep(kind: "recover", meters: 200)]
+    let steps = [RunStep(kind: "warmup", meters: 1_500)]
+        + Array(repeating: repetition, count: 6).flatMap { $0 }.dropLast()
+        + [RunStep(kind: "cooldown", meters: 1_100)]
+    modelContext.insert(WorkoutSession(
+        scheduledDate: now, title: "6 × 400 m", weekIndex: 2, focus: .mixed,
+        summary: "AI: Short repeats at 5K effort. Stop while the last one still looks like the first.",
+        estimatedDurationMinutes: 40, discipline: .running, runKind: .intervals, plannedDistanceKm: 6,
+        runTargetType: .pace, runTargetLow: 325, runTargetHigh: 335, runZone: "5K effort", runSteps: steps
+    ))
+    try modelContext.save()
+}
+
 func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(), calendar: Calendar = .current) throws {
     try wipeAllData(in: modelContext)
 

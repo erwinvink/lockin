@@ -39,6 +39,28 @@ export function validateCombinedWeek(running: RunningWeek, strength: WeeklyPlan,
   return messages;
 }
 
+const LEG_EXERCISES: ReadonlySet<string> = new Set(["splitSquat", "calfRaise", "dumbbellHinge"]);
+
+/** Leg work comes off the day before a hard run or the race: tired legs spoil it. A session of only leg work stays for the planner's own rules. */
+export function withoutLegsBeforeHardRuns(
+  plan: WeeklyPlan,
+  runs: ReadonlyArray<{ dayOffset: number; kind: string }>,
+  context: CoachContext
+): { plan: WeeklyPlan; adjustments: string[] } {
+  const hardDays = new Set(runs.filter((run) => isHardRun(run.kind)).map((run) => run.dayOffset));
+  const race = raceOffset(context);
+  if (race !== null) hardDays.add(race);
+  const adjustments: string[] = [];
+  const sessions = plan.sessions.map((session) => {
+    if (!hardDays.has(session.dayOffset + 1) || !Array.isArray(session.exercises)) return session;
+    const exercises = session.exercises.filter((exercise) => !LEG_EXERCISES.has(exercise.exercise));
+    if (exercises.length === session.exercises.length || exercises.length === 0) return session;
+    adjustments.push(`${session.title}: leg work removed, because a hard run follows the next day.`);
+    return { ...session, exercises };
+  });
+  return { plan: adjustments.length > 0 ? { ...plan, sessions } : plan, adjustments };
+}
+
 /** Leg maintenance: 3 or more hard runs besides the long run, or the week above 1.1x the four-week training average. */
 export const LEG_MAINTENANCE_LIMITS = { hardRunsBesidesLongRun: 3, kmOverTrainingAverage: 1.1 } as const;
 

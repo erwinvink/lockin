@@ -152,6 +152,7 @@ export function buildCoachChatContextPayload(input: CoachChatPromptInput): Recor
           date: dateOnly(context.running.raceGoal.raceDate, timeZone),
           distanceKm: context.running.raceGoal.distanceKm,
           elevationGainM: context.running.raceGoal.elevationGainM,
+          timeGoal: context.running.timeGoal ? { ...context.running.timeGoal } : null,
           daysToRace: season.daysToRace,
           daysSinceRace: season.daysSinceRace,
           weeksToRace: weeksToGo(season),

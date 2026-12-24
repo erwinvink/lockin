@@ -51,6 +51,8 @@ struct OnboardingView: View {
                     raceDate: $inputs.raceDate,
                     raceDistanceKm: $inputs.raceDistanceKm,
                     raceElevationGainM: $inputs.raceElevationGainM,
+                    raceCurrentSeconds: $inputs.raceCurrentSeconds,
+                    raceGoalSeconds: $inputs.raceGoalSeconds,
                     runningDays: $inputs.runningDays,
                     longRunDay: $inputs.longRunDay
                 )
@@ -97,14 +99,9 @@ struct OnboardingView: View {
         modelContext.insert(profile)
         modelContext.insert(RankState())
         if inputs.isTrainingForRace {
-            modelContext.insert(
-                RaceGoal(
-                    name: inputs.raceName,
-                    raceDate: inputs.raceDate,
-                    distanceKm: Double(inputs.raceDistanceKm),
-                    elevationGainM: inputs.raceElevationGainM
-                )
-            )
+            let goal = RaceGoal()
+            inputs.apply(to: goal)
+            modelContext.insert(goal)
             profile.runningDays = inputs.runningDays
             profile.longRunDay = inputs.resolvedLongRunDay
         }
@@ -201,7 +198,7 @@ struct NowAndGoalSection: View {
     }
 }
 
-private struct NowGoalRow: View {
+struct NowGoalRow: View {
     var title: String
     @Binding var now: Int
     var nowRange: ClosedRange<Int>
@@ -209,6 +206,8 @@ private struct NowGoalRow: View {
     var goalRange: ClosedRange<Int>
     var isDuration = false
     var nowIsLocked = false
+
+    static let fieldWidth = NowGoalField.width
 
     var body: some View {
         HStack(spacing: 8) {
@@ -295,7 +294,7 @@ private struct NowGoalField: View {
 
 /// Seconds shown and typed as m:ss ("1:30"). A bare number reads as
 /// seconds, and a dot works as the separator too.
-private struct MinuteSecondFormat: ParseableFormatStyle {
+struct MinuteSecondFormat: ParseableFormatStyle {
     var parseStrategy: MinuteSecondParser { MinuteSecondParser() }
 
     func format(_ value: Int) -> String {
@@ -303,7 +302,7 @@ private struct MinuteSecondFormat: ParseableFormatStyle {
     }
 }
 
-private struct MinuteSecondParser: ParseStrategy {
+struct MinuteSecondParser: ParseStrategy {
     func parse(_ value: String) throws -> Int {
         let parts = value
             .split(omittingEmptySubsequences: false) { $0 == ":" || $0 == "." }
@@ -324,14 +323,43 @@ private struct MinuteSecondParser: ParseStrategy {
     }
 }
 
+/// The time now against the goal time, for races up to 10 km.
+struct RaceTimeRow: View {
+    @Binding var currentSeconds: Int
+    @Binding var goalSeconds: Int
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Spacer(minLength: 0)
+                Text("Now")
+                    .frame(width: NowGoalRow.fieldWidth)
+                Text("Goal")
+                    .frame(width: NowGoalRow.fieldWidth)
+            }
+            .font(.trail(12, .semibold, relativeTo: .caption1))
+            .foregroundStyle(AppTheme.muted)
+            .padding(.top, 8)
+            .accessibilityHidden(true)
+            NowGoalRow(title: "Time", now: $currentSeconds, nowRange: 0...9_000, goal: $goalSeconds, goalRange: 0...9_000, isDuration: true)
+        }
+    }
+
+    static let note = "An estimate is fine for now. Your first timed 5K replaces it."
+}
+
 struct RaceSection: View {
     @Binding var isTrainingForRace: Bool
     @Binding var raceName: String
     @Binding var raceDate: Date
     @Binding var raceDistanceKm: Int
     @Binding var raceElevationGainM: Int
+    @Binding var raceCurrentSeconds: Int
+    @Binding var raceGoalSeconds: Int
     @Binding var runningDays: Set<TrainingWeekday>
     @Binding var longRunDay: TrainingWeekday
+
+    private var isSpeedRace: Bool { Double(raceDistanceKm) <= RaceGoal.maxSpeedDistanceKm }
 
     private var orderedRunningDays: [TrainingWeekday] {
         TrainingWeekday.allCases.filter { runningDays.contains($0) }
@@ -387,6 +415,15 @@ struct RaceSection: View {
                     ListCardRow(minHeight: 52) {
                         IntegerField(title: "Climb", value: $raceElevationGainM, range: 0...30_000, suffix: "m")
                     }
+                    if isSpeedRace {
+                        ListCardRule()
+                        ListCardRow {
+                            RaceTimeRow(currentSeconds: $raceCurrentSeconds, goalSeconds: $raceGoalSeconds)
+                        }
+                    }
+                }
+                if isSpeedRace {
+                    NoteText(RaceTimeRow.note)
                 }
 
                 TrainingDaysPicker(

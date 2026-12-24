@@ -24,6 +24,7 @@ import {
 } from "./running-floors";
 import { RUNNING_LIMITS } from "./running-limits";
 import { daysBetween, postRaceDaysFor, SEASON_LIMITS } from "./season";
+import { isTestRun } from "./speed-goal";
 import type { CoachContext, RunningWeek, RunSummary, RunTarget } from "./types";
 import { wellnessGate, WELLNESS_GATE_LIMITS } from "./wellness-gate";
 
@@ -427,9 +428,9 @@ export function clampRunningWeek(
       const reducible = easy.reduce((sum, session) => sum + (session.distanceKm - easyFloor(session.distanceKm)), 0);
       // In a recovery week or the race window the cut is large, so the long
       // run and the quality session give up to 40% too once the easy runs
-      // are at their floor.
+      // are at their floor. A timed 5K keeps its length.
       const others = guardrails.weeklyVolume.phase
-        ? counted.filter((session) => !EASY_RUN_KINDS.has(session.kind) && session.distanceKm > 0)
+        ? counted.filter((session) => !EASY_RUN_KINDS.has(session.kind) && session.distanceKm > 0 && !isTestRun(session))
         : [];
       const otherReducible = others.reduce((sum, session) => sum + (session.distanceKm - phaseFloor(session.distanceKm)), 0);
       if (reducible + otherReducible >= excess) {

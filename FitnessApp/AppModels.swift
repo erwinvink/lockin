@@ -127,6 +127,9 @@ enum ExerciseKind: String, CaseIterable, Codable, Identifiable {
     case sidePlank
     case longLeverPlank
     case rkcPlank
+    case splitSquat
+    case calfRaise
+    case dumbbellHinge
     case weightedPlank
 
     var id: String { rawValue }
@@ -157,6 +160,9 @@ enum ExerciseKind: String, CaseIterable, Codable, Identifiable {
         case .sidePlank: "Side plank"
         case .longLeverPlank: "Long-lever plank"
         case .rkcPlank: "RKC plank"
+        case .splitSquat: "Split squat"
+        case .calfRaise: "Calf raise"
+        case .dumbbellHinge: "Dumbbell Romanian deadlift"
         case .weightedPlank: "Weighted plank"
         }
     }
@@ -515,6 +521,8 @@ final class WorkoutSession {
     var runTargetLow: Int = 0
     var runTargetHigh: Int = 0
     var runZone: String = ""
+    /// The run's legs as JSON (`[RunStep]`); nil for a run in one block.
+    var runStepsData: Data? = nil
     var garminWorkoutId: String = ""
     var pushedToGarminAt: Date? = nil
     var garminSyncStatusRaw: String = ""
@@ -541,6 +549,7 @@ final class WorkoutSession {
         runTargetLow: Int = 0,
         runTargetHigh: Int = 0,
         runZone: String = "",
+        runSteps: [RunStep] = [],
         garminWorkoutId: String = "",
         pushedToGarminAt: Date? = nil,
         garminSyncStatus: GarminWorkoutSyncStatus? = nil,
@@ -568,6 +577,7 @@ final class WorkoutSession {
         self.runTargetLow = runTargetLow
         self.runTargetHigh = runTargetHigh
         self.runZone = runZone
+        self.runStepsData = runSteps.isEmpty ? nil : try? JSONEncoder().encode(runSteps)
         self.garminWorkoutId = garminWorkoutId
         self.pushedToGarminAt = pushedToGarminAt
         self.garminSyncStatusRaw = garminSyncStatus?.rawValue ?? ""
@@ -581,6 +591,11 @@ final class WorkoutSession {
     var runKind: RunKind? { RunKind(rawValue: runKindRaw) }
     var runTargetType: RunTargetType? { RunTargetType(rawValue: runTargetTypeRaw) }
     var isRun: Bool { discipline == .running }
+    var runSteps: [RunStep] {
+        runStepsData.flatMap { try? JSONDecoder().decode([RunStep].self, from: $0) } ?? []
+    }
+    /// The coach gives every timed 5K this title (TEST_TITLE in the proxy).
+    var isFiveKTest: Bool { isRun && title.localizedCaseInsensitiveContains("5K test") }
     var garminSyncStatus: GarminWorkoutSyncStatus? {
         get { GarminWorkoutSyncStatus(rawValue: garminSyncStatusRaw) }
         set { garminSyncStatusRaw = newValue?.rawValue ?? "" }
@@ -1225,6 +1240,13 @@ enum CoachChatHistory {
     }
 }
 
+/// One leg of a run with repetitions, as the coach and the watch know it.
+struct RunStep: Codable, Equatable {
+    /// "warmup", "work", "recover" or "cooldown".
+    var kind: String
+    var meters: Int
+}
+
 @Model
 final class RaceGoal {
     var id: UUID = UUID()
@@ -1234,6 +1256,12 @@ final class RaceGoal {
     var elevationGainM: Int = 0
     var baselineWeeklyKm: Double = 0
     var longestRecentRunKm: Double = 0
+    /// Finish time to reach over the race distance; 0 when there is none.
+    var goalSeconds: Int = 0
+    /// What the athlete runs over that distance now; 0 when unknown.
+    var currentSeconds: Int = 0
+    /// The day the current time was run; nil while it is an estimate.
+    var currentMeasuredAt: Date? = nil
     var createdAt: Date = Date()
 
     init(
@@ -1244,6 +1272,9 @@ final class RaceGoal {
         elevationGainM: Int = 0,
         baselineWeeklyKm: Double = 0,
         longestRecentRunKm: Double = 0,
+        goalSeconds: Int = 0,
+        currentSeconds: Int = 0,
+        currentMeasuredAt: Date? = nil,
         createdAt: Date = Date()
     ) {
         self.id = id
@@ -1253,8 +1284,17 @@ final class RaceGoal {
         self.elevationGainM = elevationGainM
         self.baselineWeeklyKm = baselineWeeklyKm
         self.longestRecentRunKm = longestRecentRunKm
+        self.goalSeconds = goalSeconds
+        self.currentSeconds = currentSeconds
+        self.currentMeasuredAt = currentMeasuredAt
         self.createdAt = createdAt
     }
+
+    /// Races up to 10 km are about speed: they carry a time now and a goal
+    /// time (SPEED_GOAL in the proxy).
+    static let maxSpeedDistanceKm = 10.0
+
+    var isSpeedGoal: Bool { distanceKm > 0 && distanceKm <= Self.maxSpeedDistanceKm }
 }
 
 @Model

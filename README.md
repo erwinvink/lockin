@@ -1,6 +1,6 @@
 # lockin
 
-lockin is a native iOS training app for strict calisthenics goals. It starts from the athlete's current numbers, builds an exact weekly plan, tracks completed and missed sessions, and uses a hosted AI coach proxy to generate future workouts without putting an OpenAI API key in the mobile app. Alongside the strength goals it can coach toward an ultrarunning race goal, with two-way Garmin sync through a small server-side sidecar.
+lockin is a native iOS training app for strict calisthenics goals. It starts from the athlete's current numbers, builds an exact weekly plan, tracks completed and missed sessions, and uses a hosted AI coach proxy to generate future workouts without putting an OpenAI API key in the mobile app. Alongside the strength goals it can coach toward a running goal, from a fast 5K to an ultra, with two-way Garmin sync through a small server-side sidecar.
 
 The app is currently iOS only. This repository should be treated as the reference implementation for an Android client: copy the product behavior and API contract, not the SwiftUI code.
 
@@ -27,9 +27,11 @@ Core app flow:
 - Keep a Coach screen for generating a week, refreshing a coach verdict, checking proxy health, and choosing the model. The default coach model is `gpt-6.1-sol`.
 - Keep a Profile screen for training-day changes, reminders, and full local reset. Changing training days, running days, the long-run day or the race goal triggers one forced replan when the athlete leaves Profile.
 
-### Running goal and ultra coach
+### Running goal
 
-lockin also coaches ultrarunning alongside the strength work. The athlete can set a race goal — name, race date, distance in km, and elevation gain in meters — plus preferred running days and a long-run day. With a race goal set, the Coach screen plans the week as one coordinated whole: the runs are planned first (long run, quality work, easy volume), then the strength sessions are scheduled around them so hard days do not collide.
+lockin also coaches running alongside the strength work. The athlete can set a race goal — name, race date, distance in km, and elevation gain in meters — plus preferred running days and a long-run day. With a race goal set, the Coach screen plans the week as one coordinated whole: the runs are planned first (long run, quality work, easy volume), then the strength sessions are scheduled around them so hard days do not collide.
+
+A race of 10 km or shorter also has a time now and a goal time. Running then leads the season in 12-week blocks (aerobic base, threshold, speed, timed 5K), repetitions go to the watch one by one, and the result of each "5K test" sets the next block's paces. The rules live in `Proxy/src/coach/planner/speed-goal.ts` and the running skill's `references/5k-speed.md`.
 
 With a Garmin account connected on the server, the sync is two-way:
 

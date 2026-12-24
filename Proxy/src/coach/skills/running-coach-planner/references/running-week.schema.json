@@ -20,7 +20,8 @@
           "elevationMeters",
           "target",
           "zone",
-          "notes"
+          "notes",
+          "intervals"
         ],
         "properties": {
           "title": { "type": "string" },
@@ -41,7 +42,19 @@
             }
           },
           "zone": { "type": "string" },
-          "notes": { "type": "array", "items": { "type": "string" } }
+          "notes": { "type": "array", "items": { "type": "string" } },
+          "intervals": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["warmupMeters", "repeats", "workMeters", "recoverMeters", "cooldownMeters"],
+            "properties": {
+              "warmupMeters": { "type": "integer", "minimum": 0 },
+              "repeats": { "type": "integer", "minimum": 0, "maximum": 20 },
+              "workMeters": { "type": "integer", "minimum": 0 },
+              "recoverMeters": { "type": "integer", "minimum": 0 },
+              "cooldownMeters": { "type": "integer", "minimum": 0 }
+            }
+          }
         }
       }
     }

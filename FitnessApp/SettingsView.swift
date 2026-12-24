@@ -135,8 +135,9 @@ struct SettingsView: View {
     }
 
     private func createRaceGoal() {
-        let raceDate = Calendar.current.date(byAdding: .weekOfYear, value: 16, to: Date()) ?? Date()
-        modelContext.insert(RaceGoal(raceDate: raceDate, distanceKm: 50, elevationGainM: 1_000))
+        let goal = RaceGoal()
+        PlanInputs().apply(to: goal)
+        modelContext.insert(goal)
         if profile.runningDays.isEmpty {
             profile.runningDays = [.tuesday, .thursday, .saturday]
             profile.longRunDay = .saturday
@@ -389,7 +390,7 @@ private struct RaceGoalSection: View {
                 )
             } else {
                 VStack(alignment: .leading, spacing: 12) {
-                    NoteText("Set a race goal to unlock the ultra coach. It plans your runs around the race and sends them to your watch.")
+                    NoteText("Set a running goal, from a fast 5K to an ultra. The coach plans your runs around it and sends them to your watch.")
                     Button(action: onCreateGoal) {
                         Label("Set up running", systemImage: "figure.run")
                     }
@@ -447,6 +448,12 @@ private struct RaceGoalEditor: View {
                     IntegerField(title: "Climb", value: elevationBinding, range: 0...30_000, suffix: "m")
                 }
                 ListCardRule()
+                if goal.isSpeedGoal {
+                    ListCardRow {
+                        RaceTimeRow(currentSeconds: currentSecondsBinding, goalSeconds: goalSecondsBinding)
+                    }
+                    ListCardRule()
+                }
                 if hasConfirmedRuns {
                     // Real run history owns these numbers; editable fields here
                     // would be silently overwritten on the next sync.
@@ -462,6 +469,12 @@ private struct RaceGoalEditor: View {
                         IntegerField(title: "Longest recent run", value: longestRecentRunBinding, range: 0...200, suffix: "km")
                     }
                 }
+            }
+
+            if goal.isSpeedGoal {
+                NoteText(goal.currentMeasuredAt.map {
+                    "Your time now comes from your 5K test on \($0.formatted(.dateTime.day().month(.wide)))."
+                } ?? RaceTimeRow.note)
             }
 
             NoteText(hasConfirmedRuns
@@ -528,7 +541,38 @@ private struct RaceGoalEditor: View {
     private var distanceBinding: Binding<Int> {
         Binding(
             get: { Int(goal.distanceKm.rounded()) },
-            set: { goal.distanceKm = Double($0); onGoalChange() }
+            set: {
+                guard goal.distanceKm != Double($0) else { return }
+                goal.distanceKm = Double($0)
+                // Times belong to the distance they were set for.
+                goal.currentSeconds = 0
+                goal.goalSeconds = 0
+                goal.currentMeasuredAt = nil
+                onGoalChange()
+            }
+        )
+    }
+
+    private var currentSecondsBinding: Binding<Int> {
+        Binding(
+            get: { goal.currentSeconds },
+            set: {
+                guard goal.currentSeconds != $0 else { return }
+                goal.currentSeconds = $0
+                goal.currentMeasuredAt = nil
+                onGoalChange()
+            }
+        )
+    }
+
+    private var goalSecondsBinding: Binding<Int> {
+        Binding(
+            get: { goal.goalSeconds },
+            set: {
+                guard goal.goalSeconds != $0 else { return }
+                goal.goalSeconds = $0
+                onGoalChange()
+            }
         )
     }
 

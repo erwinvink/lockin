@@ -429,6 +429,7 @@ function normalizeWorkout(value: unknown): GarminSyncWorkoutPayload | null {
     return null;
   }
   const target = isRecord(value.target) ? value.target : {};
+  const steps = normalizeSteps(value.steps, finiteNumber(value.distanceKm));
   return {
     sessionId,
     title,
@@ -442,8 +443,21 @@ function normalizeWorkout(value: unknown): GarminSyncWorkoutPayload | null {
       high: Math.round(finiteNumber(target.high))
     },
     notes: cleanString(value.notes),
+    ...(steps ? { steps } : {}),
     existingGarminWorkoutId: cleanId(value.existingGarminWorkoutId ?? "") || null
   };
+}
+
+/** The run's legs, or undefined when they do not add up: the watch then gets one block instead of no workout. */
+function normalizeSteps(raw: unknown, km: number): GarminSyncWorkoutPayload["steps"] {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 50) return undefined;
+  const steps: NonNullable<GarminSyncWorkoutPayload["steps"]> = [];
+  for (const step of raw) {
+    if (!isRecord(step) || typeof step.kind !== "string" || !["warmup", "work", "recover", "cooldown"].includes(step.kind)) return undefined;
+    if (typeof step.meters !== "number" || !Number.isInteger(step.meters) || step.meters < 1) return undefined;
+    steps.push({ kind: step.kind, meters: step.meters });
+  }
+  return steps.reduce((sum, step) => sum + step.meters, 0) === Math.round(km * 1000) ? steps : undefined;
 }
 
 function lockedThroughDateFor(value: unknown, nowDate: Date): string {

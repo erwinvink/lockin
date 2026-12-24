@@ -173,7 +173,7 @@ function answerForIntent(
       return [
         `${memoryPrefix}Your biggest improvement point is not doing more random work; it is making the next useful progression visible while protecting recovery.`,
         facts.runningLine
-          ? `For the ultra, that means long-run progression and enough easy volume. ${facts.runningLine}`
+          ? `For your running, that means steady easy volume and the planned quality session. ${facts.runningLine}`
           : `For strength, that means progressing the repeated goal work rather than adding noise. ${facts.progressLine}`,
         `Next step: ${evaluation.nextAction}`
       ].join(" ");

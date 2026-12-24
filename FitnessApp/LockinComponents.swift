@@ -155,7 +155,13 @@ func raceCountdownText(_ raceDate: Date, now: Date = Date(), calendar: Calendar 
 func raceSignEyebrow(_ raceDate: Date, now: Date = Date(), calendar: Calendar = .current) -> String {
     let days = daysUntilRaceDay(raceDate, now: now, calendar: calendar)
     if days < 0 { return racedDaysAgoText(-days) }
-    return "Race day, \(raceDate.formatted(.dateTime.day().month(.abbreviated)))"
+    return "Race day, \(raceDayText(raceDate, now: now, calendar: calendar))"
+}
+
+/// "24 Dec", with the year once race day is a year or more away.
+func raceDayText(_ raceDate: Date, month: Date.FormatStyle.Symbol.Month = .abbreviated, now: Date = Date(), calendar: Calendar = .current) -> String {
+    let style = Date.FormatStyle.dateTime.day().month(month)
+    return raceDate.formatted(daysUntilRaceDay(raceDate, now: now, calendar: calendar) >= 365 ? style.year() : style)
 }
 
 /// Whole days from today to race day; negative once the race has passed.
