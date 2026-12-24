@@ -18,6 +18,9 @@
       { "currentMax": "0-29 s", "use": "short plank holds (15-20 s) and hollowHold regressions." },
       { "currentMax": "30-120 s", "use": "plank holds inside the working cap; sidePlank for lateral core." },
       { "currentMax": "121 s+", "use": "keep two plank holds a week for the goal; add harder variants: longLeverPlank, rkcPlank, weightedPlank (loaded backpack)." }
+    ],
+    "legs": [
+      { "when": "the athlete runs", "use": "two short blocks a week at the end of a session: splitSquat, calfRaise, and dumbbellHinge with dumbbells; medium effort, never the day before a long or quality run." }
     ]
   },
   "exercises": {
@@ -220,6 +223,41 @@
       "formStandard": "Maximal-tension plank: elbows pulled toward the toes, glutes and quads squeezed; short holds (10-20 s).",
       "trainingRole": ["core-strength", "progression"],
       "defaultRestSeconds": 75
+    },
+    "splitSquat": {
+      "title": "Split squat",
+      "requiredEquipment": [],
+      "goalMetric": null,
+      "family": "legs",
+      "formStandard": "Stand in a split stance. Lower straight down with control, then stand. Do the listed reps on each side.",
+      "trainingRole": [
+        "running-support"
+      ],
+      "defaultRestSeconds": 90
+    },
+    "calfRaise": {
+      "title": "Calf raise",
+      "requiredEquipment": [],
+      "goalMetric": null,
+      "family": "legs",
+      "formStandard": "Rise onto the balls of both feet. Pause at the top and lower slowly. Hold a support for balance.",
+      "trainingRole": [
+        "running-support"
+      ],
+      "defaultRestSeconds": 60
+    },
+    "dumbbellHinge": {
+      "title": "Dumbbell Romanian deadlift",
+      "requiredEquipment": [
+        "dumbbells"
+      ],
+      "goalMetric": null,
+      "family": "legs",
+      "formStandard": "Start light. Keep the weights close to your legs and your back neutral. Push the hips back, then stand tall.",
+      "trainingRole": [
+        "running-support"
+      ],
+      "defaultRestSeconds": 120
     },
     "weightedPlank": {
       "title": "Weighted plank",

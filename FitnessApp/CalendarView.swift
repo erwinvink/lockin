@@ -7,6 +7,7 @@ struct CalendarView: View {
     @Query(sort: \SetPrescription.orderIndex) private var prescriptions: [SetPrescription]
     @Query(sort: \PerformanceLog.completedAt, order: .reverse) private var logs: [PerformanceLog]
     @Query(sort: \RunLog.completedAt, order: .reverse) private var runLogs: [RunLog]
+    @Query(sort: \RaceGoal.createdAt) private var raceGoals: [RaceGoal]
     @Query(sort: \UserProfile.createdAt) private var profiles: [UserProfile]
     @State private var historyPage = 0
     @State private var selectedSession: WorkoutSession?
@@ -138,7 +139,7 @@ struct CalendarView: View {
                                                 session: session,
                                                 log: logForSession(session),
                                                 runLog: runLogForSession(session),
-                                                onRate: rateAction(for: runLogForSession(session))
+                                                onRate: rateAction(for: runLogForSession(session), session: session)
                                             )
                                         }
                                     }
@@ -200,8 +201,10 @@ struct CalendarView: View {
         logs.first { $0.sessionId == session.id }
     }
 
-    private func rateAction(for runLog: RunLog?) -> (() -> Void)? {
-        guard let runLog, runLog.rpe == 0, profiles.first != nil else { return nil }
+    private func rateAction(for runLog: RunLog?, session: WorkoutSession) -> (() -> Void)? {
+        guard let runLog, profiles.first != nil,
+              runLog.rpe == 0 || needsFiveKResult(session: session, runLog: runLog, goal: raceGoals.first)
+        else { return nil }
         return { ratingLog = runLog }
     }
 
@@ -308,7 +311,8 @@ private struct HistoryRow: View {
     var session: WorkoutSession
     var log: PerformanceLog?
     var runLog: RunLog?
-    /// Set for a run that has no RPE or feel yet (Garmin completed it).
+    /// Set for a run that has no RPE or feel yet (Garmin completed it), or a
+    /// 5K test without its time.
     var onRate: (() -> Void)?
 
     var body: some View {
@@ -597,6 +601,14 @@ private struct RunPreviewDetails: View {
     var body: some View {
         VStack(spacing: 0) {
             PreviewInfoRow(title: "Distance", value: runDistanceText(km: session.plannedDistanceKm))
+            if let steps = runStepsText(session.runSteps) {
+                Text(steps)
+                    .font(.trail(16, .semibold, relativeTo: .body).monospacedDigit())
+                    .foregroundStyle(AppTheme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 14)
+            }
             if session.plannedElevationM > 0 {
                 Hairline()
                 PreviewInfoRow(title: "Climb", value: "\(session.plannedElevationM) m")

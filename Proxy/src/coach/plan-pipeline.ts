@@ -4,7 +4,8 @@ import { floorChangeSignals } from "./planner/continuity-floors";
 import { CONTINUITY_RULE, continuityState, keepRunningContinuity, strengthContinuityNotes, type ContinuityState } from "./planner/current-plan";
 import { clampRunningWeek, runningGuardrails, runningGuardrailsForPrompt, type RunningGuardrails } from "./planner/running-guardrails";
 import { clampWeeklyPlan, maxStrengthSessions, strengthGuardrailsForPrompt, strengthWeek, type StrengthWeek } from "./planner/strength-guardrails";
-import { validateCombinedWeek } from "./planner/validate-combined-week";
+import { withRunSteps } from "./planner/run-steps";
+import { validateCombinedWeek, withoutLegsBeforeHardRuns } from "./planner/validate-combined-week";
 import { validateRunningWeek } from "./planner/validate-running-week";
 import { validateWeeklyPlan } from "./planner/validate-week-plan";
 import type { CoachContext, RunningWeek, WeeklyPlan } from "./planner/types";
@@ -90,7 +91,7 @@ export async function runCombinedWeekPipeline(deps: CombinedPipelineDeps): Promi
         ? keepRunningContinuity(week, context.currentPlan)
         : { week, adjustments: [] };
       const clamped = clampRunningWeek(kept.week, context, guardrails);
-      return { value: clamped.week, adjustments: [...kept.adjustments, ...clamped.adjustments] };
+      return { value: withRunSteps(clamped.week), adjustments: [...kept.adjustments, ...clamped.adjustments] };
     },
     validate: (week) => validateRunningWeek(week, context, guardrails).messages,
     record: deps.recordValidationFailure
@@ -122,9 +123,10 @@ export async function runCombinedWeekPipeline(deps: CombinedPipelineDeps): Promi
     stage: "strength",
     generate: (repair) => deps.generateStrength(strengthGuidance, repair),
     prepare: (plan) => {
-      const clamped = clampWeeklyPlan(plan, context, week);
+      const legs = withoutLegsBeforeHardRuns(plan, plannedRuns, context);
+      const clamped = clampWeeklyPlan(legs.plan, context, week);
       const notes = strengthContinuity?.keep && context.currentPlan ? strengthContinuityNotes(clamped.plan, context.currentPlan) : [];
-      return { value: clamped.plan, adjustments: [...clamped.adjustments, ...notes] };
+      return { value: clamped.plan, adjustments: [...legs.adjustments, ...clamped.adjustments, ...notes] };
     },
     validate: (plan) => [
       ...validateWeeklyPlan(plan, context, week).messages,

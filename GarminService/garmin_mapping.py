@@ -15,6 +15,7 @@ from typing import Any
 _SPORT_RUNNING = {"sportTypeId": 1, "sportTypeKey": "running", "displayOrder": 1}
 _STEP_WARMUP = {"stepTypeId": 1, "stepTypeKey": "warmup", "displayOrder": 1}
 _STEP_COOLDOWN = {"stepTypeId": 2, "stepTypeKey": "cooldown", "displayOrder": 2}
+_STEP_RECOVERY = {"stepTypeId": 4, "stepTypeKey": "recovery", "displayOrder": 4}
 _STEP_INTERVAL = {"stepTypeId": 3, "stepTypeKey": "interval", "displayOrder": 3}
 _COND_DISTANCE = {
     "conditionTypeId": 1,
@@ -314,6 +315,24 @@ def _step(order: int, step_type: dict, end_condition: dict, end_value: float,
     return step
 
 
+def _distance_steps(raw: Any, distance_km: float, target: dict | None) -> list[dict]:
+    types = {"warmup": _STEP_WARMUP, "work": _STEP_INTERVAL, "recover": _STEP_RECOVERY,
+             "cooldown": _STEP_COOLDOWN}
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 50:
+        return []
+    steps = []
+    total = 0
+    for order, part in enumerate(raw, 1):
+        if not isinstance(part, dict):
+            return []
+        kind, meters = part.get("kind"), part.get("meters")
+        if not isinstance(kind, str) or kind not in types or type(meters) is not int or not 1 <= meters <= 100000:
+            return []
+        total += meters
+        steps.append(_step(order, types[kind], _COND_DISTANCE, meters, target if kind == "work" else None))
+    return steps if abs(total - distance_km * 1000) < 0.5 else []
+
+
 def build_workout(payload: Any) -> dict[str, Any]:
     """Build Garmin structured-workout JSON from a coach session payload.
 
@@ -350,7 +369,10 @@ def build_workout(payload: Any) -> dict[str, Any]:
             main_value = total
         main_condition = _COND_TIME
 
-    if hard:
+    explicit = _distance_steps(payload.get("steps"), distance_km, target)
+    if explicit:
+        steps = explicit
+    elif hard:
         steps = [
             _step(1, _STEP_WARMUP, _COND_TIME, _WARMUP_SECONDS),
             _step(2, _STEP_INTERVAL, main_condition, main_value, target),
@@ -359,7 +381,9 @@ def build_workout(payload: Any) -> dict[str, Any]:
     else:
         steps = [_step(1, _STEP_INTERVAL, main_condition, main_value, target)]
 
-    if duration_minutes > 0:
+    if explicit and duration_minutes <= 0:
+        estimated = round(distance_km * _DEFAULT_SEC_PER_KM)
+    elif duration_minutes > 0:
         estimated = int(round(duration_minutes * 60.0))
     elif distance_km > 0:
         sec_per_km = _DEFAULT_SEC_PER_KM
@@ -409,6 +433,8 @@ _FINGERPRINT_FIELDS = ("title", "date", "kind", "distanceKm", "durationMinutes",
 def workout_fingerprint(payload: Any) -> str:
     payload = payload if isinstance(payload, dict) else {}
     content = {field: payload.get(field) for field in _FINGERPRINT_FIELDS}
+    if payload.get("steps"):
+        content["steps"] = payload["steps"]
     raw = json.dumps(content, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
 

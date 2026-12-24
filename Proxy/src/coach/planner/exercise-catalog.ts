@@ -30,6 +30,9 @@ export const EXERCISE_CATALOG: Record<ExerciseKind, { title: string; requiredEqu
   sidePlank: { title: "Side plank", requiredEquipment: [] },
   longLeverPlank: { title: "Long-lever plank", requiredEquipment: [] },
   rkcPlank: { title: "RKC plank", requiredEquipment: [] },
+  splitSquat: { title: "Split squat", requiredEquipment: [] },
+  calfRaise: { title: "Calf raise", requiredEquipment: [] },
+  dumbbellHinge: { title: "Dumbbell Romanian deadlift", requiredEquipment: ["dumbbells"] },
   weightedPlank: { title: "Weighted plank", requiredEquipment: [], anyOfEquipment: ["backpack", "dumbbells"] },
   hollowHold: { title: "Hollow hold", requiredEquipment: [] },
   shoulderMobility: { title: "Shoulder mobility", requiredEquipment: [] }

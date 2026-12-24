@@ -250,6 +250,7 @@ struct LogRunView: View {
     private enum RunField: Hashable {
         case distance
         case minutes
+        case testTime
     }
 
     @Environment(\.dismiss) private var dismiss
@@ -258,12 +259,15 @@ struct LogRunView: View {
     private let endpoint = LocalCoachClient.defaultEndpointString
     @AppStorage("coachModelID") private var selectedModelID = CoachModelCatalog.defaultModelID
 
+    @Query(sort: \RaceGoal.createdAt) private var raceGoals: [RaceGoal]
+
     var mode: Mode
     var profile: UserProfile
 
     @FocusState private var focusedField: RunField?
     @State private var distanceText: String
     @State private var minutesText = ""
+    @State private var testTimeText = ""
     @State private var rpe: Int
     @State private var howFelt = 3
     @State private var notes = ""
@@ -305,6 +309,20 @@ struct LogRunView: View {
         return value
     }
 
+    /// A timed 5K for a speed goal: only the test itself counts, without the
+    /// warm-up and cool-down Garmin or the run fields include.
+    private var asksTestTime: Bool {
+        session?.isFiveKTest == true && raceGoals.first?.isSpeedGoal == true
+    }
+
+    /// 0 when left empty, nil when it can't be a 5K time.
+    private var parsedTestSeconds: Int? {
+        let trimmed = testTimeText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !asksTestTime || trimmed.isEmpty { return 0 }
+        guard let seconds = try? MinuteSecondParser().parse(trimmed), (720...4_500).contains(seconds) else { return nil }
+        return seconds
+    }
+
     private var parsedMinutes: Int? {
         let trimmed = minutesText.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return 0 }
@@ -342,6 +360,23 @@ struct LogRunView: View {
                     }
                 }
 
+                if asksTestTime {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("5K test")
+                            .font(.trail(17, .semibold, relativeTo: .headline))
+                            .foregroundStyle(AppTheme.text)
+                        VStack(spacing: 0) {
+                            runField(title: "Time over 5 km", text: $testTimeText, suffix: "", keyboard: .numbersAndPunctuation, field: .testTime)
+                        }
+                        .padding(.horizontal, 14)
+                        .card(padding: 0)
+                        NoteText(
+                            "Only the timed 5 km, without warm-up and cool-down. Type it like 27:30. The coach sets your interval pace from it.",
+                            isError: parsedTestSeconds == nil
+                        )
+                    }
+                }
+
                 EffortSection(rpe: $rpe, plannedRPE: session.map(plannedRPE(for:)) ?? 0)
 
                 FeelSection(howFelt: $howFelt, title: "How did it feel?")
@@ -354,7 +389,7 @@ struct LogRunView: View {
 
                 Button(isLogMode ? "Save run" : "Confirm run", action: save)
                     .buttonStyle(PrimaryActionButtonStyle())
-                    .disabled(isSaving || parsedDistanceKm == nil || parsedMinutes == nil)
+                    .disabled(isSaving || parsedDistanceKm == nil || parsedMinutes == nil || parsedTestSeconds == nil)
                     .accessibilityIdentifier("save-run-log-button")
             }
             .navigationTitle(isLogMode ? "Log run" : "Confirm run")
@@ -372,8 +407,19 @@ struct LogRunView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
+            .onAppear(perform: prefillTestTime)
         }
         .presentationBackground(AppTheme.background)
+    }
+
+    /// Reopening a logged test shows the time saved for that day.
+    private func prefillTestTime() {
+        guard testTimeText.isEmpty, asksTestTime, case .rate(let log, _) = mode,
+              let goal = raceGoals.first, goal.distanceKm == 5, goal.currentSeconds > 0,
+              let measuredAt = goal.currentMeasuredAt,
+              Calendar.current.isDate(measuredAt, inSameDayAs: log.completedAt)
+        else { return }
+        testTimeText = format(seconds: goal.currentSeconds)
     }
 
     private func runField(
@@ -406,7 +452,8 @@ struct LogRunView: View {
 
     private func save() {
         focusedField = nil
-        guard !isSaving, let distanceKm = parsedDistanceKm, let minutes = parsedMinutes else { return }
+        guard !isSaving, let distanceKm = parsedDistanceKm, let minutes = parsedMinutes, let test = parsedTestSeconds else { return }
+        let testSeconds = test > 0 ? test : nil
         isSaving = true
         saveError = nil
         let didTriggerDeload: Bool
@@ -414,13 +461,13 @@ struct LogRunView: View {
             switch mode {
             case .log(let session):
                 let status = try recordManualRun(
-                    RunLogEntry(distanceKm: distanceKm, movingSeconds: minutes * 60, rpe: rpe, howFelt: howFelt, notes: notes),
+                    RunLogEntry(distanceKm: distanceKm, movingSeconds: minutes * 60, rpe: rpe, howFelt: howFelt, notes: notes, testSeconds: testSeconds),
                     for: session,
                     in: modelContext
                 )
                 didTriggerDeload = status == .deload
             case .rate(let log, let session):
-                try rateRun(log, rpe: rpe, howFelt: howFelt, notes: notes, session: session, in: modelContext)
+                try rateRun(log, rpe: rpe, howFelt: howFelt, notes: notes, testSeconds: testSeconds, session: session, in: modelContext)
                 didTriggerDeload = ReadinessScale.fatigueLevel(fromHowFelt: howFelt) >= 9
             }
         } catch {

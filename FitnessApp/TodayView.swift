@@ -537,7 +537,7 @@ private struct RouteRow: View {
                     Text(item.exercise.title)
                         .font(.lockinRowTitle)
                         .foregroundStyle(isComplete ? AppTheme.muted : AppTheme.text)
-                        .lineLimit(1)
+                        .lineLimit(2)
                     if let effortLabel = item.plannedEffortLabel {
                         EffortPill(
                             label: effortLabel,
@@ -659,6 +659,14 @@ private struct RunRouteSection: View {
 
             VStack(spacing: 0) {
                 RunDetailRow(title: "Distance", value: runDistanceText(km: session.plannedDistanceKm))
+                if let steps = runStepsText(session.runSteps) {
+                    Hairline()
+                    Text(steps)
+                        .font(.trail(16, .semibold, relativeTo: .body).monospacedDigit())
+                        .foregroundStyle(AppTheme.text)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+                }
                 if session.plannedElevationM > 0 {
                     Hairline()
                     RunDetailRow(title: "Climb", value: "\(session.plannedElevationM) m")
@@ -672,6 +680,10 @@ private struct RunRouteSection: View {
             .card(padding: 0)
 
             WatchStatusRow(session: session)
+
+            if session.isFiveKTest {
+                NoteText("After the test, tap Rate next to this run in Log and fill in your 5K time.")
+            }
 
             // Garmin completes runs automatically; this is for runs without
             // the watch, or when Garmin isn't connected.

@@ -164,7 +164,8 @@ final class NewPlanTests: XCTestCase {
         let goal = try XCTUnwrap(try modelContext.fetch(FetchDescriptor<RaceGoal>()).first)
         XCTAssertEqual(goal.name, "Zugspitz Trail")
         XCTAssertEqual(goal.raceDate, day(70))
-        XCTAssertEqual(goal.distanceKm, 50)
+        XCTAssertEqual(goal.distanceKm, 5, "A new race starts as the 5K goal")
+        XCTAssertEqual(goal.goalSeconds, 1_050)
         XCTAssertEqual(profile.runningDays, [.tuesday, .thursday, .saturday])
         XCTAssertEqual(profile.longRunDay, .saturday)
     }
@@ -306,6 +307,126 @@ final class NewPlanTests: XCTestCase {
 
         profile.painNotes = ""
         XCTAssertEqual(coachProfileNotes(for: profile), "Keep each strength session within 45 minutes.")
+    }
+
+    // MARK: Speed goal
+
+    func testPastRaceMakesRoomForTheFiveKGoal() {
+        let past = RaceGoal(name: "Trail 45K", raceDate: day(-54), distanceKm: 45, elevationGainM: 1_800, baselineWeeklyKm: 22)
+        let numbers = StrengthNumbers(pullUps: 8, pushUps: 28, plankSeconds: 95)
+
+        let inputs = PlanInputs(profile: profileFixture(), raceGoal: past, current: numbers, now: now)
+
+        XCTAssertTrue(inputs.isTrainingForRace)
+        XCTAssertEqual(inputs.raceDistanceKm, 5)
+        XCTAssertEqual(inputs.raceElevationGainM, 0)
+        XCTAssertEqual(inputs.raceGoalSeconds, 1_050)
+        XCTAssertGreaterThan(inputs.raceDate, day(700))
+        XCTAssertEqual(inputs.targetDate, inputs.raceDate)
+        XCTAssertNil(inputs.blockingReason)
+
+        // On race day itself the race still stands.
+        let today = RaceGoal(name: "Trail 45K", raceDate: calendar.startOfDay(for: now), distanceKm: 45)
+        XCTAssertEqual(PlanInputs(profile: profileFixture(), raceGoal: today, current: numbers, now: now).raceDistanceKm, 45)
+
+        inputs.apply(to: past)
+        XCTAssertEqual(past.distanceKm, 5)
+        XCTAssertEqual(past.currentSeconds, 1_725)
+        XCTAssertEqual(past.baselineWeeklyKm, 22, "Run history stays")
+    }
+
+    func testApplyingInputsKeepsAMeasuredTimeUntilItIsEdited() {
+        let goal = RaceGoal(name: "5K", raceDate: day(300), distanceKm: 5, goalSeconds: 1_050, currentSeconds: 1_500, currentMeasuredAt: day(-3))
+        var inputs = PlanInputs(profile: profileFixture(), raceGoal: goal, current: StrengthNumbers(pullUps: 5, pushUps: 20, plankSeconds: 60))
+
+        inputs.apply(to: goal)
+        XCTAssertEqual(goal.currentMeasuredAt, day(-3))
+
+        inputs.raceCurrentSeconds = 1_450
+        inputs.apply(to: goal)
+        XCTAssertEqual(goal.currentSeconds, 1_450)
+        XCTAssertNil(goal.currentMeasuredAt)
+
+        inputs.raceDistanceKm = 10
+        XCTAssertNotNil(inputs.blockingReason, "17:30 can't be a 10K time")
+
+        inputs.raceDistanceKm = 50
+        XCTAssertNil(inputs.blockingReason)
+        inputs.apply(to: goal)
+        XCTAssertEqual(goal.goalSeconds, 0)
+    }
+
+    func testCoachRequestSendsTimesOnlyForSpeedGoals() throws {
+        let measured = day(-3)
+        let goal = RaceGoal(name: "5K", raceDate: day(300), distanceKm: 5, goalSeconds: 1_050, currentSeconds: 1_500, currentMeasuredAt: measured)
+        func raceGoal(_ goal: RaceGoal) throws -> [String: Any] {
+            let request = makeCoachRequest(profile: profileFixture(), modelID: "gpt-5-mini", logs: [], sessions: [], raceGoal: goal)
+            let object = try JSONSerialization.jsonObject(with: JSONEncoder.coachEncoder.encode(request)) as? [String: Any]
+            return try XCTUnwrap((object?["running"] as? [String: Any])?["raceGoal"] as? [String: Any])
+        }
+
+        let speed = try raceGoal(goal)
+        XCTAssertEqual(speed["goalSeconds"] as? Int, 1_050)
+        XCTAssertEqual(speed["currentSeconds"] as? Int, 1_500)
+        XCTAssertEqual(speed["currentMeasuredAt"] as? String, ISO8601DateFormatter().string(from: measured))
+
+        goal.distanceKm = 50
+        let ultra = try raceGoal(goal)
+        XCTAssertNil(ultra["goalSeconds"])
+        XCTAssertNil(ultra["currentSeconds"])
+        XCTAssertNil(ultra["currentMeasuredAt"])
+    }
+
+    func testRepetitionsReachTheSessionAndTheWatch() throws {
+        let container = try ModelContainerFactory.make(inMemory: true)
+        let modelContext = container.mainContext
+        let json = """
+        {"summary":"","safetyFlags":[],"sessions":[
+        {"title":"6 x 400 m","dayOffset":1,"kind":"intervals","purpose":"Speed","distanceKm":4.9,"durationMinutes":32,"elevationMeters":0,
+        "target":{"type":"pace","low":300,"high":310},"zone":"Z4","notes":[],
+        "steps":[{"kind":"warmup","meters":1500},{"kind":"work","meters":400},{"kind":"recover","meters":200},{"kind":"work","meters":400},{"kind":"cooldown","meters":1000}]},
+        {"title":"Easy","dayOffset":2,"kind":"easy","purpose":"Base","distanceKm":5,"durationMinutes":35,"elevationMeters":0,
+        "target":{"type":"hr","low":130,"high":145},"zone":"Z2","notes":[]}]}
+        """
+        let week = try JSONDecoder().decode(RunningWeekResponse.self, from: Data(json.utf8))
+        try persist(runningWeek: week, weekStart: now, in: modelContext)
+
+        let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.scheduledDate)]))
+        let workouts = garminSyncWorkouts(from: sessions)
+        XCTAssertEqual(workouts.map { $0.steps?.count }, [5, nil])
+        XCTAssertEqual(
+            runStepsText(sessions[0].runSteps, locale: Locale(identifier: "en_US")),
+            "1.5 km warm-up, 2 × 400 m with 200 m jog, 1 km cool-down"
+        )
+        XCTAssertNil(runStepsText(sessions[1].runSteps))
+    }
+
+    func testFiveKTestSetsTheCurrentTime() throws {
+        let container = try ModelContainerFactory.make(inMemory: true)
+        let modelContext = container.mainContext
+        let goal = RaceGoal(name: "5K", raceDate: day(300), distanceKm: 5, goalSeconds: 1_050, currentSeconds: 1_725, createdAt: day(-30))
+        modelContext.insert(goal)
+        let test = insertSession("5K test", day: 0, status: .planned, discipline: .running, in: modelContext)
+
+        try recordManualRun(
+            RunLogEntry(distanceKm: 8, movingSeconds: 3_000, rpe: 9, howFelt: 3, notes: "", testSeconds: 1_600),
+            for: test, in: modelContext, now: now
+        )
+        XCTAssertEqual(goal.currentSeconds, 1_600)
+        XCTAssertEqual(goal.currentMeasuredAt, now)
+
+        // Garmin completed an older test: rating it late changes nothing.
+        let older = insertSession("5K test", day: -5, status: .completed, discipline: .running, in: modelContext)
+        let olderLog = RunLog(sessionId: older.id, completedAt: day(-5), distanceKm: 8, movingSeconds: 3_100)
+        modelContext.insert(olderLog)
+        XCTAssertFalse(needsFiveKResult(session: older, runLog: olderLog, goal: goal))
+        try rateRun(olderLog, rpe: 9, howFelt: 3, testSeconds: 1_700, session: older, in: modelContext)
+        XCTAssertEqual(goal.currentSeconds, 1_600)
+
+        // A 10K goal gets the equivalent time.
+        goal.distanceKm = 10
+        try applyFiveKResult(seconds: 1_500, ranAt: day(1), in: modelContext)
+        XCTAssertEqual(goal.currentSeconds, 3_127, accuracy: 2)
     }
 
     // MARK: Fixtures

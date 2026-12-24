@@ -116,6 +116,8 @@ struct NewPlanView: View {
                 raceDate: $inputs.raceDate,
                 raceDistanceKm: $inputs.raceDistanceKm,
                 raceElevationGainM: $inputs.raceElevationGainM,
+                raceCurrentSeconds: $inputs.raceCurrentSeconds,
+                raceGoalSeconds: $inputs.raceGoalSeconds,
                 runningDays: $inputs.runningDays,
                 longRunDay: $inputs.longRunDay
             )

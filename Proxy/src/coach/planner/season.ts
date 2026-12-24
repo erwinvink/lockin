@@ -1,3 +1,4 @@
+import { isSpeedGoal } from "./speed-goal";
 import type { CoachContext, RunningRequest, Season, SeasonEmphasis, SeasonPhase } from "./types";
 
 /**
@@ -45,6 +46,12 @@ export const SEASON_READ_RULE =
  * It names no race: the athlete's own text stays in coachContext.
  */
 export function hybridCoachReadLens(season: Season): string {
+  if (season.speedGoal) {
+    const voice = "Write like an experienced 5K coach who also programs strength: direct, calm, practical, and not technical.";
+    return season.raceState === "upcoming"
+      ? `${voice} The time goal leads the read: say what this training block builds (coachContext.season.speedBlock) and how the running compares with coachContext.running.timeGoal; a current time that is not measured is an estimate, so call it one. Push-ups and pull-ups are goals of their own beside the run, so give them equal room in the strength read. Do not promise a finish time.`
+      : `${voice} No race is ahead, so the season leads the read instead of a race countdown: frame running and strength by coachContext.season (its phase, emphasis and reason).`;
+  }
   const voice = "Write like an experienced ultra-endurance coach who also programs strength: direct, calm, practical, and not technical.";
   return season.raceState === "upcoming"
     ? `${voice} Running volume, the long run, descent exposure, and the race countdown lead the read; strength work is framed as serving the race (part of the same training week, never a separate hobby); make no claim that it makes the athlete run faster or more economically: the plan has no heavy leg strength or plyometrics.`
@@ -114,18 +121,19 @@ export function computeSeason(race: SeasonRace | null | undefined, weekStart: st
   }
 
   const postRaceDays = postRaceDaysFor(race.distanceKm);
+  const speedGoal = isSpeedGoal(race.distanceKm) ? { speedGoal: true as const } : {};
   // A blank name is printed as "your race".
   const raceName = (race.name ?? "").trim() || null;
   const printed = raceName ?? "Your race";
   if (days >= 0) {
-    const upcoming = { raceState: "upcoming", raceName, daysToRace: days, daysSinceRace: null, postRaceDays, phase: upcomingPhase(days), emphasis: upcomingEmphasis(days) } as const;
+    const upcoming = { raceState: "upcoming", raceName, daysToRace: days, daysSinceRace: null, postRaceDays, phase: upcomingPhase(days), emphasis: upcomingEmphasis(days, race.distanceKm), ...speedGoal } as const;
     return days === 0
       ? withReason(upcoming, `${printed} is today`, "race day")
       : withReason(upcoming, `${printed} is in ${dayCount(days)}`);
   }
 
   const daysSinceRace = -days;
-  const past = { raceName, daysToRace: null, daysSinceRace, postRaceDays };
+  const past = { raceName, daysToRace: null, daysSinceRace, postRaceDays, ...speedGoal };
   const ago = `${printed} was ${dayCount(daysSinceRace)} ago`;
   return daysSinceRace <= postRaceDays
     ? withReason({ ...past, raceState: "recent", phase: "transition", emphasis: "transition" }, ago, `post-race transition until day ${postRaceDays} after the race`)
@@ -166,9 +174,11 @@ function upcomingPhase(days: number): SeasonPhase {
   return "general_preparation";
 }
 
-function upcomingEmphasis(days: number): SeasonEmphasis {
+function upcomingEmphasis(days: number, distanceKm: number): SeasonEmphasis {
   const until = SEASON_LIMITS.emphasisUntilDays;
   if (days <= until.taper) return "taper";
+  // A fast 5K takes many months of running, so running leads the whole way.
+  if (isSpeedGoal(distanceKm)) return "run_led";
   if (days <= until.run_led) return "run_led";
   if (days <= until.balanced) return "balanced";
   return "strength_led";

@@ -19,6 +19,7 @@ import {
 import { followsTodayHardRun, todayCountsAsRun, todayHardKind, todayRunLabel } from "./running-floors";
 import { QUALITY_RUN_KINDS, runRuleFor } from "./running-phase-limits";
 import { contextSeason, raceTimingText } from "./season";
+import { isTestRun, TEST_MIN_KM } from "./speed-goal";
 import type { CoachContext, RunningWeek } from "./types";
 import { WELLNESS_GATE_LIMITS } from "./wellness-gate";
 
@@ -97,6 +98,9 @@ export function validateRunningWeek(
     const problem = targetProblem(session.target);
     if (problem) {
       messages.push(`${label} ${problem}.`);
+    }
+    if (isTestRun(session) && session.distanceKm < TEST_MIN_KM) {
+      messages.push(`${label} (${session.title}) is ${session.distanceKm} km; the timed 5 km needs a warm-up and a cool-down, so make it at least ${TEST_MIN_KM} km and shorten the other runs. If the long-run cap is lower than that, plan a run titled "3K time trial" instead.`);
     }
     if (session.distanceKm < 0 || session.durationMinutes < 0 || session.elevationMeters < 0) {
       messages.push(`${label} has a negative distance, duration, or elevation.`);
@@ -207,7 +211,8 @@ export function validateRunningWeek(
     const raceDayOffset = guardrails.raceDayOffset;
     const onRaceDay = raceDayOffset !== null && longestRuns.some((session) => session.dayOffset === raceDayOffset);
     const onLongRunDay = longestRuns.some((session) => session.dayOffset === longRunDayOffset);
-    if (!onRaceDay && !onLongRunDay) {
+    // The timed 5K stands in for the week's long run, so it may be the longest run on another day.
+    if (!onRaceDay && !onLongRunDay && !longestRuns.some(isTestRun)) {
       messages.push(`The longest run must land on the selected long-run day (offset ${longRunDayOffset}).`);
     }
   }

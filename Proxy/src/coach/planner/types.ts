@@ -21,6 +21,9 @@ export type ExerciseKind =
   | "sidePlank"
   | "longLeverPlank"
   | "rkcPlank"
+  | "splitSquat"
+  | "calfRaise"
+  | "dumbbellHinge"
   | "weightedPlank"
   | "hollowHold"
   | "shoulderMobility";
@@ -290,6 +293,32 @@ export type CoachContext = {
   season?: Season;
 };
 
+/** The race's time goal as paces, computed so no prompt has to do arithmetic. */
+export type TimeGoal = {
+  goalTime: string;
+  goalPacePerKm: string;
+  /** Null when the athlete gave no time. */
+  currentTime: string | null;
+  currentPacePerKm: string | null;
+  /** The current time was run as a timed effort in the last 12 weeks: only then does it set interval pace. */
+  currentIsMeasured: boolean;
+  secondsToGain: number | null;
+};
+
+export type SpeedFocus = "aerobic_base" | "threshold" | "speed" | "test";
+
+/** Where a speed goal's 12-week training block stands (speed-goal.ts). */
+export type SpeedBlock = {
+  focus: SpeedFocus;
+  /** Which 12-week block of this plan, 1-based. */
+  block: number;
+  weekOfBlock: number;
+  weeksInBlock: number;
+  /** A timed 5K belongs in this week and has not been run yet. */
+  testDue: boolean;
+  reason: string;
+};
+
 export type RaceState = "upcoming" | "recent" | "none";
 export type SeasonPhase = "general_preparation" | "base" | "build" | "peak" | "taper" | "transition";
 export type SeasonEmphasis = "transition" | "strength_led" | "balanced" | "run_led" | "taper";
@@ -310,6 +339,10 @@ export type Season = {
   emphasis: SeasonEmphasis;
   /** One plain sentence for the prompts. */
   reason: string;
+  /** A race of 10 km or shorter: speed decides it, so the 5K reference applies. */
+  speedGoal?: true;
+  /** The current 12-week block of a speed goal while the race is more than 16 weeks away. */
+  speedBlock?: SpeedBlock;
 };
 
 export type CurrentPlanRun = {
@@ -533,6 +566,18 @@ export type RunKind = "easy" | "long" | "recovery" | "hills" | "tempo" | "interv
  */
 export type RunTarget = { type: "pace" | "hr" | "none"; low: number; high: number };
 
+/** A quality run's repetitions as the planner writes them; repeats 0 for every other run. */
+export type RunIntervals = {
+  warmupMeters: number;
+  repeats: number;
+  workMeters: number;
+  recoverMeters: number;
+  cooldownMeters: number;
+};
+
+/** One leg of a run on the watch; only "work" carries the run's target. */
+export type RunStep = { kind: "warmup" | "work" | "recover" | "cooldown"; meters: number };
+
 export type RunningWeek = {
   summary: string;
   safetyFlags: string[];
@@ -547,6 +592,9 @@ export type RunningWeek = {
     target: RunTarget;
     zone: string;
     notes: string[];
+    intervals?: RunIntervals;
+    /** Computed from intervals after the caps (run-steps.ts); they add up to distanceKm. */
+    steps?: RunStep[];
   }>;
 };
 
@@ -572,6 +620,12 @@ export type RunningRequest = {
     raceDate: string;
     distanceKm: number;
     elevationGainM: number;
+    /** The finish time the athlete wants, in seconds (newer apps; absent without one). */
+    goalSeconds?: number;
+    /** The athlete's time over this distance now, in seconds: an estimate until currentMeasuredAt is set. */
+    currentSeconds?: number;
+    /** When currentSeconds was run as a timed effort (ISO-8601). */
+    currentMeasuredAt?: string;
   };
   baselineWeeklyKm: number;
   longestRecentRunKm: number;
@@ -618,6 +672,8 @@ export type CoachWellnessDay = {
 
 export type RunningContext = RunningRequest & {
   weeksToRace: number;
+  /** The time goal in paces, when the athlete set one (speed-goal.ts). */
+  timeGoal?: TimeGoal;
   /**
    * In the first weeks after the post-race transition: the average training
    * week before the stored race's taper, read from the whole run history the

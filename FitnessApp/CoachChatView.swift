@@ -22,7 +22,7 @@ struct CoachChatView: View {
 
     private static let starterQuestions = [
         "Am I working well?",
-        "Am I on schedule for the Eiger Ultra?",
+        "Am I on schedule for my race goal?",
         "What is my biggest improvement point?",
         "Can you motivate me?",
         "What can you say about fatigue?",

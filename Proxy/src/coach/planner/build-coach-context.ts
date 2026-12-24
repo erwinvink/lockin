@@ -20,6 +20,7 @@ import { computeReadiness, planBlockStartMs, sortedTrainingLogs } from "./readin
 import { planBlockContext } from "./plan-block";
 import { preTaperTrainingWeekKm } from "./running-floors";
 import { computeSeason, daysBetween } from "./season";
+import { computeSpeedBlock, timeGoalOf } from "./speed-goal";
 import { ROLLING_TREND } from "./summarize-training-history";
 import type {
   CoachContext,
@@ -83,6 +84,9 @@ function buildBaseContext(request: CoachRequest, now: Date): CoachContext {
   const { state, riskFlags, effort, currentPartialMonth, lastFullMonth, previousFullMonth, twoFullMonthTrend, rollingTrend } =
     computeReadiness(request, sortedLogs, now, adherence);
   const season = computeSeason(request.running?.raceGoal, request.weekStart);
+  // The last 16 weeks before the race follow the race phases instead of the 12-week blocks.
+  const speedBlock = season.speedGoal && season.raceState === "upcoming" && season.phase === "general_preparation" ? computeSpeedBlock(request) : null;
+  const timeGoal = request.running ? timeGoalOf(request.running.raceGoal, request.weekStart) : undefined;
 
   return {
     profile: {
@@ -134,11 +138,12 @@ function buildBaseContext(request: CoachRequest, now: Date): CoachContext {
             .sort((a, b) => new Date(a.completedAt).getTime() - new Date(b.completedAt).getTime())
             .slice(-30),
           weeksToRace: weeksToRace(request.running.raceGoal.raceDate, request.weekStart),
+          ...(timeGoal ? { timeGoal } : {}),
           // From the whole history the app sent: the last 30 runs stop short of the weeks before the taper.
           preTaperTrainingWeekKm: preTaperTrainingWeekKm(request.running, season, request.weekStart)
         }
       : undefined,
-    season
+    season: speedBlock ? { ...season, reason: `${season.reason} ${speedBlock.reason}`, speedBlock } : season
   };
 }
 

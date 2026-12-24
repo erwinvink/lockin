@@ -269,6 +269,7 @@ type SkillBundle = {
 type RunningSkillBundle = {
   instructions: string;
   ultraPeriodization: string;
+  speedTraining: string;
   runningWeekSchema: Record<string, unknown>;
 };
 
@@ -633,15 +634,17 @@ async function loadSkillBundle(): Promise<SkillBundle> {
 }
 
 async function loadRunningSkillBundle(): Promise<RunningSkillBundle> {
-  const [instructions, ultraPeriodization, runningWeekSchemaRaw] = await Promise.all([
+  const [instructions, ultraPeriodization, speedTraining, runningWeekSchemaRaw] = await Promise.all([
     readFile(join(runningSkillRoot, "SKILL.md"), "utf8"),
     readFile(join(runningSkillRoot, "references", "ultra-periodization.md"), "utf8"),
+    readFile(join(runningSkillRoot, "references", "5k-speed.md"), "utf8"),
     readFile(join(runningSkillRoot, "references", "running-week.schema.json"), "utf8")
   ]);
 
   return {
     instructions,
     ultraPeriodization,
+    speedTraining,
     runningWeekSchema: JSON.parse(runningWeekSchemaRaw) as Record<string, unknown>
   };
 }
@@ -713,7 +716,8 @@ async function generateRunningWeek(
           "You are executing the following Agent Skill. Follow it exactly.",
           skill.instructions,
           "Reference: ultra-periodization.md",
-          skill.ultraPeriodization
+          skill.ultraPeriodization,
+          ...(context.season?.speedGoal ? ["Reference: 5k-speed.md", skill.speedTraining] : [])
         ].join("\n\n")
       },
       {

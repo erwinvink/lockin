@@ -3,6 +3,7 @@ import { highEffortOffPlan, testsAGoal } from "./effort-flags";
 import { GOAL_METRICS, hardestOf, isGoalTest, LOGGED_FLAG, METRIC_LABEL, METRIC_PLURAL, metricForExercise, prescriptionEffort, type GoalMetric } from "./goal-metrics";
 import { plural, round1 } from "./numbers";
 import { NORMAL_READINESS_STATES, readinessStateAt } from "./readiness-state";
+import { isSpeedGoal, speedFocusAt, speedFocusText } from "./speed-goal";
 import { computeSeason, daysBetween, postRaceDaysFor, seasonPhaseText } from "./season";
 import type {
   CoachContext,
@@ -324,6 +325,12 @@ export function planChangeSignals(
       const current = computeSeason(raceGoal, request.weekStart).phase;
       if (then !== current) {
         signals.push(`The season moved from ${seasonPhaseText(then)} to ${seasonPhaseText(current)} since the plan was made.`);
+      }
+      // A speed goal's 12-week block asks for other quality work in each part.
+      const focusThen = speedFocusAt(request.planBlockStartedAt, planDay);
+      const focusNow = speedFocusAt(request.planBlockStartedAt, request.weekStart);
+      if (isSpeedGoal(raceGoal.distanceKm) && current === "general_preparation" && focusThen && focusNow && focusThen.focus !== focusNow.focus) {
+        signals.push(`The 5K training block moved from ${speedFocusText(focusThen.focus)} to ${speedFocusText(focusNow.focus)} since the plan was made.`);
       }
     }
   }

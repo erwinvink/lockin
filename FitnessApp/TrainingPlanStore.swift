@@ -426,6 +426,8 @@ struct RunLogEntry: Equatable {
     var rpe: Int
     var howFelt: Int
     var notes: String
+    /// The timed 5K inside a "5K test" run.
+    var testSeconds: Int? = nil
 }
 
 /// Completes a planned (or just-missed) run without Garmin. The run counts
@@ -465,6 +467,9 @@ func recordManualRun(
             source: .manual
         )
         modelContext.insert(log)
+        if let testSeconds = entry.testSeconds {
+            try applyFiveKResult(seconds: testSeconds, ranAt: completedAt, in: modelContext)
+        }
 
         let rank = try modelContext.fetch(FetchDescriptor<RankState>()).first ?? {
             let rank = RankState()
@@ -522,6 +527,7 @@ func rateRun(
     rpe: Int,
     howFelt: Int,
     notes: String? = nil,
+    testSeconds: Int? = nil,
     session: WorkoutSession?,
     in modelContext: ModelContext
 ) throws {
@@ -535,12 +541,35 @@ func rateRun(
            ReadinessScale.fatigueLevel(fromHowFelt: howFelt) >= 9 {
             session.status = .deload
         }
+        if let testSeconds {
+            try applyFiveKResult(seconds: testSeconds, ranAt: log.completedAt, in: modelContext)
+        }
         try modelContext.save()
         UserDefaults.standard.set(true, forKey: CoachVerdictRefreshFlag.needsRefreshKey)
     } catch {
         modelContext.rollback()
         throw error
     }
+}
+
+/// The latest 5K test, still without its time.
+func needsFiveKResult(session: WorkoutSession, runLog: RunLog, goal: RaceGoal?, calendar: Calendar = .current) -> Bool {
+    guard session.isFiveKTest, let goal, goal.isSpeedGoal, runLog.completedAt >= goal.createdAt else { return false }
+    guard let measuredAt = goal.currentMeasuredAt else { return true }
+    return calendar.startOfDay(for: measuredAt) < calendar.startOfDay(for: runLog.completedAt)
+}
+
+/// Makes a timed 5K the current time of the race goal, which the coach sets
+/// interval pace from. A goal over another short distance gets the equivalent
+/// time (Riegel). A test older than the stored result changes nothing. The
+/// caller saves.
+func applyFiveKResult(seconds: Int, ranAt: Date, in modelContext: ModelContext, calendar: Calendar = .current) throws {
+    let goals = try modelContext.fetch(FetchDescriptor<RaceGoal>(sortBy: [SortDescriptor(\.createdAt)]))
+    guard seconds > 0, let goal = goals.first, goal.isSpeedGoal else { return }
+    if let measuredAt = goal.currentMeasuredAt,
+       calendar.startOfDay(for: ranAt) < calendar.startOfDay(for: measuredAt) { return }
+    goal.currentSeconds = Int((Double(seconds) * pow(goal.distanceKm / 5, 1.06)).rounded())
+    goal.currentMeasuredAt = ranAt
 }
 
 /// Yesterday's sessions that were never logged: the athlete trained late
@@ -1223,7 +1252,8 @@ func persist(
             runTargetType: RunTargetType(rawValue: run.target.type),
             runTargetLow: run.target.low,
             runTargetHigh: run.target.high,
-            runZone: run.zone
+            runZone: run.zone,
+            runSteps: run.steps ?? []
         )
         modelContext.insert(session)
     }
@@ -1342,10 +1372,14 @@ struct PlanInputs: Equatable {
     var strictForm = true
     var painNotes = ""
     var isTrainingForRace = false
-    var raceName = ""
-    var raceDate = Calendar.current.date(byAdding: .weekOfYear, value: 16, to: Date()) ?? Date()
-    var raceDistanceKm = 50
-    var raceElevationGainM = 1000
+    // A new race starts as the 5K goal: 17:30 within two years, from an
+    // estimated 5:45 /km.
+    var raceName = "Fit at forty"
+    var raceDate = Calendar.current.date(byAdding: .year, value: 2, to: Date()) ?? Date()
+    var raceDistanceKm = 5
+    var raceElevationGainM = 0
+    var raceCurrentSeconds = 28 * 60 + 45
+    var raceGoalSeconds = 17 * 60 + 30
     var runningDays: Set<TrainingWeekday> = [.tuesday, .thursday, .saturday]
     var longRunDay: TrainingWeekday = .saturday
 
@@ -1354,9 +1388,36 @@ struct PlanInputs: Equatable {
     var blockingReason: String? {
         if !(2...6).contains(trainingDays.count) { return "Pick 2 to 6 strength days." }
         if isTrainingForRace && runningDays.isEmpty { return "Pick at least one running day." }
+        if isTrainingForRace && isSpeedRace && !hasPlausibleTimes { return "Check the race times against the distance." }
         if !equipment.contains(.pullUpBar) { return "Add a pull-up bar to continue." }
         if !strictForm { return "Turn on strict reps to continue." }
         return nil
+    }
+
+    /// Short enough to train for a time (see `RaceGoal.isSpeedGoal`).
+    var isSpeedRace: Bool { Double(raceDistanceKm) <= RaceGoal.maxSpeedDistanceKm }
+
+    /// Between 2:20 and 15:00 per km, or left at 0:00: catches a time that
+    /// belongs to another distance.
+    private var hasPlausibleTimes: Bool {
+        [raceCurrentSeconds, raceGoalSeconds].allSatisfy {
+            $0 == 0 || (140...900).contains($0 / max(1, raceDistanceKm))
+        }
+    }
+
+    /// Copies the race to the goal. A typed time now is an estimate; an
+    /// untouched one keeps the day it was run.
+    func apply(to goal: RaceGoal) {
+        let currentSeconds = isSpeedRace ? raceCurrentSeconds : 0
+        if goal.currentSeconds != currentSeconds || goal.distanceKm != Double(raceDistanceKm) {
+            goal.currentMeasuredAt = nil
+        }
+        goal.name = raceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        goal.raceDate = raceDate
+        goal.distanceKm = Double(raceDistanceKm)
+        goal.elevationGainM = raceElevationGainM
+        goal.currentSeconds = currentSeconds
+        goal.goalSeconds = isSpeedRace ? raceGoalSeconds : 0
     }
 
     /// The long-run day, moved onto a picked running day if it isn't one.
@@ -1375,8 +1436,8 @@ struct PlanInputs: Equatable {
 
 extension PlanInputs {
     /// Pre-filled from the profile, the race goal and the athlete's current
-    /// numbers.
-    init(profile: UserProfile, raceGoal: RaceGoal?, current: StrengthNumbers) {
+    /// numbers. A race that is behind them makes room for the 5K goal.
+    init(profile: UserProfile, raceGoal: RaceGoal?, current: StrengthNumbers, now: Date = Date()) {
         self.init()
         pullUps = current.pullUps
         pushUps = current.pushUps
@@ -1392,10 +1453,16 @@ extension PlanInputs {
         painNotes = profile.painNotes
         if let raceGoal {
             isTrainingForRace = true
-            raceName = raceGoal.name
-            raceDate = raceGoal.raceDate
-            raceDistanceKm = max(1, Int(raceGoal.distanceKm.rounded()))
-            raceElevationGainM = max(0, raceGoal.elevationGainM)
+            if raceGoal.raceDate >= Calendar.current.startOfDay(for: now) {
+                raceName = raceGoal.name
+                raceDate = raceGoal.raceDate
+                raceDistanceKm = max(1, Int(raceGoal.distanceKm.rounded()))
+                raceElevationGainM = max(0, raceGoal.elevationGainM)
+                raceCurrentSeconds = max(0, raceGoal.currentSeconds)
+                raceGoalSeconds = max(0, raceGoal.goalSeconds)
+            } else {
+                targetDate = max(targetDate, raceDate)
+            }
         }
         if !profile.runningDays.isEmpty {
             runningDays = profile.runningDays
@@ -1509,10 +1576,7 @@ func startNewPlan(
                 goal = RaceGoal(createdAt: now)
                 modelContext.insert(goal)
             }
-            goal.name = inputs.raceName.trimmingCharacters(in: .whitespacesAndNewlines)
-            goal.raceDate = inputs.raceDate
-            goal.distanceKm = Double(inputs.raceDistanceKm)
-            goal.elevationGainM = inputs.raceElevationGainM
+            inputs.apply(to: goal)
             profile.runningDays = inputs.runningDays
             profile.longRunDay = inputs.resolvedLongRunDay
         } else {
@@ -1625,6 +1689,31 @@ func runDistanceText(km: Double, locale: Locale = .current) -> String {
     "\(km.formatted(.number.precision(.fractionLength(0...1)).locale(locale))) km"
 }
 
+/// "1.5 km warm-up, 6 × 400 m with 200 m jog, 1 km cool-down"; nil for a
+/// run in one block. The coach's repetitions are all the same length.
+func runStepsText(_ steps: [RunStep], locale: Locale = .current) -> String? {
+    func length(_ meters: Int) -> String {
+        meters >= 1_000
+            ? "\((Double(meters) / 1_000).formatted(.number.precision(.fractionLength(0...2)).locale(locale))) km"
+            : "\(meters) m"
+    }
+    let work = steps.filter { $0.kind == "work" }
+    guard let repetition = work.first else { return nil }
+    var parts: [String] = []
+    if let warmup = steps.first(where: { $0.kind == "warmup" }) {
+        parts.append("\(length(warmup.meters)) warm-up")
+    }
+    var main = work.count > 1 ? "\(work.count) × \(length(repetition.meters))" : length(repetition.meters)
+    if let recover = steps.first(where: { $0.kind == "recover" }) {
+        main += " with \(length(recover.meters)) jog"
+    }
+    parts.append(main)
+    if let cooldown = steps.first(where: { $0.kind == "cooldown" }) {
+        parts.append("\(length(cooldown.meters)) cool-down")
+    }
+    return parts.joined(separator: ", ")
+}
+
 func runPaceText(secondsPerKm: Int) -> String {
     "\(format(seconds: secondsPerKm)) /km"
 }
@@ -1706,5 +1795,11 @@ func exerciseMovementDescription(_ exercise: ExerciseKind) -> String {
         "A short, maximal-tension plank: pull your elbows toward your toes and squeeze glutes and thighs hard."
     case .weightedPlank:
         "A strict plank with a loaded backpack or a dumbbell resting on your upper back."
+    case .splitSquat:
+        "A squat in a long stride: front foot flat, lower your back knee toward the floor, then push up through the front foot. Do all reps on one leg, then the other."
+    case .calfRaise:
+        "Stand on the ball of one foot on a step: rise as high as you can, pause, then lower slowly until your heel is below the step. Do both legs."
+    case .dumbbellHinge:
+        "Hold dumbbells in front of your thighs: knees soft, push your hips back with a flat back until you feel your hamstrings, then stand tall."
     }
 }
