@@ -5,7 +5,6 @@ import test from "node:test";
 import { coachReferencePointsFor } from "./compute-training-signals";
 import { clampRunningWeek, runningGuardrails } from "./running-guardrails";
 import { contextWith, recoveryContext, run, runningWeek, runSummary } from "./running.fixtures";
-import { fitRunSteps, withRunSteps } from "./run-steps";
 import { computeSeason, hybridCoachReadLens } from "./season";
 import { computeSpeedBlock, SPEED_GOAL, speedFocusAt, TEST_TITLE, timeGoalOf } from "./speed-goal";
 import type { PlannedSession, RunningWeek, WeeklyPlan, CoachContext } from "./types";
@@ -56,24 +55,6 @@ test("the time goal is given in paces, and an estimate never reads as measured",
   assert.equal(measured(SPEED_GOAL.measuredForDays + 1), false);
   assert.equal(timeGoalOf(race, START), undefined);
   assert.equal(timeGoalOf({ ...race, goalSeconds: "fast" as unknown as number }, START), undefined);
-});
-
-test("repetitions always add up to the run's distance, also after the caps shortened it", () => {
-  const intervals = { warmupMeters: 2000, repeats: 6, workMeters: 400, recoverMeters: 200, cooldownMeters: 1000 };
-  for (const km of [6.4, 7, 5.5, 4, 3]) {
-    const steps = fitRunSteps(intervals, km)!;
-    assert.equal(steps.reduce((sum, step) => sum + step.meters, 0), Math.round(km * 1000));
-    assert.ok(steps[0].meters >= 1000 && steps.at(-1)!.meters >= 500);
-  }
-  assert.equal(fitRunSteps(intervals, 6.4)!.filter((step) => step.kind === "work").length, 6);
-  assert.equal(fitRunSteps(intervals, 3)!.filter((step) => step.kind === "work").length, 2);
-  assert.equal(fitRunSteps(intervals, 1.5), null);
-  assert.equal(fitRunSteps({ ...intervals, repeats: 0 }, 6), null);
-  assert.deepEqual(fitRunSteps({ warmupMeters: 2000, repeats: 1, workMeters: 5000, recoverMeters: 0, cooldownMeters: 1000 }, 8), [
-    { kind: "warmup", meters: 2000 }, { kind: "work", meters: 5000 }, { kind: "cooldown", meters: 1000 }
-  ]);
-  const easy = { kind: "easy", distanceKm: 6.4, intervals, steps: [{ kind: "work", meters: 1 }] } as unknown as RunningWeek["sessions"][number];
-  assert.equal(withRunSteps({ summary: "", safetyFlags: [], sessions: [easy] }).sessions[0].steps, undefined);
 });
 
 test("leg work comes off the day before a hard run and stays elsewhere", () => {

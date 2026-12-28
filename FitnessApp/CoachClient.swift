@@ -48,10 +48,7 @@ enum GarminSyncCoordinator {
                     staleWorkoutIds: staleIds,
                     sessions: sessions
                 )
-                guard !request.workouts.isEmpty || !request.staleWorkoutIds.isEmpty else {
-                    continue
-                }
-
+                // Also without runs: the proxy may know of a workout the app has no id for.
                 let response = try await client.syncGarminPlan(request)
                 staleQueue.remove(staleIds)
                 let refreshedSessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
@@ -612,6 +609,7 @@ struct CoachPlannedSession: Codable, Equatable {
     var durationMinutes: Int? = nil
     var target: CoachPlannedRunTarget? = nil
     var zone: String? = nil
+    var steps: [RunStep]? = nil
 }
 
 struct CoachPlannedRunTarget: Codable, Equatable {
@@ -2056,7 +2054,8 @@ func makeCoachRequest(
                 elevationMeters: session.isRun ? session.plannedElevationM : nil,
                 durationMinutes: session.isRun ? session.estimatedDurationMinutes : nil,
                 target: coachRunTarget(of: session),
-                zone: session.isRun && !session.runZone.isEmpty ? session.runZone : nil
+                zone: session.isRun && !session.runZone.isEmpty ? session.runZone : nil,
+                steps: session.runSteps.isEmpty ? nil : session.runSteps
             )
         },
         planBlockStartedAt: Calendar.current.startOfDay(for: profile.planBlockStartedAt),

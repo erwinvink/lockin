@@ -340,7 +340,7 @@ test("unchanged: a re-planned run keeps its kind and stays within 15% of its dis
   const { week: kept, adjustments } = keepRunningContinuity(week, context.currentPlan!);
 
   assert.equal(kept.sessions[2].distanceKm, 23, "26 km back to 115% of the planned 20 km");
-  assert.ok(kept.sessions[2].notes.some((note) => note.includes("Kept close to the earlier plan (20 km)")));
+  assert.ok(kept.sessions[2].notes.some((note) => note.includes("Kept close to the earlier plan")));
   assert.deepEqual(adjustments, [
     "Continuity, offset 3: tempo changed to easy although nothing changed.",
     "Continuity, offset 5: 26 km kept within 15% of the planned 20 km (23 km) because nothing changed.",
@@ -438,6 +438,24 @@ test("a newer plan from the auto-plan store replaces the app's older planned ses
   assert.deepEqual(swapped.currentPlan?.runs.map((r) => [r.dayOffset, r.kind, r.distanceKm]), [[1, "easy", 9], [5, "long", 21]]);
   const older = withStoredCurrentPlan(context, req, { ...stored, generatedAt: "2026-05-10T20:00:00.000Z" }, NOW);
   assert.equal(older.currentPlan?.source, "app", "the app's own plan is newer");
+});
+
+test("the coach sees what each planned run holds, from the app and from the stored plan", () => {
+  const steps = [
+    { kind: "run" as const, meters: 6500 },
+    ...[1, 2, 3].flatMap(() => [{ kind: "stride" as const, meters: 80, seconds: 20 }, { kind: "recover" as const, meters: 170, seconds: 70 }]),
+    { kind: "stride" as const, meters: 80, seconds: 20 },
+    { kind: "run" as const, meters: 670 }
+  ];
+  const text = "6.5 km run, 4 × 20 s strides with 70 s jog, 670 m run";
+  const req = request({ plannedSessions: [{ ...plannedRun("easy", 1, "easy", 8), steps }, plannedRun("old", 3, "easy", 6)] });
+  const context = buildCoachContext(req, NOW);
+  assert.deepEqual(context.currentPlan?.runs.map((entry) => entry.workout), [text, null], "older apps send no steps");
+
+  const runningWeek = { summary: "s", safetyFlags: [], sessions: [{ ...run("Easy", 1, "easy", 8), steps }, { ...run("Easy", 2, "easy", 8), steps }] };
+  const stored = withStoredCurrentPlan(context, req, { generatedAt: "2026-05-11T20:00:00.000Z", weekStart: "2026-05-11T00:00:00.000Z", runningWeek }, NOW);
+  assert.deepEqual(stored.currentPlan?.runs.map((entry) => entry.workout), [text]);
+  assert.deepEqual(stored.todayPlannedRuns?.map((entry) => entry.workout), [text]);
 });
 
 test("a regenerate the athlete asks for starts fresh: no earlier plan to keep, today's run stays", () => {

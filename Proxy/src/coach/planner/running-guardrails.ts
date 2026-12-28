@@ -408,8 +408,8 @@ export function clampRunningWeek(
       scaleSession(session, floorHalf(cap));
       session.notes.push(
         referenceKm === null
-          ? `Shortened to ${session.distanceKm} km: with no training run in the last ${RUNNING_LIMITS.recentRunWindowDays} days, one run stays within the ${cap} km return-week cap.`
-          : `Shortened to ${session.distanceKm} km: one run goes at most ${Math.round((RUNNING_LIMITS.longRunCapRatio - 1) * 100)}% past ${basis} (${referenceKm} km).`
+          ? `Shortened: with no training run in the last ${RUNNING_LIMITS.recentRunWindowDays} days, one run stays within the ${cap} km return-week cap.`
+          : `Shortened: one run goes at most ${Math.round((RUNNING_LIMITS.longRunCapRatio - 1) * 100)}% past ${basis} (${referenceKm} km).`
       );
       adjustments.push(
         `Run ${index + 1} (${session.title}): shortened from ${before} km to ${session.distanceKm} km (long-run cap ${cap} km).`
@@ -560,7 +560,7 @@ function clampPhaseRules(sessions: RunningWeek["sessions"], guardrails: RunningG
     if (rule.maxKm !== null && session.distanceKm > rule.maxKm + 0.05) {
       const before = session.distanceKm;
       scaleSession(session, floorHalf(rule.maxKm));
-      session.notes.push(`Shortened to ${session.distanceKm} km: ${rule.maxKmReason}.`);
+      session.notes.push(`Shortened: ${rule.maxKmReason}.`);
       adjustments.push(`Run ${index + 1} (${session.title}): shortened from ${before} km to ${session.distanceKm} km (${rule.maxKmReason}, cap ${rule.maxKm} km).`);
     }
     if (rule.maxElevationM !== null && session.elevationMeters > rule.maxElevationM) {
@@ -595,7 +595,9 @@ function convertToEasy(session: RunningWeek["sessions"][number], reason: string,
   if (target.type === "pace" && session.distanceKm > 0) {
     session.durationMinutes = Math.round((session.distanceKm * (target.low + target.high)) / 2 / 60);
   }
-  session.notes.push(`Changed to an easy run: ${reason}.`);
+  // Its repetitions and the notes about them belong to the hard run.
+  session.workout = [];
+  session.notes = [`Changed to an easy run: ${reason}.`];
 }
 
 function shortenProportionally(

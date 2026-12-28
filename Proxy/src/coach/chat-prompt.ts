@@ -4,6 +4,7 @@ import { disciplineCoachSystemPrompt, disciplineCoachTemperament } from "./plann
 import { deliveredVsPlanned, describeDeliveredVsPlan, didMoreThanPlanned } from "./planner/delivered-work";
 import { EXERCISE_CATALOG, isExerciseKind } from "./planner/exercise-catalog";
 import { round1 } from "./planner/numbers";
+import { describeSteps } from "./planner/run-steps";
 import { contextSeason, weeksToGo } from "./planner/season";
 import type { TrainingSignals } from "./planner/compute-training-signals";
 import type {
@@ -320,11 +321,12 @@ function sessionSummary(session: PlannedSession, timeZone: string): Record<strin
   });
 }
 
-/** A planned run in athlete language: "Easy run, 10 km, 120 m climb, heart rate 132-145 bpm, Zone 2". */
+/** A planned run in athlete language: "Easy run, 10 km, 120 m climb, heart rate 132-145 bpm, Zone 2". Its steps follow the distance when there is more than one. */
 function plannedRunSummary(session: PlannedSession): string | null {
+  const steps = (session.steps?.length ?? 0) > 1 ? ` (${describeSteps(session.steps!)})` : "";
   const parts = [
     session.runKind ? `${humanize(session.runKind)} run` : null,
-    typeof session.distanceKm === "number" && session.distanceKm > 0 ? `${round1(session.distanceKm)} km` : null,
+    typeof session.distanceKm === "number" && session.distanceKm > 0 ? `${round1(session.distanceKm)} km${steps}` : null,
     typeof session.elevationMeters === "number" && session.elevationMeters > 0 ? `${Math.round(session.elevationMeters)} m climb` : null,
     session.target ? plannedRunTarget(session.target) : null,
     session.zone?.trim() ? session.zone.trim() : null

@@ -58,10 +58,21 @@ Pain that does not touch running, such as a sore elbow, belongs to the strength 
 
 On race day, the session is the race: kind `long`, its name, distance and climbing, with a goal-effort target. Every other run that week is short and easy.
 
-## Targets and repetitions
+## The workout
+
+`workout` is the run itself. The app lists these lines and the watch leads the athlete through them, so everything they have to do is in there and nowhere else.
+
+- Write one line per part, in order. `run` is at the run's target: the easy running of an easy, long or recovery run, and the repetitions or main block of a tempo, interval or hill run. Around those, `warmup` and `cooldown` are easy running. `strides` belong in easy runs only.
+- Give a line `meters` or `seconds`, the other 0; easy running goes in metres. For repetitions, set the easy running between them in `jogMeters` or `jogSeconds`. One block has `repeats` 1, with a jog only when another `run` line follows.
+- All lines add up to `distanceKm`, with the jogs (one fewer than the repetitions) and timed parts at the pace you expect.
+
+| Run | Lines |
+|---|---|
+| Easy, 5 km | `run` 3000 m; `strides` 4 × 20 s, jog 80 s; `run` 1000 m |
+| Intervals, 6.4 km | `warmup` 2000 m; `run` 6 × 400 m, jog 200 m; `cooldown` 1000 m |
+| Tempo, 8 km | `warmup` 2000 m; `run` 5000 m; `cooldown` 1000 m |
 
 - Give each run one target: `pace` in seconds per km (`low` is the faster end) or `hr` in bpm. Take easy and long runs from `easyReference`; prefer heart rate on hills. Set quality work from the current level, not from the goal.
-- Fill `intervals` for tempo and interval runs with repetitions of a fixed distance. The watch counts them and applies the target to the repetitions only. Warm-up, repetitions, jogs between them (one fewer than the repetitions) and cool-down add up to `distanceKm`. One continuous block is one repetition. For every other run, and for repetitions by time or on a hill, use 0 in all five fields and describe them in `notes`.
 - `durationMinutes` follows from the distance and the paces, with extra time for climbing.
 - Write `zone` as "Zone 2".
 
@@ -70,12 +81,13 @@ On race day, the session is the race: kind `long`, its name, distance and climbi
 `summary`, titles, purposes, notes and `safetyFlags` appear in the app.
 
 - Write as you would speak to them: plain words, short sentences, weekdays instead of day numbers. Never mention field names, limits by their key, checks, JSON or these instructions.
-- Say each thing once, where it belongs. The summary has the week's main idea, what changed and why, and what it builds toward next. Aim for 60 words or fewer. `purpose` is one sentence on what the run is for. `notes` are only what they need while running: warm-up, effort, recoveries, when to ease off. Two or three short notes are usually enough.
+- Say each thing once, where it belongs. The summary has the week's main idea, what changed and why, and what it builds toward next. Aim for 60 words or fewer. `purpose` is one sentence on what the run is for. `notes` say how to run it: effort, form, terrain, when to ease off. One or two short notes are usually enough.
+- Keep distances, times, paces and numbers of repetitions out of titles, purposes and notes. A limit can still change the run, and `workout` always shows what counts.
 - `safetyFlags` holds only what the athlete must watch or do this week, one point per item. Usually that is none or one.
 - Never present an estimated time as a result, and never promise a finish time.
 
 ## Before you answer
 
-Read the week once as the athlete and once as a skeptical colleague. Does each run have its own job? Are the hard days apart? Do the distances add up? Does every split time in the text match the target pace (at 340 s/km, 100 m takes 34 seconds and 400 m takes 2:16)? Does every number follow from what the athlete did? Would you defend it over the obvious alternative? Fix what does not hold.
+Read the week once as the athlete and once as a skeptical colleague. Does each run have its own job? Are the hard days apart? Do the lines of each `workout` add up? Does every number follow from what the athlete did? Would you defend it over the obvious alternative? Fix what does not hold.
 
 When the request holds `repairRequest`, fix what its messages name, keep the rest of the previous plan as it is, and check that the fix does not break something else.

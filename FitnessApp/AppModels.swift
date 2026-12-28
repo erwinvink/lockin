@@ -529,8 +529,10 @@ final class WorkoutSession {
     var runTargetLow: Int = 0
     var runTargetHigh: Int = 0
     var runZone: String = ""
-    /// The run's legs as JSON (`[RunStep]`); nil for a run in one block.
+    /// The run's steps as JSON (`[RunStep]`); nil for a run without them.
     var runStepsData: Data? = nil
+    /// The coach's advice on how to run it, one note per line.
+    var coachNotes: String = ""
     var garminWorkoutId: String = ""
     var pushedToGarminAt: Date? = nil
     var garminSyncStatusRaw: String = ""
@@ -558,6 +560,7 @@ final class WorkoutSession {
         runTargetHigh: Int = 0,
         runZone: String = "",
         runSteps: [RunStep] = [],
+        coachNotes: String = "",
         garminWorkoutId: String = "",
         pushedToGarminAt: Date? = nil,
         garminSyncStatus: GarminWorkoutSyncStatus? = nil,
@@ -586,6 +589,7 @@ final class WorkoutSession {
         self.runTargetHigh = runTargetHigh
         self.runZone = runZone
         self.runStepsData = runSteps.isEmpty ? nil : try? JSONEncoder().encode(runSteps)
+        self.coachNotes = coachNotes
         self.garminWorkoutId = garminWorkoutId
         self.pushedToGarminAt = pushedToGarminAt
         self.garminSyncStatusRaw = garminSyncStatus?.rawValue ?? ""
@@ -1248,11 +1252,13 @@ enum CoachChatHistory {
     }
 }
 
-/// One leg of a run with repetitions, as the coach and the watch know it.
+/// One step of a run, the same for the coach, the app and the watch.
 struct RunStep: Codable, Equatable {
-    /// "warmup", "work", "recover" or "cooldown".
+    /// "warmup", "run", "work", "stride", "recover" or "cooldown".
     var kind: String
     var meters: Int
+    /// Set when the watch ends the step on time; `meters` is an estimate then.
+    var seconds: Int? = nil
 }
 
 /// One leg of a structured run as it was run, measured by the watch.

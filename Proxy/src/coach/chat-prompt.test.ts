@@ -18,7 +18,7 @@ function payloadText(overrides: { context?: ReturnType<typeof context> } = {}): 
 }
 
 test("a planned run's prescription reaches the chat: kind, distance, climb, target and zone", () => {
-  assert.ok(payloadText().includes("tempo run, 8 km, 60 m climb, pace 5:00-5:15 per km, Zone 3"));
+  assert.ok(payloadText().includes("tempo run, 8 km (2 km warm-up, 5 km at target, 1 km cool-down), 60 m climb, pace 5:00-5:15 per km, Zone 3"));
 });
 
 test("the chat sees how fast each repetition was, next to what was planned", () => {

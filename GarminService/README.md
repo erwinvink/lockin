@@ -110,14 +110,19 @@ checked to stay inside `users/` before anything is read, written or removed.
   seconds, or when Garmin throttles, the rest waits for the next sync.
 - `POST /workouts/push` body `{"userId","workouts":[{"sessionId","title","date","kind",
   "distanceKm","durationMinutes","target":{"type","low","high"},"notes",
-  "steps"?:[{"kind","meters"}]}]}` →
-  per item `{"sessionId","garminWorkoutId","scheduled","error"}`. Creates a
+  "steps"?:[{"kind","meters","seconds"?}]}]}` →
+  per item `{"sessionId","garminWorkoutId","scheduled","error","connected"}`
+  (`connected` false: no Garmin login, so nothing was made). Creates a
   structured workout and schedules it on `date`. Every step ends by itself, so
-  the watch goes on without a button press: a run with a distance becomes
-  distance legs that add up to it (its own `steps`, with equal repetitions as
-  one repeat block; otherwise hard kinds get warmup/main/cooldown and
-  easy/recovery one steady step), a run with only a duration gets the same
-  shape in time. Pace targets are sec/km in, m/s pace zones out. When a change
+  the watch goes on without a button press. The run's own `steps` are the
+  workout, one to one: `kind` is `warmup`, `run`, `work`, `stride`, `recover`
+  or `cooldown`, only `run` and `work` carry the target, a step with `seconds`
+  ends on time (its `meters` is an estimate) and the others on distance, and
+  equal repetitions become one repeat block. The app shows the same steps. A
+  run without `steps` (an older plan) gets a default shape that adds up to its
+  distance: warmup/main/cooldown for tempo, intervals and hills, one block for
+  the rest; with only a duration, the same shape in time. Pace targets are
+  sec/km in, m/s pace zones out. When a change
   to `build_workout` makes a different workout from the same run, raise
   `_BUILDER_VERSION` here and `WATCH_WORKOUT_VERSION` in the proxy and deploy
   the sidecar first; `POST /garmin/retry-sync` on the proxy then replaces the
@@ -130,7 +135,9 @@ checked to stay inside `users/` before anything is read, written or removed.
   calendar for `date` yet), and deletes a same-session leftover with outdated
   content. Pushes for one user run one at a time.
 - `POST /workouts/delete` body `{"userId","workoutIds":[...]}` → per id
-  `{"workoutId","deleted","error"}`. Already-deleted ids count as deleted.
+  `{"workoutId","deleted","error"}`. Already-deleted ids count as deleted. An
+  id may also be `session:<sessionId>`: every workout made for that session,
+  for a push that never answered with its ids.
 
 ## Coolify deployment
 

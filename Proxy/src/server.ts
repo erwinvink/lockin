@@ -206,7 +206,7 @@ createServer(async (req: IncomingMessage, res: ServerResponse) => {
 
       logPlanAdjustments("/generate-week", result.adjustments, result.repairs);
       writeJSON(res, 200, {
-        summary: `${result.runningWeek.summary} ${result.strengthWeek.summary}`,
+        summary: `${result.runningWeek.summary} ${result.strengthWeek.summary}`.trim(),
         safetyFlags: [...new Set([...result.runningWeek.safetyFlags, ...result.strengthWeek.safetyFlags])],
         runningWeek: result.runningWeek,
         strengthWeek: result.strengthWeek,
@@ -449,7 +449,7 @@ async function generateAutoPlan(
   const { runningWeek, strengthWeek } = result;
 
   const combinedWeek = {
-    summary: `${runningWeek.summary} ${strengthWeek.summary}`,
+    summary: `${runningWeek.summary} ${strengthWeek.summary}`.trim(),
     safetyFlags: [...new Set([...runningWeek.safetyFlags, ...strengthWeek.safetyFlags])],
     runningWeek,
     strengthWeek

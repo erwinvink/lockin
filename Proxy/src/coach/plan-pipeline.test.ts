@@ -825,3 +825,43 @@ test("a heavy running week (>1.1 x average, or 3 hard runs) no longer holds uppe
   assert.equal(guardrails!.maintenance, undefined);
   assert.ok(repairs[0]?.some((m) => m.includes("earned push-up progression")), JSON.stringify(repairs));
 });
+
+test("after the caps the athlete reads the same run everywhere: amounts only in the steps", async () => {
+  const context = buildCoachContext(hybridRequest(), NOW);
+  const line = { repeats: 1, meters: 0, seconds: 0, jogMeters: 0, jogSeconds: 0 };
+  const result = await runCombinedWeekPipeline({
+    context,
+    now: NOW,
+    generateRunning: async () => ok({ ...runningWeek([
+      {
+        ...run("Easy 10 km with strides", 1, "easy", 10),
+        notes: ["Run 9 km easy first.", "Stay relaxed through the shoulders."],
+        workout: [{ ...line, part: "run", meters: 9000 }, { ...line, part: "strides", repeats: 4, seconds: 20, jogSeconds: 80 }]
+      },
+      {
+        ...run("Tempo blocks", 3, "tempo", 12),
+        workout: [
+          { ...line, part: "warmup", meters: 3000 }, { ...line, part: "run", repeats: 3, meters: 2000, jogMeters: 400 }, { ...line, part: "cooldown", meters: 2200 }
+        ]
+      },
+      run("Easy aerobic run", 4, "easy", 8),
+      run("Long trail run", 5, "long", 22),
+      run("Recovery jog", 6, "recovery", 9)
+    ]), summary: "Volume leads this week. Tuesday goes to 10 km." }),
+    generateStrength: async () => ok(strengthWeek([strengthSession("Full-body strength", 1, "hard")])),
+    recordValidationFailure: async () => {}
+  });
+
+  assert.equal(result.ok, true, JSON.stringify(result));
+  if (!result.ok) return;
+  assert.equal(result.runningWeek.summary, "Volume leads this week.", "Tuesday is shorter now");
+  for (const session of result.runningWeek.sessions) {
+    assert.equal(session.steps?.reduce((sum, step) => sum + step.meters, 0), session.distanceKm * 1000, session.title);
+  }
+  const [easy, tempo] = result.runningWeek.sessions;
+  assert.ok(easy.distanceKm < 10, "the weekly cap shortened it");
+  assert.equal(easy.title, "Easy with strides");
+  assert.deepEqual(easy.notes, ["Stay relaxed through the shoulders.", "Shortened to keep this week inside the weekly volume cap."]);
+  assert.equal(easy.steps?.filter((step) => step.kind === "stride" && step.seconds === 20).length, 4);
+  assert.equal(tempo.steps?.filter((step) => step.kind === "work" && step.meters === 2000).length, 3);
+});

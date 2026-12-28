@@ -32,9 +32,16 @@ const fallbackLockTimeZone = "Europe/Amsterdam";
  * on the watch then count as changed and are replaced by the next plan sync or
  * retry. Deploy the sidecar first, then call retry-sync until it answers
  * "synced": a replacement that fails halfway leaves runs off the watch.
- * 2: steps end by themselves.
+ * 2: steps end by themselves. 3: strides and other timed steps; a long run
+ * without steps is one block.
  */
-const WATCH_WORKOUT_VERSION = 2;
+const WATCH_WORKOUT_VERSION = 3;
+
+/** The step kinds build_workout knows (Proxy run-steps.ts). */
+const STEP_KINDS = new Set(["warmup", "run", "work", "stride", "recover", "cooldown"]);
+
+/** In place of a workout id: whatever the sidecar made for this session, when its id never arrived (GarminService/main.py). */
+const SESSION_REF = "session:";
 
 export type GarminSyncWorkoutStatus = {
   sessionId: string;
@@ -84,13 +91,13 @@ export async function submitGarminSyncPlan(
   const staleWorkoutIds = asWorkoutIds(request.staleWorkoutIds ?? []);
   const lockedThroughDate = lockedThroughDateFor(request.lockedThroughDate, resolved.now());
 
-  return store.updateUser(userId, async (user) => {
+  return store.updateUser(userId, async (user, state) => {
     user.planRevisionId = planRevisionId;
     user.status = "syncing";
     user.lastError = null;
 
     mergePlanIntoState(user, planRevisionId, workouts, staleWorkoutIds, lockedThroughDate, resolved.now());
-    await advanceSyncState(user, resolved);
+    await advanceSyncState(user, resolved, () => store.write(state));
     summarizeUser(user);
   }).then(toResponse);
 }
@@ -106,7 +113,7 @@ export async function retryGarminSync(
     throw new GarminSyncInputError("userId is required");
   }
 
-  return store.updateUser(userId, async (user) => {
+  return store.updateUser(userId, async (user, state) => {
     for (const record of [...Object.values(user.workouts), ...Object.values(user.deletes)]) {
       if (record.status === "failed" || record.status === "retrying" || record.status === "blocked_on_delete") {
         record.status = "pending";
@@ -117,7 +124,7 @@ export async function retryGarminSync(
     replaceOutdatedWorkouts(user, resolved.now());
     user.status = "syncing";
     user.lastError = null;
-    await advanceSyncState(user, resolved);
+    await advanceSyncState(user, resolved, () => store.write(state));
     summarizeUser(user);
   }).then(toResponse);
 }
@@ -160,15 +167,17 @@ function mergePlanIntoState(
       delete user.workouts[record.sessionId];
       continue;
     }
-    if (!record.garminWorkoutId) {
-      continue;
-    }
     // Today's run is locked: leaving it out of the request means "not
     // resent", not "delete from the watch". Only an explicit stale id removes it.
-    if (record.payload.date <= lockedThroughDate && !explicitStale.has(record.garminWorkoutId)) {
+    if (record.status === "deleted" || (record.payload.date <= lockedThroughDate && !explicitStale.has(record.garminWorkoutId ?? ""))) {
       continue;
     }
-    addDelete(user, record.garminWorkoutId, now);
+    if (record.garminWorkoutId) {
+      addDelete(user, record.garminWorkoutId, now);
+    }
+    if (mayBeOnGarmin(record)) {
+      addDelete(user, `${SESSION_REF}${record.sessionId}`, now);
+    }
     record.status = "deleted";
     record.updatedAt = now;
   }
@@ -199,6 +208,7 @@ function mergePlanIntoState(
       payload: workout,
       status: adoptedGarminId ? "synced" : "pending",
       garminWorkoutId: adoptedGarminId,
+      ...(existing ? { maybeOnGarmin: mayBeOnGarmin(existing) } : {}),
       attempts: existing?.attempts ?? 0,
       lastError: null,
       nextRetryAt: null,
@@ -230,7 +240,7 @@ function replaceOutdatedWorkouts(user: GarminUserSyncState, nowDate: Date): void
   }
 }
 
-async function advanceSyncState(user: GarminUserSyncState, deps: GarminSyncDeps): Promise<void> {
+async function advanceSyncState(user: GarminUserSyncState, deps: GarminSyncDeps, save: () => Promise<void>): Promise<void> {
   await drainDeletes(user, deps);
   const blockingDeletes = Object.values(user.deletes).filter((record) => record.status !== "deleted");
   if (blockingDeletes.length > 0) {
@@ -245,7 +255,7 @@ async function advanceSyncState(user: GarminUserSyncState, deps: GarminSyncDeps)
     return;
   }
 
-  await pushPendingWorkouts(user, deps);
+  await pushPendingWorkouts(user, deps, save);
 }
 
 async function drainDeletes(user: GarminUserSyncState, deps: GarminSyncDeps): Promise<void> {
@@ -266,7 +276,10 @@ async function drainDeletes(user: GarminUserSyncState, deps: GarminSyncDeps): Pr
   const byId = new Map(response.results.map((result) => [result.workoutId, result]));
   for (const record of dueDeletes) {
     const result = byId.get(record.workoutId);
-    if (result?.deleted) {
+    if (result?.deleted && record.workoutId.startsWith(SESSION_REF)) {
+      // Unlike a workout id, a session can come back and need this again.
+      delete user.deletes[record.workoutId];
+    } else if (result?.deleted) {
       record.status = "deleted";
       record.lastError = null;
       record.nextRetryAt = null;
@@ -277,13 +290,18 @@ async function drainDeletes(user: GarminUserSyncState, deps: GarminSyncDeps): Pr
   }
 }
 
-async function pushPendingWorkouts(user: GarminUserSyncState, deps: GarminSyncDeps): Promise<void> {
+async function pushPendingWorkouts(user: GarminUserSyncState, deps: GarminSyncDeps, save: () => Promise<void>): Promise<void> {
   const dueWorkouts = Object.values(user.workouts).filter((record) => {
     return record.status !== "synced" && record.status !== "deleted" && isDue(record, deps.now());
   });
   if (dueWorkouts.length === 0) {
     return;
   }
+
+  // Written down before the push: when this process stops halfway, the next plan still knows what to clean up.
+  const unsureBefore = dueWorkouts.map(mayBeOnGarmin);
+  for (const record of dueWorkouts) record.maybeOnGarmin = true;
+  await save();
 
   const response = await deps.pushWorkouts(dueWorkouts.map((record) => record.payload), fetch, { userId: user.userId });
   if (response.error) {
@@ -293,7 +311,13 @@ async function pushPendingWorkouts(user: GarminUserSyncState, deps: GarminSyncDe
     return;
   }
 
+  dueWorkouts.forEach((record, index) => { record.maybeOnGarmin = unsureBefore[index]; });
   applyPushResponse(user, dueWorkouts, response, deps.now());
+}
+
+/** Whether Garmin may have a workout for this run that nobody here knows the id of. Older records don't say: any push without an id. */
+function mayBeOnGarmin(record: GarminWorkoutSyncRecord): boolean {
+  return record.maybeOnGarmin ?? (record.attempts > 0 && !record.garminWorkoutId);
 }
 
 function applyPushResponse(
@@ -318,6 +342,8 @@ function applyPushResponse(
 
     if (result?.garminWorkoutId) {
       addDelete(user, result.garminWorkoutId, now);
+    } else if (result?.connected !== false) {
+      record.maybeOnGarmin = true;
     }
     markRetry(record, result?.error ?? "Garmin push did not return a scheduled workout.", nowDate);
   }
@@ -484,11 +510,16 @@ function normalizeSteps(raw: unknown, km: number): GarminSyncWorkoutPayload["ste
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > 50) return undefined;
   const steps: NonNullable<GarminSyncWorkoutPayload["steps"]> = [];
   for (const step of raw) {
-    if (!isRecord(step) || typeof step.kind !== "string" || !["warmup", "work", "recover", "cooldown"].includes(step.kind)) return undefined;
-    if (typeof step.meters !== "number" || !Number.isInteger(step.meters) || step.meters < 1) return undefined;
-    steps.push({ kind: step.kind, meters: step.meters });
+    if (!isRecord(step) || typeof step.kind !== "string" || !STEP_KINDS.has(step.kind) || !isCount(step.meters)) return undefined;
+    if (step.seconds === undefined || step.seconds === null) steps.push({ kind: step.kind, meters: step.meters });
+    else if (isCount(step.seconds)) steps.push({ kind: step.kind, meters: step.meters, seconds: step.seconds });
+    else return undefined;
   }
   return steps.reduce((sum, step) => sum + step.meters, 0) === Math.round(km * 1000) ? steps : undefined;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
 }
 
 function lockedThroughDateFor(value: unknown, nowDate: Date): string {

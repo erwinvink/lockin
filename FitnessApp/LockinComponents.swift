@@ -287,6 +287,68 @@ struct NoteText: View {
     }
 }
 
+/// The steps of a run under its distance, along a strip of trail. The hard
+/// part stands out from the easy running around it.
+struct RunStepList: View {
+    var session: WorkoutSession
+
+    var body: some View {
+        let lines = runWorkoutLines(for: session)
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                    VStack(alignment: .leading, spacing: 1) {
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(line.title)
+                            Spacer(minLength: 8)
+                            Text(line.amount)
+                                .monospacedDigit()
+                                .multilineTextAlignment(.trailing)
+                        }
+                        .font(.trail(16, line.isHard ? .semibold : .regular, relativeTo: .body))
+                        .foregroundStyle(AppTheme.text)
+                        if let detail = line.detail {
+                            Text(detail)
+                                .font(.trail(15, .regular, relativeTo: .subheadline))
+                                .foregroundStyle(AppTheme.bodyText)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .padding(.leading, 14)
+            .overlay(alignment: .leading) {
+                Capsule().fill(AppTheme.post).frame(width: 3)
+            }
+            .padding(.bottom, 14)
+        }
+    }
+}
+
+/// The coach's advice on how to run it, under the numbers of the run.
+struct RunCoachNotes: View {
+    var session: WorkoutSession
+
+    var body: some View {
+        let notes = session.coachNotes.split(whereSeparator: \.isNewline)
+        if !notes.isEmpty {
+            Hairline()
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                    Text(note)
+                        .font(.trail(15, .regular, relativeTo: .subheadline))
+                        .foregroundStyle(AppTheme.bodyText)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 14)
+        }
+    }
+}
+
 /// A capsule choice: granite with a check when picked, white when not.
 /// Equipment, session length and starting numbers use it.
 struct SelectableChip: View {

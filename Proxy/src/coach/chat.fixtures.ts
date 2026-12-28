@@ -148,7 +148,8 @@ export function chatRequest(): CoachRequest {
         elevationMeters: 60,
         durationMinutes: 42,
         target: { type: "pace", low: 300, high: 315 },
-        zone: "Zone 3"
+        zone: "Zone 3",
+        steps: [{ kind: "warmup", meters: 2000 }, { kind: "work", meters: 5000 }, { kind: "cooldown", meters: 1000 }]
       },
       {
         id: "push",

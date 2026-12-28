@@ -619,25 +619,19 @@ private struct RunPreviewDetails: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            PreviewInfoRow(title: "Target", value: runTargetText(session: session))
+            Hairline()
             PreviewInfoRow(title: "Distance", value: runDistanceText(km: session.plannedDistanceKm))
-            if let steps = runStepsText(session.runSteps) {
-                Text(steps)
-                    .font(.trail(16, .semibold, relativeTo: .body).monospacedDigit())
-                    .foregroundStyle(AppTheme.text)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.bottom, 14)
-            }
+            RunStepList(session: session)
             if session.plannedElevationM > 0 {
                 Hairline()
                 PreviewInfoRow(title: "Climb", value: "\(session.plannedElevationM) m")
             }
-            Hairline()
-            PreviewInfoRow(title: "Target", value: runTargetText(session: session))
             if session.estimatedDurationMinutes > 0 {
                 Hairline()
                 PreviewInfoRow(title: "Time", value: signDurationText(minutes: session.estimatedDurationMinutes))
             }
+            RunCoachNotes(session: session)
         }
         .padding(.horizontal, 16)
         .card(padding: 0)

@@ -382,7 +382,7 @@ test("the hard-run count reads runs by their day, and a race today is a hard run
   const unordered = runningWeek([run("Long trail run", 6, "long", 20), run("Long trail run", 5, "long", 18), run("Tempo blocks", 2, "tempo", 8)]);
   assert.equal(countedHardRuns(unordered, runningGuardrails(hundred)), 2);
 
-  const raceToday: CoachContext = { ...hundred, todayPlannedRuns: [{ dayOffset: 0, title: "Tune-up race", kind: "race", distanceKm: 21, elevationMeters: 300, target: null }] };
+  const raceToday: CoachContext = { ...hundred, todayPlannedRuns: [{ dayOffset: 0, title: "Tune-up race", kind: "race", distanceKm: 21, elevationMeters: 300, target: null, workout: null }] };
   assert.equal(countedHardRuns(runningWeek([run("Tempo blocks", 2, "tempo", 8)]), runningGuardrails(raceToday)), 2);
 });
 
@@ -700,6 +700,19 @@ test("15-21 days out the weekly cap is 80% and the long run 75% of the recent lo
   const { week: clamped } = clampRunningWeek(week, context);
   assert.equal(clamped.sessions[2].distanceKm, 16.5);
   assert.deepEqual(validateRunningWeek(clamped, context), { accepted: true, messages: [] });
+});
+
+test("a hard run that becomes easy keeps nothing of its workout or its notes", () => {
+  const line = { repeats: 1, meters: 0, seconds: 0, jogMeters: 0, jogSeconds: 0 };
+  const tempo = {
+    ...run("Race-pace tempo", 3, "tempo", 8),
+    notes: ["Hold the pace on every repetition."],
+    workout: [{ ...line, part: "run" as const, repeats: 4, meters: 1000, jogMeters: 200 }]
+  };
+  const [converted] = clampRunningWeek(runningWeek([tempo]), taperContext(6, [1, 3, 5, 6])).week.sessions;
+  assert.equal(converted.kind, "easy");
+  assert.deepEqual(converted.workout, []);
+  assert.ok(converted.notes.every((note) => !note.includes("repetition")) && converted.notes[0].startsWith("Changed to an easy run"));
 });
 
 test("in race week only shakeouts surround the race, and a tempo becomes a shakeout", () => {

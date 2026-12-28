@@ -58,9 +58,10 @@ struct RootView: View {
 }
 
 #if DEBUG
-/// On top of the two weeks: the 5K goal, repetitions today, a 5K test
-/// yesterday that still needs its time, and sprints from three days ago as
-/// Garmin sends them, with the athlete's rating and the laps.
+/// On top of the two weeks: the 5K goal, repetitions today, an easy run with
+/// strides in two days, a 5K test yesterday that still needs its time, and
+/// sprints from three days ago as Garmin sends them, with the athlete's
+/// rating and the laps.
 func seedSpeedGoalPreview(in modelContext: ModelContext, now: Date = Date(), calendar: Calendar = .current) throws {
     if let goal = try modelContext.fetch(FetchDescriptor<RaceGoal>()).first {
         PlanInputs().apply(to: goal)
@@ -95,10 +96,20 @@ func seedSpeedGoalPreview(in modelContext: ModelContext, now: Date = Date(), cal
         + Array(repeating: repetition, count: 6).flatMap { $0 }.dropLast()
         + [RunStep(kind: "cooldown", meters: 1_100)]
     modelContext.insert(WorkoutSession(
-        scheduledDate: now, title: "6 × 400 m", weekIndex: 2, focus: .mixed,
-        summary: "AI: Short repeats at 5K effort. Stop while the last one still looks like the first.",
+        scheduledDate: now, title: "5K-effort repeats", weekIndex: 2, focus: .mixed,
+        summary: "AI: Get your legs used to 5K effort without carrying fatigue into Saturday.",
         estimatedDurationMinutes: 40, discipline: .running, runKind: .intervals, plannedDistanceKm: 6,
-        runTargetType: .pace, runTargetLow: 325, runTargetHigh: 335, runZone: "5K effort", runSteps: steps
+        runTargetType: .pace, runTargetLow: 325, runTargetHigh: 335, runZone: "5K effort", runSteps: steps,
+        coachNotes: "Use a flat, predictable surface. Accelerate smoothly and stay relaxed through the shoulders.\nJog gently between efforts. Stop while the last one still looks like the first."
+    ))
+    let stride = [RunStep(kind: "stride", meters: 50, seconds: 20), RunStep(kind: "recover", meters: 200, seconds: 80)]
+    modelContext.insert(WorkoutSession(
+        scheduledDate: calendar.date(byAdding: .day, value: 2, to: now) ?? now, title: "Easy run with strides", weekIndex: 2, focus: .mixed,
+        summary: "AI: Add easy volume and keep your stride quick.",
+        estimatedDurationMinutes: 24, discipline: .running, runKind: .easy, plannedDistanceKm: 3.5,
+        runTargetType: .pace, runTargetLow: 390, runTargetHigh: 430, runZone: "Zone 2",
+        runSteps: [RunStep(kind: "run", meters: 2_000)] + Array(repeating: stride, count: 4).flatMap { $0 }.dropLast() + [RunStep(kind: "run", meters: 700)],
+        coachNotes: "Keep the easy running conversational.\nBuild up smoothly into each stride, stay tall and relaxed, and ease off before you strain."
     ))
     try modelContext.save()
 }
