@@ -17,9 +17,16 @@ const seen = (legs: RunStep[]) => legs.map((leg) => `${leg.kind} ${leg.seconds ?
 test("strides in an easy run are steps of their own, and the run still adds up", () => {
   const legs = steps("easy", 3.6, [line("run", { meters: 2000 }), STRIDES, line("run", { meters: 800 })]);
   assert.deepEqual(seen(legs), [
-    "run 2000", "stride 20s", "recover 80s", "stride 20s", "recover 80s", "stride 20s", "recover 80s", "stride 20s", "run 700"
+    "run 2000", "stride 20s", "recover 80s", "stride 20s", "recover 80s", "stride 20s", "recover 80s", "stride 20s", "run 500"
   ]);
   assert.equal(total(legs), 3600);
+});
+
+test("a stride covers more ground than the easy running around it", () => {
+  // 25 minutes for 3.6 km is 6:57 per km; 20 seconds of that is 48 m, of a stride about 80 m.
+  const legs = fitRunSteps({ ...run("Run", 1, "easy", 3.6), durationMinutes: 25, workout: [line("run", { meters: 2000 }), STRIDES, line("run", { meters: 800 })] });
+  assert.deepEqual(legs.filter((leg) => leg.kind === "stride").slice(1).map((leg) => leg.meters), [80, 80, 80]);
+  assert.deepEqual(legs.filter((leg) => leg.kind === "recover").map((leg) => leg.meters), [192, 192, 192]);
 });
 
 test("every run has steps, also when the planner wrote nothing usable", () => {
@@ -163,7 +170,7 @@ test("race day is the race, without a warm-up inside its distance", () => {
 test("the steps read as one line for the coach", () => {
   assert.equal(
     describeSteps(steps("easy", 3.6, [line("run", { meters: 2000 }), STRIDES, line("run", { meters: 800 })])),
-    "2 km run, 4 × 20 s strides with 80 s jog, 700 m run"
+    "2 km run, 4 × 20 s strides with 80 s jog, 500 m run"
   );
   assert.equal(describeSteps(steps("intervals", 6.4, SIX_BY_400)), "2 km warm-up, 6 × 400 m at target with 200 m jog, 1 km cool-down");
   assert.equal(describeSteps(steps("tempo", 9, [line("warmup", { meters: 2000 }), line("run", { seconds: 1230 }), line("cooldown", { meters: 1000 })])).split(", ")[1], "20:30 min at target");

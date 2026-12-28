@@ -18,6 +18,8 @@ const MISSING_COOLDOWN_METERS = 1000;
 /** For repetitions written without a jog. */
 const MISSING_JOG_SECONDS = 60;
 const DEFAULT_SEC_PER_KM = 360;
+/** A stride's time per km as a share of the run's own: 20 seconds is 80 to 100 m. */
+const STRIDE_PACE_RATIO = 0.6;
 
 /**
  * The run as the athlete does it: one list of legs for the app, the watch and
@@ -127,11 +129,12 @@ function length(meters: number, seconds: number, pace: number): Length {
   return seconds > 0 ? { meters: byDistance, seconds } : { meters: byDistance };
 }
 
-/** What a timed leg covers: the middle of the pace target when the leg has one, otherwise the run's own average. */
+/** What a timed leg covers: the middle of the pace target when the leg has one, otherwise the run's own average, and faster for a stride. */
 function secPerKm(run: Run, kind: Line["kind"]): number {
   const { type, low, high } = run.target;
   if ((kind === "work" || kind === "run") && type === "pace" && low > 0 && high > 0) return (low + high) / 2;
-  return run.durationMinutes > 0 && run.distanceKm > 0 ? (run.durationMinutes * 60) / run.distanceKm : DEFAULT_SEC_PER_KM;
+  const average = run.durationMinutes > 0 && run.distanceKm > 0 ? (run.durationMinutes * 60) / run.distanceKm : DEFAULT_SEC_PER_KM;
+  return kind === "stride" ? average * STRIDE_PACE_RATIO : average;
 }
 
 /** Easy running that can be longer or shorter; not repetitions with a walk between them. */
