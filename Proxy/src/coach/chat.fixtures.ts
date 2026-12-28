@@ -201,7 +201,7 @@ export function signals(): TrainingSignals {
       restingHr: 47,
       restingHrDate: "2026-06-27"
     },
-    lastRun: { completedAt: "2026-06-26T10:00:00Z", distanceKm: 16.4, paceSecPerKm: 395, elevationGainM: 420, averageHr: 149, rpe: 6, feelScore: 4, kind: "long" }
+    lastRun: { completedAt: "2026-06-26T10:00:00Z", distanceKm: 16.4, paceSecPerKm: 395, elevationGainM: 420, averageHr: 149, rpe: 6, feelScore: 4, kind: "long", repetitions: null }
   };
 }
 

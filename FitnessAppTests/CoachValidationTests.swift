@@ -1,3 +1,4 @@
+import SwiftData
 import XCTest
 @testable import FitnessApp
 
@@ -1046,10 +1047,79 @@ final class CoachValidationTests: XCTestCase {
         XCTAssertNil(running.recentRuns[0].averageHr)
         XCTAssertNil(running.recentRuns[0].rpe)
         XCTAssertNil(running.recentRuns[1].rpe)
-        XCTAssertEqual(running.recentRuns[1].feelScore, 3)
+        XCTAssertNil(running.recentRuns[1].feelScore, "Nobody rated this run")
         XCTAssertEqual(running.recentRuns[2].averageHr, 151)
         XCTAssertEqual(running.recentRuns[2].rpe, 6)
         XCTAssertNil(running.recentRuns[2].kind)
+    }
+
+    func testMakeCoachRequestSendsTheLapsOfAStructuredRunAndOnlyRealRatings() throws {
+        let weekStart = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 8)))
+        let laps = [
+            RunLap(kind: "warmup", meters: 1_200, seconds: 470, averageHr: 134),
+            RunLap(kind: "work", meters: 100, seconds: 22.6, averageHr: 156),
+            RunLap(kind: "cooldown", meters: 1_100, seconds: 480, averageHr: 144)
+        ]
+        let oneBlock = [RunLap(kind: "work", meters: 8_000, seconds: 3_100, averageHr: 141)]
+        let runLogs = [
+            RunLog(completedAt: weekStart.addingTimeInterval(-4 * 86_400), distanceKm: 8, movingSeconds: 3_100, laps: oneBlock),
+            RunLog(completedAt: weekStart.addingTimeInterval(-3 * 86_400), distanceKm: 6, movingSeconds: 2_300, feelScore: 2),
+            RunLog(completedAt: weekStart.addingTimeInterval(-2 * 86_400), distanceKm: 5, movingSeconds: 1_900, feelScore: 3),
+            RunLog(completedAt: weekStart.addingTimeInterval(-86_400), distanceKm: 3.5, movingSeconds: 1_400, rpe: 8, feelScore: 3, laps: laps)
+        ]
+
+        let request = makeCoachRequest(
+            profile: runningProfileFixture(runningDays: [.tuesday, .saturday], longRunDay: .saturday),
+            modelID: "gpt-5-mini",
+            logs: [],
+            sessions: [],
+            raceGoal: raceGoalFixture(),
+            runLogs: runLogs,
+            weekStart: weekStart
+        )
+
+        let runs = try XCTUnwrap(request.running).recentRuns
+        XCTAssertEqual(runs.map(\.laps), [nil, nil, nil, laps], "A run in one block says no more than its own totals")
+        XCTAssertEqual(runs.map(\.feelScore), [nil, 2, nil, 3])
+        XCTAssertEqual(runs.map(\.rpe), [nil, nil, nil, 8])
+    }
+
+    /// Two runs on one day: only the app knows which planned run each one was.
+    /// The watch names easy running, strides and repetitions alike.
+    func testMakeCoachRequestSendsLapsOnlyForRunsWithRepetitions() throws {
+        let weekStart = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 8)))
+        let day = weekStart.addingTimeInterval(-2 * 86_400)
+        let sessions = [RunKind.easy, .intervals].map { kind in
+            WorkoutSession(
+                scheduledDate: day, title: kind.title, weekIndex: 0, focus: .mixed, status: .completed, summary: "",
+                discipline: .running, runKind: kind, plannedDistanceKm: 5, runTargetType: .pace, runTargetLow: 250, runTargetHigh: 270
+            )
+        }
+        let laps = [
+            RunLap(kind: "work", meters: 3_000, seconds: 1_200, averageHr: 138),
+            RunLap(kind: "work", meters: 100, seconds: 22, averageHr: 150),
+            RunLap(kind: "recover", meters: 120, seconds: 60, averageHr: 144)
+        ]
+        let runLogs = [
+            RunLog(sessionId: sessions[0].id, completedAt: day.addingTimeInterval(8 * 3_600), distanceKm: 5, movingSeconds: 1_900, laps: laps),
+            RunLog(sessionId: sessions[1].id, completedAt: day.addingTimeInterval(18 * 3_600), distanceKm: 5, movingSeconds: 1_800, laps: laps),
+            RunLog(completedAt: day.addingTimeInterval(20 * 3_600), distanceKm: 4, movingSeconds: 1_500, laps: laps)
+        ]
+
+        let request = makeCoachRequest(
+            profile: runningProfileFixture(runningDays: [.tuesday, .saturday], longRunDay: .saturday),
+            modelID: "gpt-5-mini",
+            logs: [],
+            sessions: sessions,
+            raceGoal: raceGoalFixture(),
+            runLogs: runLogs,
+            weekStart: weekStart
+        )
+
+        let runs = try XCTUnwrap(request.running).recentRuns
+        // An easy run with strides, repetitions, and a workout outside the plan.
+        XCTAssertEqual(runs.map(\.laps), [nil, laps, laps])
+        XCTAssertEqual(runs.map(\.plannedTarget), [nil, CoachPlannedRunTarget(type: "pace", low: 250, high: 270), nil])
     }
 
     func testMakeCoachRequestDeduplicatesGarminActivityIdsForRecentRuns() throws {
@@ -1564,6 +1634,29 @@ final class CoachValidationTests: XCTestCase {
         XCTAssertNil(healthy.lastError)
     }
 
+    func testGarminActivityDecodesTheRatingAndLaps() throws {
+        let json = """
+        {
+          "garminActivityId": "1", "startTime": "2026-06-08 07:01:33", "activityType": "running", "distanceKm": 3.5,
+          "movingSeconds": 1400, "elevationGainM": 5, "elevationLossM": 5, "averageHr": 149, "averagePaceSecPerKm": 400,
+          "name": "Sprints", "rpe": 8, "feel": 3,
+          "laps": [
+            { "kind": "warmup", "meters": 1200, "seconds": 470.0, "averageHr": 134 },
+            { "kind": "work", "meters": 100, "seconds": 22.6, "averageHr": 0 }
+          ]
+        }
+        """
+
+        let activity = try JSONDecoder.coachDecoder.decode(GarminActivityResponse.self, from: Data(json.utf8))
+
+        XCTAssertEqual(activity.rpe, 8)
+        XCTAssertEqual(activity.feel, 3)
+        XCTAssertEqual(activity.laps, [
+            RunLap(kind: "warmup", meters: 1_200, seconds: 470, averageHr: 134),
+            RunLap(kind: "work", meters: 100, seconds: 22.6, averageHr: 0)
+        ])
+    }
+
     func testGarminSnapshotResponseDecodesProxyShape() throws {
         let json = """
         {
@@ -1623,6 +1716,9 @@ final class CoachValidationTests: XCTestCase {
         XCTAssertEqual(activity.elevationLossM, 142)
         XCTAssertEqual(activity.averageHr, 148)
         XCTAssertEqual(activity.averagePaceSecPerKm, 374)
+        XCTAssertNil(activity.rpe, "An unrated run has no rating")
+        XCTAssertNil(activity.feel)
+        XCTAssertNil(activity.laps)
         XCTAssertEqual(activity.name, "Utrecht Hardlopen")
     }
 
@@ -2063,6 +2159,40 @@ private func runningProfileFixture(runningDays: Set<TrainingWeekday>, longRunDay
     return profile
 }
 
+/// Stands in for the coach server: keeps what the app sends and answers "no
+/// new plan" (or an error status) a moment later.
+private final class CoachServerStub: URLProtocol, @unchecked Sendable {
+    static let endpoint = "http://127.0.0.1:9/generate-week-plan"
+    nonisolated(unsafe) static var status = 200
+    nonisolated(unsafe) static var requestBodies: [Data] = []
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.port == 9 }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        Self.requestBodies.append(request.httpBodyStream.map(Self.data(from:)) ?? request.httpBody ?? Data())
+        let answer = Data(#"{"userId":"athlete","status":"skipped","action":"skipped","message":"No new plan.","generated":false}"#.utf8)
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { [self] in
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: answer)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
+
+    private static func data(from stream: InputStream) -> Data {
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4_096)
+        while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 {
+            data.append(buffer, count: count)
+        }
+        return data
+    }
+}
+
 private func raceGoalFixture() -> RaceGoal {
     RaceGoal(
         name: "Mozart 100",
@@ -2338,6 +2468,77 @@ extension CoachValidationTests {
         XCTAssertTrue(PlanRefreshRequest.shouldRetry(after: AutoPlanTriggerOutcome(message: "offline", appliedNewPlan: false, reachedProxy: false)))
         XCTAssertFalse(PlanRefreshRequest.shouldRetry(after: AutoPlanTriggerOutcome(message: "skipped", appliedNewPlan: false, reachedProxy: true)))
         XCTAssertFalse(PlanRefreshRequest.shouldRetry(after: AutoPlanTriggerOutcome(message: "done", appliedNewPlan: true, reachedProxy: true)))
+    }
+
+    /// Garmin often answers while the app is still sending the training from
+    /// before it. The server has to end up with the newest.
+    @MainActor
+    func testNewTrainingIsSentAfterTheRequestThatIsStillRunning() async throws {
+        let app = try coachServerFixture(status: 200)
+        let older = try makeCoachRequestFromStore(profile: app.profile, modelID: "gpt-5-mini", in: app.context)
+        let running = Task {
+            await AutoPlanCoordinator.trigger(endpoint: CoachServerStub.endpoint, source: .appActive, reason: "App opened.", request: older, profile: app.profile, in: app.context)
+        }
+        for _ in 0..<100 where !AutoPlanCoordinator.isTriggering { await Task.yield() }
+        app.context.insert(RunLog(completedAt: Date().addingTimeInterval(-2 * 86_400), distanceKm: 5, movingSeconds: 1_900, rpe: 8))
+
+        await AutoPlanCoordinator.sendNewTraining(endpoint: CoachServerStub.endpoint, profile: app.profile, modelID: "gpt-5-mini", in: app.context)
+
+        _ = await running.value
+        let sent = try CoachServerStub.requestBodies.map { try JSONDecoder.coachDecoder.decode(AutoPlanTriggerRequest.self, from: $0) }
+        XCTAssertEqual(sent.map { $0.request.running?.recentRuns.map(\.rpe) }, [[], [8]])
+    }
+
+    /// The athlete can erase everything while new training waits for its turn.
+    @MainActor
+    func testNewTrainingIsNotSentForAProfileThatIsGone() async throws {
+        let app = try coachServerFixture(status: 200)
+        let older = try makeCoachRequestFromStore(profile: app.profile, modelID: "gpt-5-mini", in: app.context)
+        let running = Task {
+            await AutoPlanCoordinator.trigger(endpoint: CoachServerStub.endpoint, source: .appActive, reason: "App opened.", request: older, profile: app.profile, in: app.context)
+        }
+        for _ in 0..<100 where !AutoPlanCoordinator.isTriggering { await Task.yield() }
+        let waiting = Task {
+            await AutoPlanCoordinator.sendNewTraining(endpoint: CoachServerStub.endpoint, profile: app.profile, modelID: "gpt-5-mini", in: app.context)
+        }
+        await Task.yield()
+        try wipeAllData(in: app.context)
+        try app.context.save()
+
+        _ = await running.value
+        await waiting.value
+
+        XCTAssertEqual(CoachServerStub.requestBodies.count, 1)
+    }
+
+    @MainActor
+    func testNewTrainingThatDidNotArriveIsSentAgainAtTheNextOpen() async throws {
+        let app = try coachServerFixture(status: 503)
+        let lastSync = UserDefaults.standard.double(forKey: AutoPlanCoordinator.lastContextSyncKey)
+        addTeardownBlock { UserDefaults.standard.set(lastSync, forKey: AutoPlanCoordinator.lastContextSyncKey) }
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: AutoPlanCoordinator.lastContextSyncKey)
+
+        await AutoPlanCoordinator.sendNewTraining(endpoint: CoachServerStub.endpoint, profile: app.profile, modelID: "gpt-5-mini", in: app.context)
+
+        XCTAssertEqual(CoachServerStub.requestBodies.count, 1)
+        XCTAssertEqual(UserDefaults.standard.double(forKey: AutoPlanCoordinator.lastContextSyncKey), 0)
+    }
+
+    @MainActor
+    private func coachServerFixture(status: Int) throws -> (profile: UserProfile, context: ModelContext) {
+        CoachServerStub.status = status
+        CoachServerStub.requestBodies = []
+        URLProtocol.registerClass(CoachServerStub.self)
+        let container = try ModelContainerFactory.make(inMemory: true)
+        addTeardownBlock {
+            URLProtocol.unregisterClass(CoachServerStub.self)
+            _ = container
+        }
+        let profile = runningProfileFixture(runningDays: [.tuesday, .saturday], longRunDay: .saturday)
+        container.mainContext.insert(profile)
+        container.mainContext.insert(raceGoalFixture())
+        try container.mainContext.save()
+        return (profile, container.mainContext)
     }
 
     /// A proxy error answer (e.g. a 422 or 500 from plan validation) counts as

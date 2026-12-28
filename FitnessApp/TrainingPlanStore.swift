@@ -214,7 +214,8 @@ func completeRunFromGarmin(
         guard previousStatus != .deload else { return session.status }
         if previousStatus == .partial, completionStatus == .completed {
             // Garmin shows the "partial" run was a full one: add the missing
-            // credit and the streak day the partial didn't give.
+            // credit and the streak day the partial didn't give. As below, a
+            // very weak feel from Garmin does not make it a deload.
             let full = TrainingEngine().score(
                 log: SessionLogInput(
                     completed: true,
@@ -226,7 +227,7 @@ func completeRunFromGarmin(
                     loggedPlankSeconds: false,
                     rpe: log.rpe,
                     painLevel: 0,
-                    fatigueLevel: ReadinessScale.fatigueLevel(fromHowFelt: log.feelScore)
+                    fatigueLevel: ReadinessScale.fatigueLevel(fromHowFelt: 3)
                 ),
                 plannedSession: nil
             )
@@ -519,26 +520,35 @@ func recordManualRun(
     }
 }
 
-/// Lets the athlete add RPE and feel to a run Garmin completed. A "very
-/// weak" feel turns the completed session into a deload; the score already
-/// counted the run, so it is not scored again.
+/// Lets the athlete rate a run Garmin completed, or change its rating. Nil is
+/// what they did not touch: that stays as it is, also when Garmin's rating came
+/// in meanwhile. Choosing "very weak" asks for a deload (the result) and turns
+/// the completed session into one; the score already counted the run, so it is
+/// not scored again.
+@discardableResult
 func rateRun(
     _ log: RunLog,
-    rpe: Int,
-    howFelt: Int,
+    rpe: Int?,
+    howFelt: Int?,
     notes: String? = nil,
     testSeconds: Int? = nil,
     session: WorkoutSession?,
     in modelContext: ModelContext
-) throws {
+) throws -> Bool {
     do {
-        log.rpe = min(10, max(1, rpe))
-        log.feelScore = min(5, max(1, howFelt))
+        let effort = min(10, max(0, rpe ?? log.rpe))
+        let feel = min(5, max(0, howFelt ?? log.ratedFeel ?? 0))
+        let isNewFeel = feel != (log.ratedFeel ?? 0)
+        if isNewFeel || log.rpe != effort {
+            log.rpe = effort
+            log.feelScore = feel
+            log.ratedInApp = true
+        }
         if let notes {
             log.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        if let session, session.status == .completed,
-           ReadinessScale.fatigueLevel(fromHowFelt: howFelt) >= 9 {
+        let asksDeload = isNewFeel && ReadinessScale.fatigueLevel(fromHowFelt: feel) >= 9
+        if asksDeload, let session, session.status == .completed {
             session.status = .deload
         }
         if let testSeconds {
@@ -546,6 +556,7 @@ func rateRun(
         }
         try modelContext.save()
         UserDefaults.standard.set(true, forKey: CoachVerdictRefreshFlag.needsRefreshKey)
+        return asksDeload
     } catch {
         modelContext.rollback()
         throw error
@@ -734,6 +745,11 @@ struct GarminActivityIngest: Equatable {
     var partialRuns = 0
     /// New standalone Garmin logs (real runs that matched no session).
     var importedRuns = 0
+    /// Runs the app already had that got a new rating or laps.
+    var updatedRuns = 0
+
+    /// Something the coach does not know yet.
+    var hasNews: Bool { self != GarminActivityIngest() }
 }
 
 struct GarminAttachedLogReconciliation: Equatable {
@@ -839,13 +855,13 @@ func matchGarminActivities(
         calendar: calendar
     )
     let existingGarminRunLogs = existingRunLogs.filter { $0.source == .garmin }
-    var existingLogsByActivityId: [String: RunLog] = [:]
-    for log in existingGarminRunLogs where !log.garminActivityId.isEmpty {
-        existingLogsByActivityId[log.garminActivityId] = log
-    }
+    let existingLogsByActivityId = Dictionary(
+        grouping: existingGarminRunLogs.filter { !$0.garminActivityId.isEmpty },
+        by: \.garminActivityId
+    )
     // Preview/demo rows and the athlete's own manual run logs give way to
     // the first real Garmin activity on the planned day; a manual log's RPE
-    // and feel carry over to the Garmin row.
+    // and feel carry over to a Garmin row without a rating.
     let manualLogs = existingRunLogs.filter { $0.source == .manual && $0.sessionId != RunLog.unattachedSessionId }
     let replaceableLogs = existingGarminRunLogs.filter(isReplaceablePreviewRunLog) + manualLogs
     let replaceableLogsBySession = Dictionary(grouping: replaceableLogs, by: \.sessionId)
@@ -866,7 +882,10 @@ func matchGarminActivities(
         // The proxy only forwards running activities; this is a defensive check.
         guard isGarminRunningActivityType(activity.activityType) else { continue }
         guard !activity.garminActivityId.isEmpty else { continue }
-        let existingLog = existingLogsByActivityId[activity.garminActivityId]
+        let existingLogs = existingLogsByActivityId[activity.garminActivityId] ?? []
+        let changedLogs = existingLogs.filter { applyGarminDetails(of: activity, to: $0) }
+        ingest.updatedRuns += changedLogs.isEmpty ? 0 : 1
+        let existingLog = existingLogs.last
         if let existingLog, existingLog.sessionId != RunLog.unattachedSessionId {
             continue
         }
@@ -904,8 +923,7 @@ func matchGarminActivities(
         log.elevationLossM = activity.elevationLossM ?? 0
         log.averageHr = activity.averageHr
         log.averagePaceSecPerKm = activity.averagePaceSecPerKm
-        log.rpe = 0
-        log.feelScore = 3
+        applyGarminDetails(of: activity, to: log)
         log.garminActivityId = activity.garminActivityId
         log.sourceRaw = RunLogSource.garmin.rawValue
         log.needsConfirmation = false
@@ -917,9 +935,9 @@ func matchGarminActivities(
             claimedSessionIds.insert(session.id)
             for replaceableLog in replaceableLogsBySession[session.id] ?? [] where replaceableLog.id != log.id {
                 if replaceableLog.source == .manual {
-                    if replaceableLog.rpe > 0 {
+                    if log.rpe == 0, replaceableLog.rpe > 0 {
                         log.rpe = replaceableLog.rpe
-                        log.feelScore = replaceableLog.feelScore
+                        log.feelScore = activity.feel ?? replaceableLog.feelScore
                     }
                     if log.notes.isEmpty {
                         log.notes = replaceableLog.notes
@@ -942,6 +960,28 @@ func matchGarminActivities(
         }
     }
     return ingest
+}
+
+/// The athlete's Garmin rating and the laps of a structured run. Garmin's
+/// rating counts until the athlete changes it in the app. What the proxy leaves
+/// out (not rated, not read, no structured workout) changes nothing. True when
+/// the log changed.
+@discardableResult
+private func applyGarminDetails(of activity: GarminActivityResponse, to log: RunLog) -> Bool {
+    var changed = false
+    func update<Value: Equatable>(_ keyPath: ReferenceWritableKeyPath<RunLog, Value>, to value: Value?) {
+        guard let value, log[keyPath: keyPath] != value else { return }
+        log[keyPath: keyPath] = value
+        changed = true
+    }
+    if !log.ratedInApp {
+        // An effort would turn the 3 of an older unrated log into a real "normal".
+        if activity.rpe != nil, log.ratedFeel == nil { log.feelScore = 0 }
+        update(\.rpe, to: activity.rpe)
+        update(\.feelScore, to: activity.feel)
+    }
+    update(\.laps, to: activity.laps)
+    return changed
 }
 
 private func isReplaceablePreviewRunLog(_ log: RunLog) -> Bool {
@@ -1714,28 +1754,47 @@ func runStepsText(_ steps: [RunStep], locale: Locale = .current) -> String? {
     return parts.joined(separator: ", ")
 }
 
+/// What the athlete ran per repetition: the work legs, without warm-up, jogs
+/// and cool-down. Empty for a run in one block, and for a planned easy, long or
+/// recovery run: the watch names its easy running and its strides "work" too.
+/// The coach only gets the laps of a run that has some.
+func repetitionLaps(_ laps: [RunLap], plannedKind: RunKind?) -> [RunLap] {
+    guard plannedKind?.isQuality ?? true else { return [] }
+    let work = laps.filter { $0.kind == "work" && $0.meters > 0 && $0.seconds > 0 }
+    return work.count < laps.count ? work : []
+}
+
+func averagePaceSecPerKm(of laps: [RunLap]) -> Int {
+    let meters = laps.reduce(0) { $0 + $1.meters }
+    guard meters > 0 else { return 0 }
+    return Int((laps.reduce(0) { $0 + $1.seconds } / Double(meters) * 1_000).rounded())
+}
+
 func runPaceText(secondsPerKm: Int) -> String {
     "\(format(seconds: secondsPerKm)) /km"
 }
 
-func runTargetText(session: WorkoutSession) -> String {
+/// The watch-facing numbers of the target: "5:30–6:00 /km" or "140–150 bpm".
+func runTargetRangeText(session: WorkoutSession) -> String? {
     let low = session.runTargetLow
     let high = session.runTargetHigh
-    let zone = session.runZone.trimmingCharacters(in: .whitespacesAndNewlines)
-    let target: String?
     switch session.runTargetType {
     case .pace where low > 0 && high > 0:
-        target = low == high
+        return low == high
             ? runPaceText(secondsPerKm: low)
             : "\(format(seconds: low))\u{2013}\(format(seconds: high)) /km"
     case .hr where low > 0 && high > 0:
-        target = low == high ? "\(low) bpm" : "\(low)\u{2013}\(high) bpm"
+        return low == high ? "\(low) bpm" : "\(low)\u{2013}\(high) bpm"
     default:
-        target = nil
+        return nil
     }
+}
+
+func runTargetText(session: WorkoutSession) -> String {
+    let zone = session.runZone.trimmingCharacters(in: .whitespacesAndNewlines)
     // The zone is the athlete-facing language; the target is the watch-facing
     // number. Show both when both exist.
-    switch (zone.isEmpty, target) {
+    switch (zone.isEmpty, runTargetRangeText(session: session)) {
     case (false, let target?): return "\(zone) \u{B7} \(target)"
     case (false, nil): return zone
     case (true, let target?): return target

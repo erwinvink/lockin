@@ -82,7 +82,7 @@ struct AppShellView: View {
     @AppStorage("garminLastSyncAt") private var garminLastSyncAt: Double = 0
     @AppStorage("garminLastSyncAttemptAt") private var garminLastSyncAttemptAt: Double = 0
     @AppStorage("garminConnectionActive") private var garminConnectionActive = false
-    @AppStorage("autoPlanLastContextSyncAt") private var autoPlanLastContextSyncAt: Double = 0
+    @AppStorage(AutoPlanCoordinator.lastContextSyncKey) private var autoPlanLastContextSyncAt: Double = 0
     @State private var isSyncingGarmin = false
     @State private var isSyncingAutoPlan = false
     @State private var selectedTab: AppTab = .today
@@ -186,8 +186,13 @@ struct AppShellView: View {
                 garminLastSyncAt = Date().timeIntervalSince1970
                 garminConnectionActive = true
                 await refreshWorkoutReminders(in: modelContext)
-                if ingested.completedRuns > 0 || ingested.partialRuns > 0 || ingested.importedRuns > 0 {
-                    await CoachReadRefresher.refresh(endpoint: coachEndpoint, profile: profile, modelID: selectedModelID, in: modelContext)
+                if ingested.hasNews {
+                    Task {
+                        await CoachReadRefresher.refresh(endpoint: coachEndpoint, profile: profile, modelID: selectedModelID, in: modelContext)
+                    }
+                    Task {
+                        await AutoPlanCoordinator.sendNewTraining(endpoint: coachEndpoint, profile: profile, modelID: selectedModelID, in: modelContext)
+                    }
                 }
             } catch GarminSyncError.notLoggedIn {
                 garminConnectionActive = false

@@ -500,7 +500,7 @@ test("a lifted floor names its computed reasons in plain words", () => {
   const base = contextWith({ recentRuns: runs });
   // Two reasons (a strength-only overreaching state is none: Task 8).
   const tired = runningGuardrails({ ...base, readiness: { state: "recovery_needed", riskFlags: ["recent_pain_level_4_or_higher"] } }).floors;
-  assert.equal(tired.qualityRun.reason, "lifted by readiness (recovery needed) and a recent run rated feel 1-2");
+  assert.equal(tired.qualityRun.reason, "lifted by readiness (recovery needed) and a recent run that felt weaker than usual");
   assert.ok(!/[a-z]_[a-z]/.test(tired.weeklyKm.reason), tired.weeklyKm.reason);
 });
 

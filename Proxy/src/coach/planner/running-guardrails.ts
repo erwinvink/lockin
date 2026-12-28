@@ -1,5 +1,6 @@
 import { computeTrainingSignals, isRaceRun, type TrainingSignals } from "./compute-training-signals";
-import { plural, round1 } from "./numbers";
+import { median, plural, round1 } from "./numbers";
+import { feltWorseThanUsual } from "./run-feel";
 import {
   HARD_RUN_KINDS,
   phaseWeeklyCap,
@@ -68,7 +69,7 @@ export const RELAXATION_LABELS: Record<RunningRelaxationCode, string> = {
   taper_window: "the taper",
   post_race_recovery: "the post-race window",
   planned_recovery_week: "a planned recovery week",
-  recent_run_distress: "a recent run rated feel 1-2",
+  recent_run_distress: "a recent run that felt weaker than usual",
   missing_run_history: "missing run history"
 };
 
@@ -740,7 +741,7 @@ function computedRelaxations(context: CoachContext, anchorMs: number, raceDayOff
 
     const distressed = running.recentRuns
       .filter((run) => withinDaysBefore(run, anchorMs, 7))
-      .filter((run) => typeof run.feelScore === "number" && run.feelScore >= 1 && run.feelScore <= 2);
+      .filter((run) => feltWorseThanUsual(run, running.recentRuns));
     if (distressed.length > 0) {
       const latest = distressed[distressed.length - 1];
       relaxations.push(relaxation("recent_run_distress", `A run on ${latest.completedAt.slice(0, 10)} was rated ${latest.feelScore}/5 for feel.`));
@@ -1020,12 +1021,6 @@ export function easyRunReference(runs: RunSummary[], anchorMs: number): EasyRunR
 
 function pace(run: RunSummary): number {
   return run.movingSeconds / run.distanceKm;
-}
-
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
 function withinDaysBefore(run: RunSummary, anchorMs: number, days: number): boolean {

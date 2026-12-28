@@ -11,7 +11,7 @@ struct CalendarView: View {
     @Query(sort: \UserProfile.createdAt) private var profiles: [UserProfile]
     @State private var historyPage = 0
     @State private var selectedSession: WorkoutSession?
-    @State private var ratingLog: RunLog?
+    @State private var openRun: RunLog?
 
     private let historyPageSize = 25
 
@@ -135,11 +135,13 @@ struct CalendarView: View {
                                             if index > 0 {
                                                 Hairline()
                                             }
+                                            let runLog = runLogForSession(session)
                                             HistoryRow(
                                                 session: session,
                                                 log: logForSession(session),
-                                                runLog: runLogForSession(session),
-                                                onRate: rateAction(for: runLogForSession(session), session: session)
+                                                runLog: runLog,
+                                                needsRating: runLog.map { needsRating($0, session: session) } ?? false,
+                                                onOpen: runLog.map { run in { openRun = run } }
                                             )
                                         }
                                     }
@@ -162,7 +164,7 @@ struct CalendarView: View {
             .onChange(of: historySessions.count) { _, _ in
                 historyPage = min(historyPage, historyTotalPages - 1)
             }
-            .sheet(item: $ratingLog) { log in
+            .sheet(item: $openRun) { log in
                 if let profile = profiles.first {
                     LogRunView(mode: .rate(log, sessions.first { $0.id == log.sessionId }), profile: profile)
                 }
@@ -201,11 +203,8 @@ struct CalendarView: View {
         logs.first { $0.sessionId == session.id }
     }
 
-    private func rateAction(for runLog: RunLog?, session: WorkoutSession) -> (() -> Void)? {
-        guard let runLog, profiles.first != nil,
-              runLog.rpe == 0 || needsFiveKResult(session: session, runLog: runLog, goal: raceGoals.first)
-        else { return nil }
-        return { ratingLog = runLog }
+    private func needsRating(_ runLog: RunLog, session: WorkoutSession) -> Bool {
+        runLog.rpe == 0 || needsFiveKResult(session: session, runLog: runLog, goal: raceGoals.first)
     }
 
     private func runLogForSession(_ session: WorkoutSession) -> RunLog? {
@@ -307,44 +306,60 @@ private struct ComingUpRow: View {
     }
 }
 
-/// A past session: how it went against the plan, and its outcome.
+/// A past session: how it went against the plan, and its outcome. A run opens
+/// what the watch recorded and its rating.
 private struct HistoryRow: View {
     var session: WorkoutSession
     var log: PerformanceLog?
     var runLog: RunLog?
-    /// Set for a run that has no RPE or feel yet (Garmin completed it), or a
-    /// 5K test without its time.
-    var onRate: (() -> Void)?
+    /// A run without an RPE (Garmin completed it), or a 5K test without its time.
+    var needsRating: Bool
+    /// Set for a run that was logged.
+    var onOpen: (() -> Void)?
 
     var body: some View {
+        if let onOpen {
+            Button(action: onOpen) {
+                row.contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(needsRating ? "Rate \(session.title)" : session.title)
+            .accessibilityValue("\(session.scheduledDate.formatted(.dateTime.weekday(.wide).day().month(.wide))), \(runDetail)")
+        } else {
+            row.accessibilityElement(children: .combine)
+        }
+    }
+
+    private var row: some View {
         HStack(alignment: .center, spacing: 12) {
             DayColumn(date: session.scheduledDate)
             VStack(alignment: .leading, spacing: 2) {
-                Text(session.title)
-                    .font(.lockinRowTitle)
-                    .foregroundStyle(AppTheme.text)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(session.title)
+                        .font(.lockinRowTitle)
+                        .foregroundStyle(AppTheme.text)
+                        .lineLimit(1)
+                    if onOpen != nil {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(AppTheme.post)
+                    }
+                }
                 detail
                     .font(.lockinMeta.monospacedDigit())
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 8)
-            if let onRate {
-                Button(action: onRate) {
-                    Text("Rate")
-                        .font(.trail(14, .semibold, relativeTo: .subheadline))
-                        .foregroundStyle(AppTheme.text)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 36)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(AppTheme.text, lineWidth: 2)
-                        )
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Rate \(session.title)")
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if needsRating {
+                Text("Rate")
+                    .font(.trail(14, .semibold, relativeTo: .subheadline))
+                    .foregroundStyle(AppTheme.text)
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: 36)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(AppTheme.text, lineWidth: 2)
+                    )
             }
             if session.status == .deload {
                 Text("Deload")
@@ -360,7 +375,6 @@ private struct HistoryRow: View {
         .padding(.vertical, 10)
         .padding(.trailing, 14)
         .frame(minHeight: 62)
-        .accessibilityElement(children: onRate == nil ? .combine : .contain)
     }
 
     @ViewBuilder
@@ -397,6 +411,9 @@ private struct HistoryRow: View {
         }
         if runLog.averageHr > 0 {
             parts.append("\(runLog.averageHr) bpm")
+        }
+        if runLog.rpe > 0 {
+            parts.append("RPE \(runLog.rpe)")
         }
         return parts.joined(separator: ", ")
     }

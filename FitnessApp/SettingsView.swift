@@ -13,7 +13,7 @@ struct SettingsView: View {
     private let coachEndpoint = LocalCoachClient.defaultEndpointString
     @AppStorage("garminLastSyncAt") private var garminLastSyncAt: Double = 0
     @AppStorage("garminConnectionActive") private var garminConnectionActive = false
-    @AppStorage("autoPlanLastContextSyncAt") private var autoPlanLastContextSyncAt: Double = 0
+    @AppStorage(AutoPlanCoordinator.lastContextSyncKey) private var autoPlanLastContextSyncAt: Double = 0
     @AppStorage("coachModelID") private var selectedModelID = CoachModelCatalog.defaultModelID
     @State private var isShowingReminderPermissionAlert = false
     @State private var isShowingResetConfirmation = false
@@ -947,10 +947,13 @@ private struct GarminSection: View {
                 garminLastSyncAt = Date().timeIntervalSince1970
                 garminConnectionActive = true
                 await refreshWorkoutReminders(in: modelContext)
-                if ingested.completedRuns > 0 || ingested.partialRuns > 0 || ingested.importedRuns > 0 {
-                    // Don't hold the "Sync now" result for the coach call.
+                if ingested.hasNews {
+                    // Don't hold the "Sync now" result for the coach calls.
                     Task {
                         await CoachReadRefresher.refresh(endpoint: endpoint, profile: profile, modelID: selectedModelID, in: modelContext)
+                    }
+                    Task {
+                        await AutoPlanCoordinator.sendNewTraining(endpoint: endpoint, profile: profile, modelID: selectedModelID, in: modelContext)
                     }
                 }
                 var parts: [String] = []
@@ -962,6 +965,9 @@ private struct GarminSection: View {
                 }
                 if ingested.importedRuns > 0 {
                     parts.append("\(ingested.importedRuns) \(ingested.importedRuns == 1 ? "run" : "runs") imported")
+                }
+                if ingested.updatedRuns > 0 {
+                    parts.append("\(ingested.updatedRuns) \(ingested.updatedRuns == 1 ? "run" : "runs") updated")
                 }
                 syncResult = parts.isEmpty ? "Synced" : "Synced — " + parts.joined(separator: ", ")
             } catch {

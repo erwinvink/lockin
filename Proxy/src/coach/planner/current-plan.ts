@@ -2,6 +2,7 @@ import { deliveredVsPlanned, describeDelivered, didMoreThanPlanned, type Deliver
 import { highEffortOffPlan, testsAGoal } from "./effort-flags";
 import { GOAL_METRICS, hardestOf, isGoalTest, LOGGED_FLAG, METRIC_LABEL, METRIC_PLURAL, metricForExercise, prescriptionEffort, type GoalMetric } from "./goal-metrics";
 import { plural, round1 } from "./numbers";
+import { feltWorseThanUsual } from "./run-feel";
 import { NORMAL_READINESS_STATES, readinessStateAt } from "./readiness-state";
 import { isSpeedGoal, speedFocusAt, speedFocusText } from "./speed-goal";
 import { computeSeason, daysBetween, postRaceDaysFor, seasonPhaseText } from "./season";
@@ -24,7 +25,7 @@ import type {
  * a new log with pain, very weak feedback or effort off plan, a result off
  * target, a missed session, a readiness change (readiness back to normal
  * after overreaching or a recovery need included), new runs that move the load
- * (or a run rated feel 1-2 / RPE 9+), a phase change (recovery week, race
+ * (or a run weaker than usual / RPE 9+), a phase change (recovery week, race
  * window), or changed training days. Wellness gates are added by the
  * pipeline (Garmin data arrives after the context is built).
  */
@@ -259,7 +260,7 @@ export function planChangeSignals(
   const runs = request.running?.recentRuns ?? [];
   const plannedRuns = request.plannedSessions.filter(isRunSession);
   for (const run of runs.filter((entry) => after(entry.completedAt))) {
-    if (typeof run.feelScore === "number" && run.feelScore >= 1 && run.feelScore <= 2) {
+    if (feltWorseThanUsual(run, runs)) {
       signals.push(`Run on ${day(run.completedAt)} felt ${run.feelScore === 1 ? "very weak" : "weak"}.`);
       continue;
     }

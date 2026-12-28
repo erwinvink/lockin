@@ -8,7 +8,7 @@ import type { CoachContext, CurrentPlanRun } from "./types";
 /**
  * Continuity yields to the running floors and caps when keeping the current
  * plan cannot meet them; that is a change signal. It also covers a relaxation
- * that ended without one (a run rated feel 1-2 ageing out of its 7 days).
+ * that ended without one (a run weaker than usual ageing out of its 7 days).
  * - Weekly km: today's run, plus each kept run grown by at most 15% and never
  *   past its own cap, plus the running days the kept plan leaves free (last
  *   night's plan never covers offset 6) at their allowed maximum, all within
