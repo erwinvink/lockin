@@ -5,6 +5,7 @@ import { openAITimeoutMs } from "../openai-telemetry";
 import { localDateParts, validTimeZone, zonedDateTimeToUTC } from "./local-time";
 import { buildCoachContext } from "./planner/build-coach-context";
 import { logChangeReason } from "./planner/current-plan";
+import { feltWorseThanUsual } from "./planner/run-feel";
 import type { CoachRequest, RunningWeek, WeeklyPlan } from "./planner/types";
 
 export type AutoPlanSource = "manual" | "post_training" | "app_active" | "nightly";
@@ -458,7 +459,7 @@ function postTrainingSignalsNeedPlan(request: CoachRequest | null, now: Date): b
     .filter((run) => Number.isFinite(Date.parse(run.completedAt)))
     .sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt))[0];
   if (latestRun) {
-    if ((latestRun.feelScore ?? 3) <= 2 || (latestRun.rpe ?? 0) >= 9) {
+    if (feltWorseThanUsual(latestRun, request.running?.recentRuns ?? []) || (latestRun.rpe ?? 0) >= 9) {
       return true;
     }
   }

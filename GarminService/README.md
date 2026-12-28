@@ -93,10 +93,21 @@ checked to stay inside `users/` before anything is read, written or removed.
   row, the response is truncated to the complete rows fetched so far —
   remaining days are omitted, never zero-filled. Consumers must treat a
   missing day as "no data" and must not fabricate zeros for it.
-- `GET /activities?userId=...&days=N` (default 14, max 60, clamped) → running activities
+- `GET /activities?userId=...&days=N` (default 14, max 90, clamped) → running activities
   only (typeKey containing `running`/`ultra`), most recent first:
   `{"garminActivityId","startTime","activityType","distanceKm",
-  "movingSeconds","elevationGainM","averageHr","averagePaceSecPerKm","name"}`.
+  "movingSeconds","elevationGainM","elevationLossM","averageHr",
+  "averagePaceSecPerKm","name","rpe"?,"feel"?,
+  "laps"?:[{"kind","meters","seconds","averageHr"}]}`.
+  `rpe` (1-10) and `feel` (1 very weak to 5 very strong) are the athlete's own
+  rating in Garmin. `laps` are the legs of a structured workout as the watch
+  recorded them, with the step kinds of a push (`warmup`, `work`, `recover`,
+  `cooldown`); `averageHr` 0 means none was measured. A missing key means
+  Garmin has nothing or could not be asked, never 0. Garmin's activity list has
+  none of this, so it takes two more calls per run: only runs of the last 42
+  days get them, the answers are kept in memory, and runs of the last 7 days
+  are read again because a rating is often added or corrected later. After 30
+  seconds, or when Garmin throttles, the rest waits for the next sync.
 - `POST /workouts/push` body `{"userId","workouts":[{"sessionId","title","date","kind",
   "distanceKm","durationMinutes","target":{"type","low","high"},"notes",
   "steps"?:[{"kind","meters","seconds"?}]}]}` →

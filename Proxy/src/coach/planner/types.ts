@@ -590,6 +590,23 @@ export type RunWorkoutLine = {
  */
 export type RunStep = { kind: "warmup" | "run" | "work" | "stride" | "recover" | "cooldown"; meters: number; seconds?: number };
 
+/** One leg as the watch recorded it; averageHr is 0 when it had none. */
+export type RunLap = { kind: "warmup" | "work" | "recover" | "cooldown"; meters: number; seconds: number; averageHr: number };
+
+/** What the athlete ran in the work legs, computed from the laps (run-repetitions.ts). */
+export type RunRepetitions = {
+  /** One value per repetition, in order. */
+  meters: number[];
+  seconds: number[];
+  paceSecPerKm: number[];
+  /** Over all repetitions together. */
+  averagePaceSecPerKm: number;
+  averageHr: number | null;
+  averageRecovery: { meters: number; seconds: number } | null;
+  /** What the plan asked of the repetitions. */
+  plannedTarget: RunTarget | null;
+};
+
 export type RunningWeek = {
   summary: string;
   safetyFlags: string[];
@@ -621,9 +638,16 @@ export type RunSummary = {
   averageHr?: number;
   rpe?: number;
   // 1 very weak ... 5 very strong; omitted when the athlete never set it.
-  // Carries catastrophic-run signals (feel 1-2) that RPE alone can miss.
+  // Carries catastrophic-run signals that RPE alone can miss (run-feel.ts).
   feelScore?: number;
   kind?: string;
+  /**
+   * The legs of a structured run and the target its plan gave them, from the
+   * app. The coach context has `repetitions` instead.
+   */
+  laps?: RunLap[];
+  plannedTarget?: RunTarget;
+  repetitions?: RunRepetitions;
 };
 
 export type RunningRequest = {

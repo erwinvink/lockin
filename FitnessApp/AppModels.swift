@@ -333,6 +333,14 @@ enum RunKind: String, CaseIterable, Codable {
         case .easy, .recovery: false
         }
     }
+
+    /// The runs the coach plans as repetitions or one fast block.
+    var isQuality: Bool {
+        switch self {
+        case .tempo, .intervals, .hills: true
+        case .easy, .long, .recovery, .race: false
+        }
+    }
 }
 
 enum RunTargetType: String, Codable {
@@ -1253,6 +1261,16 @@ struct RunStep: Codable, Equatable {
     var seconds: Int? = nil
 }
 
+/// One leg of a structured run as it was run, measured by the watch.
+struct RunLap: Codable, Equatable {
+    /// The same kinds as `RunStep`.
+    var kind: String
+    var meters: Int
+    var seconds: Double
+    /// 0 when the watch had no heart rate.
+    var averageHr: Int
+}
+
 @Model
 final class RaceGoal {
     var id: UUID = UUID()
@@ -1319,12 +1337,16 @@ final class RunLog {
     var elevationLossM: Int = 0
     var averageHr: Int = 0
     var averagePaceSecPerKm: Int = 0
-    var rpe: Int = 0
-    var feelScore: Int = 3          // 1 very weak ... 5 very strong
+    var rpe: Int = 0                // 0 when nobody rated the run
+    var feelScore: Int = 0          // 1 very weak ... 5 very strong; read it as `ratedFeel`
     var notes: String = ""
     var garminActivityId: String = ""
     var sourceRaw: String = RunLogSource.garmin.rawValue
     var needsConfirmation: Bool = false
+    /// The athlete changed the rating in the app, so Garmin's no longer counts.
+    var ratedInApp: Bool = false
+    /// The run's legs as JSON (`[RunLap]`); nil for a run in one block.
+    var lapsData: Data? = nil
 
     init(
         id: UUID = UUID(),
@@ -1337,11 +1359,12 @@ final class RunLog {
         averageHr: Int = 0,
         averagePaceSecPerKm: Int = 0,
         rpe: Int = 0,
-        feelScore: Int = 3,
+        feelScore: Int = 0,
         notes: String = "",
         garminActivityId: String = "",
         source: RunLogSource = .garmin,
-        needsConfirmation: Bool = false
+        needsConfirmation: Bool = false,
+        laps: [RunLap] = []
     ) {
         self.id = id
         self.sessionId = sessionId
@@ -1358,9 +1381,16 @@ final class RunLog {
         self.garminActivityId = garminActivityId
         self.sourceRaw = source.rawValue
         self.needsConfirmation = needsConfirmation
+        self.laps = laps
     }
 
     var source: RunLogSource { RunLogSource(rawValue: sourceRaw) ?? .garmin }
+    /// The feel somebody chose, nil when nobody did. Older logs also start at 3.
+    var ratedFeel: Int? { feelScore > 0 && (rpe > 0 || feelScore != 3) ? feelScore : nil }
+    var laps: [RunLap] {
+        get { lapsData.flatMap { try? JSONDecoder().decode([RunLap].self, from: $0) } ?? [] }
+        set { lapsData = newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue) }
+    }
 }
 
 @Model

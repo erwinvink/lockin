@@ -17,6 +17,8 @@ import pytest
 
 from garmin_mapping import (
     build_workout,
+    run_laps,
+    run_rating,
     running_activity,
     tag_workout,
     tagged_session_fingerprints,
@@ -368,6 +370,142 @@ class TestRunningActivity:
         assert running_activity({}) is None
         assert running_activity({"activityType": "running"}) is None  # no id
         assert running_activity("garbage") is None
+
+
+# ---------------------------------------------------------------------------
+# How the athlete rated the run in Garmin
+# ---------------------------------------------------------------------------
+
+
+def make_rated_activity(**summary):
+    """get_activity -> activity-service dict; the rating is in summaryDTO only
+    (the activity list does not have it)."""
+    return {"activityId": 1000000001, "summaryDTO": {"distance": 3480.0, **summary}}
+
+
+class TestRunRating:
+    def test_effort_and_feel_become_the_app_scales(self):
+        # Garmin stores effort x 10 and feel in steps of 25.
+        assert run_rating(make_rated_activity(directWorkoutRpe=80, directWorkoutFeel=50)) == {"rpe": 8, "feel": 3}
+
+    @pytest.mark.parametrize(
+        ("garmin_feel", "feel"),
+        [(0, 1), (25, 2), (50, 3), (75, 4), (100, 5)],
+        ids=["very weak", "weak", "normal", "strong", "very strong"],
+    )
+    def test_every_feel_step(self, garmin_feel, feel):
+        assert run_rating(make_rated_activity(directWorkoutFeel=garmin_feel)) == {"feel": feel}
+
+    @pytest.mark.parametrize(("garmin_rpe", "rpe"), [(10, 1), (70, 7), (100, 10)])
+    def test_every_effort_step(self, garmin_rpe, rpe):
+        assert run_rating(make_rated_activity(directWorkoutRpe=garmin_rpe)) == {"rpe": rpe}
+
+    def test_an_unrated_run_has_no_rating_instead_of_a_made_up_one(self):
+        assert run_rating(make_rated_activity()) == {}
+        assert run_rating(make_rated_activity(directWorkoutRpe=None, directWorkoutFeel=None)) == {}
+
+    def test_values_outside_the_scales_are_left_out(self):
+        assert run_rating(make_rated_activity(directWorkoutRpe=0, directWorkoutFeel=-1)) == {}
+        assert run_rating(make_rated_activity(directWorkoutRpe=110, directWorkoutFeel=125)) == {}
+
+    @pytest.mark.parametrize("garbage", [None, {}, [], "x", {"summaryDTO": None}, {"summaryDTO": []}])
+    def test_garbage_is_unrated(self, garbage):
+        assert run_rating(garbage) == {}
+
+
+# ---------------------------------------------------------------------------
+# The legs of a structured run, as the watch recorded them
+# ---------------------------------------------------------------------------
+
+
+def make_lap(intensity, step_index, distance, duration, hr=140.0):
+    return {
+        "intensityType": intensity,
+        "wktStepIndex": step_index,
+        "distance": distance,
+        "duration": duration,
+        "movingDuration": duration,
+        "averageHR": hr,
+    }
+
+
+def make_splits(*laps):
+    return {"activityId": 1000000001, "lapDTOs": list(laps)}
+
+
+class TestRunLaps:
+    def test_a_repetition_run_keeps_the_time_of_every_leg(self):
+        out = run_laps(
+            make_splits(
+                make_lap("WARMUP", 0, 1200.4, 480.0, 130.0),
+                make_lap("ACTIVE", 1, 100.6, 22.04, 150.0),
+                make_lap("RECOVERY", 2, 104.0, 55.5, 148.0),
+                make_lap("ACTIVE", 3, 112.8, 26.96, 156.4),
+                make_lap("COOLDOWN", 4, 900.0, 400.0, 141.0),
+            )
+        )
+        assert out == [
+            {"kind": "warmup", "meters": 1200, "seconds": 480.0, "averageHr": 130},
+            {"kind": "work", "meters": 101, "seconds": 22.0, "averageHr": 150},
+            {"kind": "recover", "meters": 104, "seconds": 55.5, "averageHr": 148},
+            {"kind": "work", "meters": 113, "seconds": 27.0, "averageHr": 156},
+            {"kind": "cooldown", "meters": 900, "seconds": 400.0, "averageHr": 141},
+        ]
+
+    def test_auto_laps_inside_one_leg_are_joined(self):
+        # Auto Lap cuts a long step every kilometre; the step index stays.
+        out = run_laps(
+            make_splits(
+                make_lap("WARMUP", 0, 1000.0, 400.0, 130.0),
+                make_lap("WARMUP", 0, 150.0, 50.0, 148.0),
+                make_lap("ACTIVE", 1, 100.0, 20.0, 160.0),
+            )
+        )
+        assert out == [
+            {"kind": "warmup", "meters": 1150, "seconds": 450.0, "averageHr": 132},
+            {"kind": "work", "meters": 100, "seconds": 20.0, "averageHr": 160},
+        ]
+
+    def test_a_repeat_block_reuses_its_step_indexes_without_joining_repetitions(self):
+        out = run_laps(
+            make_splits(
+                make_lap("ACTIVE", 2, 400.0, 100.0),
+                make_lap("RECOVERY", 3, 200.0, 90.0),
+                make_lap("ACTIVE", 2, 400.0, 98.0),
+                make_lap("REST", 3, 0.0, 60.0),
+                make_lap("INTERVAL", 2, 400.0, 97.0),
+            )
+        )
+        assert [(lap["kind"], lap["seconds"]) for lap in out] == [
+            ("work", 100.0), ("recover", 90.0), ("work", 98.0), ("recover", 60.0), ("work", 97.0),
+        ]
+
+    def test_numbers_that_are_not_finite_count_as_missing(self):
+        # JSON has no NaN: one would break the answer with every run in it.
+        out = run_laps(make_splits(make_lap("ACTIVE", 1, 100.0, float("nan")), make_lap("RECOVERY", 2, "NaN", 40.0, float("inf"))))
+        assert out == [{"kind": "recover", "meters": 0, "seconds": 40.0, "averageHr": 0}]
+        assert run_rating({"summaryDTO": {"directWorkoutRpe": "NaN", "directWorkoutFeel": float("nan")}}) == {}
+
+    def test_a_free_run_has_no_legs_only_kilometre_splits(self):
+        # Auto Lap on a run without a workout: "INTERVAL" with no step index.
+        assert run_laps(make_splits(make_lap("INTERVAL", None, 1000.0, 360.0), make_lap("INTERVAL", None, 1000.0, 355.0))) == []
+
+    def test_a_leg_without_a_time_is_dropped_and_a_missing_heart_rate_is_zero(self):
+        out = run_laps(
+            make_splits(
+                make_lap("ACTIVE", 1, 100.0, 21.0, None),
+                make_lap("RECOVERY", 2, 100.0, None),
+                make_lap("ACTIVE", 3, 100.0, 22.0, 0),
+            )
+        )
+        assert out == [
+            {"kind": "work", "meters": 100, "seconds": 21.0, "averageHr": 0},
+            {"kind": "work", "meters": 100, "seconds": 22.0, "averageHr": 0},
+        ]
+
+    @pytest.mark.parametrize("garbage", [None, {}, [], "x", {"lapDTOs": None}, {"lapDTOs": "x"}, {"lapDTOs": [None, 1, {}]}])
+    def test_garbage_has_no_legs(self, garbage):
+        assert run_laps(garbage) == []
 
 
 # ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-import type { GarminWellnessDay } from "../coach/planner/types";
+import type { GarminWellnessDay, RunLap } from "../coach/planner/types";
 
 export type { GarminWellnessDay };
 
@@ -28,6 +28,11 @@ export type GarminActivity = {
   averageHr: number;
   averagePaceSecPerKm: number;
   name: string;
+  /** Effort 1-10 and feel 1 (very weak) to 5 (very strong), only when the athlete rated the run in Garmin. */
+  rpe?: number;
+  feel?: number;
+  /** The legs of a structured workout. */
+  laps?: RunLap[];
 };
 
 export type GarminPushResult = {
@@ -114,12 +119,14 @@ export async function garminSnapshot(
   options: GarminSnapshotOptions = {}
 ): Promise<GarminSnapshot> {
   const days = Number.isFinite(sinceDays) ? sinceDays : 7;
-  // Activities are ONE upstream Garmin call regardless of range (unlike
-  // wellness at ~4 calls per day), so a deep window is cheap and gives the
-  // coaches real training history instead of a one-week peephole.
+  // The list of runs is ONE upstream Garmin call regardless of range (unlike
+  // wellness at ~4 calls per day), plus two for each recent run that the
+  // sidecar then remembers, so a deep window is cheap and gives the coaches
+  // real training history instead of a one-week peephole.
   const activityDays = Number.isFinite(options.activityDays ?? NaN) ? (options.activityDays as number) : 90;
-  // A cold sidecar cache can serialize ~29 upstream Garmin calls, so the
-  // default budget is generous; latency-sensitive callers pass a smaller one.
+  // A cold sidecar serializes ~29 wellness calls and spends up to 30 s on the
+  // details of runs, so the default budget is generous; latency-sensitive
+  // callers pass a smaller one.
   const timeoutMs = options.timeoutMs ?? 120_000;
   // The sidecar serializes Garmin calls internally, so firing these in
   // parallel is safe and saves a round trip. The status sub-call shares the

@@ -21,6 +21,30 @@ test("a planned run's prescription reaches the chat: kind, distance, climb, targ
   assert.ok(payloadText().includes("tempo run, 8 km (2 km warm-up, 5 km at target, 1 km cool-down), 60 m climb, pace 5:00-5:15 per km, Zone 3"));
 });
 
+test("the chat sees how fast each repetition was, next to what was planned", () => {
+  const withRepetitions = context();
+  withRepetitions.running!.recentRuns.push({
+    completedAt: "2026-06-27T07:00:00Z", distanceKm: 3.4, movingSeconds: 1300, elevationGainM: 5, rpe: 8, feelScore: 3, kind: "intervals",
+    repetitions: {
+      meters: [100, 106, 1000], seconds: [22, 27.8, 245], paceSecPerKm: [220, 262, 245], averagePaceSecPerKm: 244,
+      averageHr: 158, averageRecovery: { meters: 110, seconds: 52 }, plannedTarget: { type: "pace", low: 330, high: 350 }
+    }
+  });
+  const payload = buildCoachChatContextPayload({
+    messages: [{ role: "user", text: "How were my repetitions?" }],
+    context: withRepetitions, signals: signals(), evaluation: evaluation(), request: chatRequest(), now: NOW
+  }) as { running: { recentRuns: Array<Record<string, unknown>> } };
+
+  assert.deepEqual(payload.running.recentRuns[0].repetitions, {
+    each: ["100 m in 22 s, 3:40 per km", "106 m in 27.8 s, 4:22 per km", "1000 m in 4:05, 4:05 per km"],
+    averagePacePerKm: "4:04",
+    averageHr: 158,
+    averageRecovery: "110 m in 52 s",
+    planned: "pace 5:30-5:50 per km"
+  });
+  assert.equal("repetitions" in payload.running.recentRuns[1], false);
+});
+
 test("the chat system prompt promises running toward a race only while one is planned", () => {
   assert.ok(!COACH_CHAT_SYSTEM_PROMPT.includes("running toward that race"));
   assert.match(COACH_CHAT_SYSTEM_PROMPT, /race\.seasonNote/);

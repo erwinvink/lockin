@@ -192,11 +192,24 @@ final class DesignScreenshotTour: XCTestCase {
         strides.tap()
         XCTAssertTrue(app.staticTexts["Workout details"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Strides, 4 × 20 sec, Fast but relaxed. Easy jog 80 sec between."].exists)
-        snap(app, "speed-3b-strides", in: directory)
+        snap(app, "speed-3a-strides", in: directory)
         app.buttons["Done"].tap()
 
         let rate = app.buttons["Rate 5K test"]
         XCTAssertTrue(rate.waitForExistence(timeout: 5))
+        attempts = 0
+        let sprints = app.buttons["6 × 100 m relaxed"]
+        while !sprints.isHittable, attempts < 6 {
+            app.swipeUp()
+            attempts += 1
+        }
+        snap(app, "speed-3b-history", in: directory)
+        sprints.tap()
+        XCTAssertTrue(app.staticTexts["Repetitions"].waitForExistence(timeout: 5))
+        snap(app, "speed-3c-run", in: directory)
+        app.swipeUp()
+        snap(app, "speed-3d-run-scrolled", in: directory)
+        app.buttons["Cancel"].tap()
         attempts = 0
         while !rate.isHittable, attempts < 6 {
             app.swipeUp()
@@ -473,6 +486,39 @@ final class FitnessAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Missed"].exists)
     }
 
+    func testFinishedRunShowsItsGarminRatingAndRepetitions() {
+        let app = XCUIApplication()
+        app.launchArguments = ["UITesting", "SeedTwoWeeksActivity", "SeedSpeedGoal"]
+        app.launch()
+        app.tabBars.buttons["Log"].tap()
+
+        let sprints = app.buttons["6 × 100 m relaxed"]
+        XCTAssertTrue(sprints.waitForExistence(timeout: 5), "A finished run opens from the history")
+        scrollToHittable(sprints, in: app)
+        XCTAssertTrue((sprints.value as? String)?.contains("RPE 8") == true, "The history shows the rating")
+        sprints.tap()
+
+        XCTAssertTrue(app.staticTexts["8, Very hard"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Weak"].isSelected)
+        XCTAssertTrue(app.staticTexts["Repetitions"].exists)
+        XCTAssertTrue(app.staticTexts["3:51 /km on average"].exists)
+        XCTAssertTrue(app.staticTexts["Repetition 1, 100 m, 0:23, 3:46 /km"].exists)
+        XCTAssertTrue(app.staticTexts["Repetition 6, 103 m, 0:24, 3:52 /km"].exists)
+        XCTAssertFalse(elementContaining(app, "reps left").exists, "Reps left is for strength work")
+        app.buttons["Cancel"].tap()
+
+        // Nobody rated the test yet: the screen must not suggest a rating.
+        let unrated = app.buttons["Rate 5K test"]
+        scrollToHittable(unrated, in: app)
+        unrated.tap()
+        XCTAssertTrue(app.staticTexts["Not rated yet"].waitForExistence(timeout: 5))
+        for value in 1...10 {
+            XCTAssertFalse(app.buttons["RPE \(value)"].isSelected, "RPE \(value)")
+        }
+        XCTAssertFalse(app.buttons["Normal"].isSelected)
+        XCTAssertFalse(app.staticTexts["Repetitions"].exists)
+    }
+
     func testTwoWeekSeedPreviewDataSurfaces() {
         let app = XCUIApplication()
         app.launchArguments = ["UITesting", "SeedTwoWeeksActivity"]
@@ -616,6 +662,14 @@ final class FitnessAppUITests: XCTestCase {
         app.launchArguments = ["UITesting"]
         app.launch()
         return app
+    }
+
+    private func scrollToHittable(_ element: XCUIElement, in app: XCUIApplication) {
+        var attempts = 0
+        while !element.isHittable, attempts < 6 {
+            app.swipeUp()
+            attempts += 1
+        }
     }
 
     private func onboardDefault(_ app: XCUIApplication) {

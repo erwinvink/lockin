@@ -454,6 +454,17 @@ test("a recent run rated feel 1-2 is a computed relaxation", () => {
   assert.ok(guardrails.relaxations.some((relaxation) => relaxation.code === "recent_run_distress"));
 });
 
+// Some athletes answer "weak" in Garmin after most runs; their weeks must not
+// get lighter for it.
+test("a weak run is no relaxation for an athlete who rates most runs weak, a very weak one is", () => {
+  const usuallyWeak = steadyWeeks([45, 45, 45, 45]).map((summary) => ({ ...summary, feelScore: 2 }));
+  const distressed = (runs: RunSummary[]) =>
+    runningGuardrails(contextWith({ recentRuns: runs })).relaxations.some((relaxation) => relaxation.code === "recent_run_distress");
+
+  assert.equal(distressed(usuallyWeak), false);
+  assert.equal(distressed(usuallyWeak.map((summary, index) => (index === usuallyWeak.length - 1 ? { ...summary, feelScore: 1 } : summary))), true);
+});
+
 test("an established base needs runs inside the last six weeks", () => {
   // Ten runs, all 8-10 weeks old: the old count no longer makes the base established.
   const oldRuns: RunSummary[] = Array.from({ length: 10 }, (_, index) => runSummary(56 + index * 2, 8, "easy"));

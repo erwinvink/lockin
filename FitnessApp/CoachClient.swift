@@ -211,6 +211,8 @@ enum FirstPlanRequest {
 enum AutoPlanCoordinator {
     private(set) static var isTriggering = false
     static let busyMessage = "Planning is already running. Try again in a moment."
+    /// When the app last sent the server its training (seconds since 1970).
+    nonisolated static let lastContextSyncKey = "autoPlanLastContextSyncAt"
 
     static func trigger(
         endpoint: String,
@@ -255,6 +257,36 @@ enum AutoPlanCoordinator {
                 appliedNewPlan: false,
                 reachedProxy: proxyAnswered || AutoPlanTriggerOutcome.proxyAnswered(despite: error)
             )
+        }
+    }
+
+    /// Tonight's plan is made from the training the app last sent, so a run or
+    /// a rating that just came in from Garmin goes out right away, or after the
+    /// plan or watch sync that is still running. When that fails, the app sends
+    /// it the next time it opens.
+    static func sendNewTraining(
+        endpoint: String,
+        profile: UserProfile,
+        modelID: String,
+        in modelContext: ModelContext
+    ) async {
+        let profileId = profile.id
+        while isTriggering || GarminSyncCoordinator.isSyncing {
+            guard (try? await Task.sleep(for: .seconds(1))) != nil else { return }
+        }
+        // The athlete can have erased everything meanwhile.
+        guard let profile = try? modelContext.fetch(FetchDescriptor<UserProfile>()).first(where: { $0.id == profileId }),
+              let request = try? makeCoachRequestFromStore(profile: profile, modelID: modelID, in: modelContext) else { return }
+        let outcome = await trigger(
+            endpoint: endpoint,
+            source: .appActive,
+            reason: "Garmin sent new training.",
+            request: request,
+            profile: profile,
+            in: modelContext
+        )
+        if !outcome.reachedProxy {
+            UserDefaults.standard.set(0, forKey: lastContextSyncKey)
         }
     }
 
@@ -440,10 +472,14 @@ struct CoachRunSummary: Codable, Equatable {
     var elevationLossM: Int? = nil
     var averageHr: Int?
     var rpe: Int?
-    var feelScore: Int? = nil   // 1 very weak ... 5 very strong; nil when never set
+    var feelScore: Int? = nil   // 1 very weak ... 5 very strong; nil when nobody rated it
     /// The planned session's run kind when the run completed one, else a
     /// conservative inference (easy / tempo / long), else nil.
     var kind: String?
+    /// The legs of a run with repetitions, as measured by the watch, and what
+    /// its plan asked of them.
+    var laps: [RunLap]? = nil
+    var plannedTarget: CoachPlannedRunTarget? = nil
 }
 
 struct CoachRunningRequest: Codable, Equatable {
@@ -804,6 +840,11 @@ struct GarminActivityResponse: Codable, Equatable {
     var averageHr: Int
     var averagePaceSecPerKm: Int
     var name: String
+    // Only when the athlete rated the run in Garmin: effort 1-10, feel 1-5.
+    var rpe: Int? = nil
+    var feel: Int? = nil
+    /// Only for a structured workout.
+    var laps: [RunLap]? = nil
 }
 
 struct GarminSnapshotResponse: Codable, Equatable {
@@ -1890,12 +1931,11 @@ func makeCoachRequest(
     ).filter { (1...6).contains($0) }
     let prescriptionsBySession = Dictionary(grouping: prescriptions, by: \.sessionId)
     let recentRunLogs = coachRecentRunLogs(from: runLogs, weekStart: weekStart)
-    let plannedRunKinds = Dictionary(
-        sessions
-            .filter { $0.discipline == .running && !$0.runKindRaw.isEmpty }
-            .map { ($0.id, $0.runKindRaw) },
+    let plannedRuns = Dictionary(
+        sessions.filter { $0.discipline == .running }.map { ($0.id, $0) },
         uniquingKeysWith: { first, _ in first }
     )
+    let plannedRunKinds = plannedRuns.mapValues(\.runKindRaw)
     let running = raceGoal.map { goal in
         CoachRunningRequest(
             raceGoal: CoachRunningGoal(
@@ -1927,7 +1967,9 @@ func makeCoachRequest(
                 .flatMap { (1...6).contains($0) ? $0 : nil },
             recentRuns: recentRunLogs
                 .map {
-                    CoachRunSummary(
+                    let planned = plannedRuns[$0.sessionId]
+                    let hasRepetitions = !repetitionLaps($0.laps, plannedKind: planned?.runKind).isEmpty
+                    return CoachRunSummary(
                         completedAt: $0.completedAt,
                         distanceKm: $0.distanceKm,
                         movingSeconds: $0.movingSeconds,
@@ -1935,8 +1977,10 @@ func makeCoachRequest(
                         elevationLossM: $0.elevationLossM > 0 ? $0.elevationLossM : nil,
                         averageHr: $0.averageHr > 0 ? $0.averageHr : nil,
                         rpe: $0.rpe > 0 ? $0.rpe : nil,
-                        feelScore: $0.feelScore > 0 ? $0.feelScore : nil,
-                        kind: coachRunKind(for: $0, plannedKindsBySessionId: plannedRunKinds, peers: recentRunLogs)
+                        feelScore: $0.ratedFeel,
+                        kind: coachRunKind(for: $0, plannedKindsBySessionId: plannedRunKinds, peers: recentRunLogs),
+                        laps: hasRepetitions ? $0.laps : nil,
+                        plannedTarget: hasRepetitions ? planned.flatMap(coachRunTarget(of:)) : nil
                     )
                 }
         )
@@ -2009,9 +2053,7 @@ func makeCoachRequest(
                 distanceKm: session.isRun ? session.plannedDistanceKm : nil,
                 elevationMeters: session.isRun ? session.plannedElevationM : nil,
                 durationMinutes: session.isRun ? session.estimatedDurationMinutes : nil,
-                target: session.isRun && !session.runTargetTypeRaw.isEmpty
-                    ? CoachPlannedRunTarget(type: session.runTargetTypeRaw, low: session.runTargetLow, high: session.runTargetHigh)
-                    : nil,
+                target: coachRunTarget(of: session),
                 zone: session.isRun && !session.runZone.isEmpty ? session.runZone : nil,
                 steps: session.runSteps.isEmpty ? nil : session.runSteps
             )
@@ -2039,6 +2081,12 @@ func coachHistoryLogs(from logs: [PerformanceLog], now: Date = Date()) -> [Perfo
     return logs
         .filter { $0.completedAt >= cutoff }
         .sorted { $0.completedAt < $1.completedAt }
+}
+
+/// What the plan asks of a run, nil when it asks nothing.
+func coachRunTarget(of session: WorkoutSession) -> CoachPlannedRunTarget? {
+    guard session.isRun, !session.runTargetTypeRaw.isEmpty else { return nil }
+    return CoachPlannedRunTarget(type: session.runTargetTypeRaw, low: session.runTargetLow, high: session.runTargetHigh)
 }
 
 /// Confirmed runs from the last 10 weeks (at most 90), oldest first: enough

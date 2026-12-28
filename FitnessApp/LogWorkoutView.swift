@@ -239,8 +239,8 @@ func afterTrainingLogged(
     }
 }
 
-/// Logs a run by hand (no Garmin, watch not worn) or adds RPE and feel to a
-/// run Garmin already completed.
+/// Logs a run by hand (no Garmin, watch not worn), or shows a finished run:
+/// what the watch recorded, and its rating to check, change or add.
 struct LogRunView: View {
     enum Mode {
         case log(WorkoutSession)
@@ -268,8 +268,10 @@ struct LogRunView: View {
     @State private var distanceText: String
     @State private var minutesText = ""
     @State private var testTimeText = ""
-    @State private var rpe: Int
-    @State private var howFelt = 3
+    /// Nil until the athlete chooses: a finished run then shows, and keeps, the
+    /// rating it has. A suggestion here would look like their own rating.
+    @State private var rpe: Int?
+    @State private var howFelt: Int?
     @State private var notes = ""
     @State private var isSaving = false
     @State private var saveError: String?
@@ -282,12 +284,25 @@ struct LogRunView: View {
             let planned = session.plannedDistanceKm
             _distanceText = State(initialValue: planned > 0 ? planned.formatted(.number.precision(.fractionLength(0...1)).grouping(.never)) : "")
             _rpe = State(initialValue: initialLoggedRPE(for: session))
-        case .rate(let log, let session):
+            _howFelt = State(initialValue: 3)
+        case .rate(let log, _):
             _distanceText = State(initialValue: "")
-            _rpe = State(initialValue: log.rpe > 0 ? log.rpe : session.map(initialLoggedRPE(for:)) ?? 4)
-            _howFelt = State(initialValue: log.rpe > 0 ? log.feelScore : 3)
             _notes = State(initialValue: log.notes)
         }
+    }
+
+    /// The effort on screen, 0 while there is none.
+    private var shownRPE: Binding<Int> {
+        Binding(get: { rpe ?? ratedLog?.rpe ?? 0 }, set: { rpe = $0 })
+    }
+
+    private var shownFeel: Binding<Int> {
+        Binding(get: { howFelt ?? ratedLog?.ratedFeel ?? 0 }, set: { howFelt = $0 })
+    }
+
+    private var ratedLog: RunLog? {
+        if case .rate(let log, _) = mode { return log }
+        return nil
     }
 
     private var isLogMode: Bool {
@@ -337,6 +352,10 @@ struct LogRunView: View {
                     RunSourceLine(log: log)
                     MatchedPlanSign(session: session)
                     RunStatsGrid(log: log)
+                    let repetitions = repetitionLaps(log.laps, plannedKind: session?.runKind)
+                    if !repetitions.isEmpty {
+                        RepetitionsSection(laps: repetitions, session: session)
+                    }
                 } else if let session {
                     LogSessionHeader(
                         title: session.title,
@@ -377,9 +396,9 @@ struct LogRunView: View {
                     }
                 }
 
-                EffortSection(rpe: $rpe, plannedRPE: session.map(plannedRPE(for:)) ?? 0)
+                EffortSection(rpe: shownRPE, plannedRPE: session.map(plannedRPE(for:)) ?? 0, isRun: true)
 
-                FeelSection(howFelt: $howFelt, title: "How did it feel?")
+                FeelSection(howFelt: shownFeel, title: "How did it feel?")
 
                 NotesSection(notes: $notes, placeholder: "Fuel, terrain, anything that hurt…")
 
@@ -387,12 +406,12 @@ struct LogRunView: View {
                     SaveErrorText(text: saveError)
                 }
 
-                Button(isLogMode ? "Save run" : "Confirm run", action: save)
+                Button(isLogMode ? "Save run" : "Save", action: save)
                     .buttonStyle(PrimaryActionButtonStyle())
                     .disabled(isSaving || parsedDistanceKm == nil || parsedMinutes == nil || parsedTestSeconds == nil)
                     .accessibilityIdentifier("save-run-log-button")
             }
-            .navigationTitle(isLogMode ? "Log run" : "Confirm run")
+            .navigationTitle(isLogMode ? "Log run" : "Run")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -461,14 +480,16 @@ struct LogRunView: View {
             switch mode {
             case .log(let session):
                 let status = try recordManualRun(
-                    RunLogEntry(distanceKm: distanceKm, movingSeconds: minutes * 60, rpe: rpe, howFelt: howFelt, notes: notes, testSeconds: testSeconds),
+                    RunLogEntry(
+                        distanceKm: distanceKm, movingSeconds: minutes * 60, rpe: shownRPE.wrappedValue, howFelt: shownFeel.wrappedValue,
+                        notes: notes, testSeconds: testSeconds
+                    ),
                     for: session,
                     in: modelContext
                 )
                 didTriggerDeload = status == .deload
             case .rate(let log, let session):
-                try rateRun(log, rpe: rpe, howFelt: howFelt, notes: notes, testSeconds: testSeconds, session: session, in: modelContext)
-                didTriggerDeload = ReadinessScale.fatigueLevel(fromHowFelt: howFelt) >= 9
+                didTriggerDeload = try rateRun(log, rpe: rpe, howFelt: howFelt, notes: notes, testSeconds: testSeconds, session: session, in: modelContext)
             }
         } catch {
             isSaving = false
@@ -636,6 +657,75 @@ private struct RunStatsGrid: View {
         return hours > 0
             ? "\(hours):" + String(format: "%02d:%02d", minutes, rest)
             : "\(minutes):" + String(format: "%02d", rest)
+    }
+}
+
+/// What the athlete ran per repetition. The run's own pace mixes in the
+/// warm-up, the jogs and the cool-down, so it says nothing about these.
+private struct RepetitionsSection: View {
+    var laps: [RunLap]
+    var session: WorkoutSession?
+
+    private var averageText: String {
+        "\(runPaceText(secondsPerKm: averagePaceSecPerKm(of: laps))) on average"
+    }
+
+    private var noteText: String? {
+        var parts: [String] = []
+        if let planned = session.flatMap(runTargetRangeText(session:)) {
+            parts.append("Planned: \(planned).")
+        }
+        if laps.reduce(0, { $0 + $1.meters }) < 300 * laps.count {
+            parts.append("GPS is less exact over short repetitions, so look at the average.")
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " ")
+    }
+
+    private func distanceText(_ lap: RunLap) -> String {
+        lap.meters >= 1_000 ? runDistanceText(km: Double(lap.meters) / 1_000) : "\(lap.meters) m"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ScaleHeading(title: laps.count > 1 ? "Repetitions" : "Main block", valueText: laps.count > 1 ? averageText : "")
+
+            VStack(spacing: 0) {
+                ForEach(Array(laps.enumerated()), id: \.offset) { index, lap in
+                    let distance = distanceText(lap)
+                    let time = format(seconds: Int(lap.seconds.rounded()))
+                    let pace = runPaceText(secondsPerKm: averagePaceSecPerKm(of: [lap]))
+                    if index > 0 {
+                        Hairline()
+                    }
+                    HStack(spacing: 12) {
+                        if laps.count > 1 {
+                            Text("\(index + 1)")
+                                .foregroundStyle(AppTheme.muted)
+                                .frame(minWidth: 18, alignment: .leading)
+                        }
+                        Text(distance)
+                        Spacer(minLength: 8)
+                        Text(time)
+                            .fontWeight(.bold)
+                        Text(pace)
+                            .foregroundStyle(AppTheme.muted)
+                            .frame(minWidth: 76, alignment: .trailing)
+                    }
+                    .font(.trail(16, .medium, relativeTo: .body).monospacedDigit())
+                    .foregroundStyle(AppTheme.text)
+                    .frame(minHeight: 40)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityAddTraits(.isStaticText)
+                    .accessibilityLabel(laps.count > 1 ? "Repetition \(index + 1), \(distance), \(time), \(pace)" : "\(distance), \(time), \(pace)")
+                }
+            }
+            .padding(.horizontal, 14)
+            .card(padding: 0)
+
+            if let noteText {
+                NoteText(noteText)
+            }
+        }
     }
 }
 
@@ -891,11 +981,15 @@ private struct ScaleHeading: View {
 }
 
 private struct EffortSection: View {
+    /// 0 while nothing is chosen.
     @Binding var rpe: Int
     var plannedRPE: Int
+    /// The scale's details count the reps left, which says nothing about a run.
+    var isRun = false
 
     private var comparisonText: String? {
         guard (1...10).contains(plannedRPE) else { return nil }
+        if rpe == 0 { return "Planned \(plannedRPE)." }
         let difference = rpe - plannedRPE
         if difference == 0 { return "Right on plan (planned \(plannedRPE))" }
         return difference > 0
@@ -904,9 +998,9 @@ private struct EffortSection: View {
     }
 
     var body: some View {
-        let descriptor = ReadinessScale.perceivedEffort(rpe)
+        let descriptor = rpe > 0 ? ReadinessScale.perceivedEffort(rpe) : nil
         VStack(alignment: .leading, spacing: 8) {
-            ScaleHeading(title: "Perceived effort", valueText: "\(rpe), \(descriptor.label)")
+            ScaleHeading(title: "Perceived effort", valueText: descriptor.map { "\(rpe), \($0.label)" } ?? "Not rated yet")
 
             VStack(spacing: 4) {
                 ScaleSelector(accessibilityName: "Perceived effort", values: Array(1...10), selection: $rpe) { value, _ in
@@ -923,10 +1017,13 @@ private struct EffortSection: View {
                 .accessibilityHidden(true)
             }
 
-            Text([descriptor.detail, comparisonText].compactMap { $0 }.joined(separator: " "))
-                .font(.lockinMeta)
-                .foregroundStyle(AppTheme.muted)
-                .fixedSize(horizontal: false, vertical: true)
+            let detail = [isRun ? nil : descriptor?.detail, comparisonText].compactMap { $0 }.joined(separator: " ")
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.lockinMeta)
+                    .foregroundStyle(AppTheme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 }
@@ -957,12 +1054,13 @@ private struct PainSection: View {
 }
 
 private struct FeelSection: View {
+    /// 0 while nothing is chosen.
     @Binding var howFelt: Int
     var title = "How did you feel?"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ScaleHeading(title: title, valueText: "")
+            ScaleHeading(title: title, valueText: howFelt > 0 ? "" : "Not rated yet")
 
             ScaleSelector(accessibilityName: "How did you feel", values: Array(1...5), selection: $howFelt, minHeight: 52) { value, _ in
                 Text(ReadinessScale.howIFelt(value).label)
@@ -973,9 +1071,11 @@ private struct FeelSection: View {
                     .padding(.horizontal, 2)
             }
 
-            Text(ReadinessScale.howIFelt(howFelt).detail)
-                .font(.lockinMeta)
-                .foregroundStyle(AppTheme.muted)
+            if howFelt > 0 {
+                Text(ReadinessScale.howIFelt(howFelt).detail)
+                    .font(.lockinMeta)
+                    .foregroundStyle(AppTheme.muted)
+            }
         }
     }
 }

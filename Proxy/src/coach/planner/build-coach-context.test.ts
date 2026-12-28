@@ -537,6 +537,31 @@ test("caps recentRuns to the most recent 30 sorted ascending by completedAt", ()
   assert.deepEqual(completedDates, [...completedDates].sort());
 });
 
+test("a run with repetitions reaches the coach as repetitions with their target, not as raw laps", () => {
+  const laps: RunSummary["laps"] = [
+    { kind: "warmup", meters: 1500, seconds: 600, averageHr: 130 },
+    { kind: "work", meters: 400, seconds: 100, averageHr: 160 },
+    { kind: "recover", meters: 200, seconds: 90, averageHr: 150 },
+    { kind: "work", meters: 400, seconds: 96, averageHr: 164 },
+    { kind: "cooldown", meters: 800, seconds: 330, averageHr: 140 }
+  ];
+  const request = baseRequest({
+    running: runningRequest({
+      recentRuns: [
+        runSummary("2026-05-20T08:00:00Z", { laps: [{ kind: "work", meters: 12000, seconds: 4200, averageHr: 142 }] }),
+        runSummary("2026-05-23T08:00:00Z", { kind: "intervals", laps, plannedTarget: { type: "pace", low: 255, high: 265 } })
+      ]
+    })
+  });
+
+  const runs = buildCoachContext(request, new Date("2026-05-27T12:00:00Z")).running?.recentRuns ?? [];
+
+  assert.deepEqual(runs.map((run) => "laps" in run || "plannedTarget" in run), [false, false]);
+  assert.equal("repetitions" in runs[0], false, "an easy run in one piece has none");
+  assert.deepEqual(runs[1].repetitions?.paceSecPerKm, [250, 240]);
+  assert.deepEqual(runs[1].repetitions?.plannedTarget, { type: "pace", low: 255, high: 265 });
+});
+
 test("leaves running context undefined when the payload has no running request", () => {
   const context = buildCoachContext(baseRequest(), new Date("2026-05-27T12:00:00Z"));
 

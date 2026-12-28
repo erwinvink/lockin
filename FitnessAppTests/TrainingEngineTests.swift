@@ -278,6 +278,11 @@ final class TrainingEngineTests: XCTestCase {
         XCTAssertEqual(runTargetText(session: hrRun), "Z2 \u{B7} 140\u{2013}150 bpm")
         XCTAssertEqual(runTargetText(session: zoneRun), "Z1")
         XCTAssertEqual(runTargetText(session: bareRun), "Easy")
+
+        // Next to what was run only the numbers compare.
+        XCTAssertEqual(runTargetRangeText(session: paceRun), "5:30\u{2013}6:00 /km")
+        XCTAssertEqual(runTargetRangeText(session: hrRun), "140\u{2013}150 bpm")
+        XCTAssertNil(runTargetRangeText(session: zoneRun))
     }
 
     func testRunTargetTextIgnoresEmptyRanges() {

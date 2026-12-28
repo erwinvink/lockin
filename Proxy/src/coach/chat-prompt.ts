@@ -15,6 +15,7 @@ import type {
   CoachWellnessDay,
   PlannedExercisePrescription,
   PlannedSession,
+  RunRepetitions,
   RunSummary,
   TrainingLog
 } from "./planner/types";
@@ -368,8 +369,23 @@ function runSummary(run: RunSummary, timeZone: string): Record<string, unknown> 
     descentM: run.elevationLossM ?? null,
     averageHr: run.averageHr ?? null,
     rpe: run.rpe ?? null,
-    feel: run.feelScore ? feelLabel(run.feelScore) : null
+    feel: run.feelScore ? feelLabel(run.feelScore) : null,
+    repetitions: run.repetitions ? repetitionsSummary(run.repetitions) : null
   });
+}
+
+/** Each repetition in athlete language: "100 m in 22 s, 3:40 per km". */
+function repetitionsSummary(repetitions: RunRepetitions): Record<string, unknown> {
+  const time = (seconds: number) => (seconds < 60 ? `${seconds} s` : formatDuration(seconds));
+  const recovery = repetitions.averageRecovery;
+  return {
+    each: repetitions.meters.map((meters, index) =>
+      `${meters} m in ${time(repetitions.seconds[index])}, ${formatPace(repetitions.paceSecPerKm[index])} per km`),
+    averagePacePerKm: formatPace(repetitions.averagePaceSecPerKm),
+    averageHr: repetitions.averageHr,
+    averageRecovery: recovery ? `${recovery.meters} m in ${time(recovery.seconds)}` : null,
+    planned: repetitions.plannedTarget ? plannedRunTarget(repetitions.plannedTarget) : null
+  };
 }
 
 function wellnessSummary(day: CoachWellnessDay): Record<string, unknown> {

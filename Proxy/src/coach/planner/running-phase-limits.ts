@@ -1,4 +1,4 @@
-import { plural, round1 } from "./numbers";
+import { median, plural, round1 } from "./numbers";
 import { contextSeason, daysBetween, postRaceDaysFor, raceNameText, SEASON_LIMITS } from "./season";
 import type { CoachContext, RunSummary } from "./types";
 
@@ -373,12 +373,6 @@ export function describeRaceDays(race: RaceWindow): string {
       return `${plural(daysToRace.length, "day")} ${label[phase](first === last ? `day ${first}` : `days ${first}-${last}`)}`;
     })
     .join(", ");
-}
-
-function median(values: number[]): number {
-  const sorted = [...values].sort((a, b) => a - b);
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 0 ? (sorted[middle - 1] + sorted[middle]) / 2 : sorted[middle];
 }
 
 function roundHalf(value: number): number {

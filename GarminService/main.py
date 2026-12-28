@@ -38,6 +38,8 @@ from garminconnect import (
 )
 from garmin_mapping import (
     build_workout,
+    run_laps,
+    run_rating,
     running_activity,
     tag_workout,
     tagged_session_fingerprints,
@@ -363,6 +365,51 @@ def _is_no_data_error(exc: Exception) -> bool:
     return _http_status_of(exc) in (204, 404)
 
 
+class _GarminBatch:
+    """The Garmin calls of one request: _safe plus circuit breaking. On the
+    first 429, or after 2 consecutive connection-class failures, `stopped` is
+    set and no further call reaches Garmin. With `stop_when_rejected` a
+    rejected session does the same."""
+
+    def __init__(self, name: str, user_id: str, *, stop_when_rejected: bool = False) -> None:
+        self.name = name
+        self.user_id = user_id
+        self.stopped = False
+        self._stop_when_rejected = stop_when_rejected
+        self._connection_failures = 0
+
+    def fetch(self, label: str, fn: Any, *args: Any) -> Any:
+        """The result, None when Garmin has no data (204/404), or
+        _FETCH_FAILED when the call failed or the batch already stopped."""
+        if self.stopped:
+            return _FETCH_FAILED
+        try:
+            with _io_lock:
+                result = fn(*args)
+        except GarminConnectTooManyRequestsError as exc:
+            self.stopped = True
+            logger.warning("%s throttled — stopping the %s batch: %s", label, self.name, exc)
+            return _FETCH_FAILED
+        except Exception as exc:  # noqa: BLE001
+            if _is_no_data_error(exc):
+                # e.g. no training readiness on older watches: a real answer.
+                logger.info("%s has no data: %s", label, exc)
+                self._connection_failures = 0
+                return None
+            logger.info("%s failed (%s): %s", label, type(exc).__name__, exc)
+            if isinstance(exc, GarminConnectAuthenticationError):
+                self.stopped = self._stop_when_rejected
+            elif isinstance(exc, GarminConnectConnectionError):
+                self._connection_failures += 1
+                if self._connection_failures >= 2:
+                    self.stopped = True
+                    logger.warning("2 consecutive connection failures — stopping the %s batch", self.name)
+            _drop_client_on_auth_error(exc, self.user_id)
+            return _FETCH_FAILED
+        self._connection_failures = 0
+        return result
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -559,6 +606,7 @@ def disconnect(body: DisconnectBody) -> dict[str, Any]:
         _set_cached_client(user_id, None)
         _set_last_error(user_id, None)
         _set_login_failed_at(user_id, None)
+        _run_details.pop(user_id, None)
     if not _is_default_user(user_id):
         shutil.rmtree(_tokens_dir(user_id), ignore_errors=True)
     return _status_payload(user_id, False, "not_connected")
@@ -582,42 +630,8 @@ def wellness(days: int = Query(default=7), userId: str = Query(default="")) -> l
     if client is None:
         return []
 
-    stop = False  # set on first 429 or repeated connection failures
-    conn_failures = 0  # consecutive GarminConnectConnectionError count
-
-    def fetch(label: str, fn: Any, *args: Any) -> Any:
-        """_safe plus batch-level circuit breaking: once stopped, no further
-        Garmin calls happen for this request. Returns None when Garmin has no
-        data (204/404) and _FETCH_FAILED when the call itself failed."""
-        nonlocal stop, conn_failures
-        if stop:
-            return _FETCH_FAILED
-        try:
-            with _io_lock:
-                result = fn(*args)
-        except GarminConnectTooManyRequestsError as exc:
-            stop = True
-            logger.warning("%s throttled — truncating wellness batch: %s", label, exc)
-            return _FETCH_FAILED
-        except Exception as exc:  # noqa: BLE001
-            if _is_no_data_error(exc):
-                # e.g. no training readiness on older watches: a real answer.
-                logger.info("%s has no data: %s", label, exc)
-                conn_failures = 0
-                return None
-            logger.info("%s failed (%s): %s", label, type(exc).__name__, exc)
-            if isinstance(exc, GarminConnectConnectionError):
-                conn_failures += 1
-                if conn_failures >= 2:
-                    stop = True
-                    logger.warning(
-                        "%d consecutive connection failures — truncating wellness batch",
-                        conn_failures,
-                    )
-            _drop_client_on_auth_error(exc, user_id)
-            return _FETCH_FAILED
-        conn_failures = 0
-        return result
+    batch = _GarminBatch("wellness", user_id)
+    fetch = batch.fetch
 
     today = date.today()
     dates = [today - timedelta(days=offset) for offset in range(days)]
@@ -628,7 +642,7 @@ def wellness(days: int = Query(default=7), userId: str = Query(default="")) -> l
 
     out: list[dict[str, Any]] = []
     for d in dates:
-        if stop:
+        if batch.stopped:
             break
         iso = d.isoformat()
         sources = {
@@ -638,7 +652,7 @@ def wellness(days: int = Query(default=7), userId: str = Query(default="")) -> l
             "readiness": fetch("get_training_readiness", client.get_training_readiness, iso),
             "rhr": fetch("get_rhr_day", client.get_rhr_day, iso),
         }
-        if stop:
+        if batch.stopped:
             break  # the row that tripped the breaker is partial — omit it
         failed = {name for name, value in sources.items() if value is _FETCH_FAILED}
         values = {name: (None if value is _FETCH_FAILED else value) for name, value in sources.items()}
@@ -657,10 +671,52 @@ def wellness(days: int = Query(default=7), userId: str = Query(default="")) -> l
     return out
 
 
+# The activity list has no rating and no laps: those take two more Garmin calls
+# per run. So only recent runs get them, and what Garmin answered is kept in
+# memory per user and activity id.
+_RUN_DETAIL_DAYS = 42
+# A rating is often added or corrected later: read a run again for this long.
+_RUN_OPEN_DAYS = 7
+# A slow Garmin must not cost the caller the list: the next sync adds the rest.
+_RUN_DETAIL_SECONDS = 30.0
+_run_details: dict[str, dict[str, dict[str, Any]]] = {}
+
+
+def _add_run_details(client: Garmin, user_id: str, runs: list[dict[str, Any]], today: date) -> None:
+    """Adds to each recent run what the athlete rated it (`rpe`, `feel`) and,
+    for a structured workout, its legs (`laps`). Unknown stays out of the run:
+    an unrated run has no `rpe`, never a 0."""
+    # Without a session every further call would fail and try a token refresh.
+    batch = _GarminBatch("run details", user_id, stop_when_rejected=True)
+    deadline = time.monotonic() + _RUN_DETAIL_SECONDS
+    known = _run_details.setdefault(user_id, {})
+    detail_start = (today - timedelta(days=_RUN_DETAIL_DAYS)).isoformat()
+    open_start = (today - timedelta(days=_RUN_OPEN_DAYS)).isoformat()
+    for run in runs:
+        day, activity_id = run["startTime"][:10], run["garminActivityId"]
+        if day < detail_start:
+            continue
+        details = known.setdefault(activity_id, {})
+        is_open = day >= open_start
+        if time.monotonic() < deadline:
+            if is_open or "rating" not in details:
+                activity = batch.fetch("get_activity", client.get_activity, activity_id)
+                if activity is not _FETCH_FAILED:
+                    details["rating"] = run_rating(activity)
+            if "laps" not in details or (is_open and not details["laps"]):
+                splits = batch.fetch("get_activity_splits", client.get_activity_splits, activity_id)
+                if splits is not _FETCH_FAILED:
+                    details["laps"] = run_laps(splits)
+        run.update(details.get("rating", {}))
+        if details.get("laps"):
+            run["laps"] = details["laps"]
+
+
 @app.get("/activities")
 def activities(days: int = Query(default=14), userId: str = Query(default="")) -> list[dict[str, Any]]:
     """Running activities (running/trail_running/ultra/... only), most recent
-    first (Garmin's default sort). Returns [] when not logged in."""
+    first (Garmin's default sort), with the athlete's rating and the legs of a
+    structured workout. Returns [] when not logged in."""
     user_id = _clean_user_id(userId)
     days = max(1, min(days, 90))
     client = _get_client(user_id)
@@ -679,7 +735,9 @@ def activities(days: int = Query(default=14), userId: str = Query(default="")) -
     )
     if not isinstance(raw, list):
         return []
-    return [mapped for item in raw if (mapped := running_activity(item)) is not None]
+    runs = [mapped for item in raw if (mapped := running_activity(item)) is not None]
+    _add_run_details(client, user_id, runs, today)
+    return runs
 
 
 _push_locks: dict[str, threading.Lock] = {}
