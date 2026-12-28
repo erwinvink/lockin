@@ -1,23 +1,39 @@
+import { QUALITY_RUN_KINDS } from "./running-phase-limits";
 import type { RunKind, RunningWeek } from "./types";
 
-const NUMBER = String.raw`\d+(?:[.,]\d+)?(?:\s*[–-]\s*\d+(?:[.,]\d+)?)?`;
+const DIGITS = String.raw`\d+(?:[.,]\d+)?(?:\s*[–-]\s*\d+(?:[.,]\d+)?)?`;
+/** Not the number of a zone or an effort: "Zone 3-4 intervals". */
+const NUMBER = String.raw`(?<!\b(?:zone|rpe|week)\s*)(?<!\d\s*[–-]\s*)\b${DIGITS}`;
 const WORD = "(?:two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|forty|fifty|sixty|ninety)";
 /** "Two reps in reserve" is an effort, not an amount. */
-const REPS = String.raw`(?:reps?|repetitions?)(?!\s+(?:in reserve|left|possible))`;
-const UNIT = `(?:km|kilomet(?:er|re)s?|m|met(?:er|re)s?|h|hours?|min|minutes?|s|sec|seconds?|bpm|strides?|${REPS})`;
+const REPS = String.raw`(?:reps?|repetitions?)(?!\s+(?:in reserve|in the tank|left|possible))`;
+const PART = `(?:strides?|repeats?|intervals?|hills?|blocks?|rounds?|sets?|efforts?|accelerations?|pick-?ups?|sprints?|surges?|${REPS})`;
+const LENGTH = "(?:km|kilomet(?:er|re)s?|m|met(?:er|re)s?|h|hours?|min|minutes?|s|sec|seconds?|bpm)";
+const UNIT = `(?:${LENGTH}|${PART})`;
+/** One word may stand between: "six relaxed strides", "10 hill repeats". Not "two more". */
+const WHICH = `(?:(?!(?:more|${LENGTH})\\b)[a-z-]+\\s+)?`;
 const CLOCK = String.raw`\d+:\d\d`;
-/** "7 km", "6 × 400 m", "75–90 seconds", "40-minute", "7:05–7:15/km", "six relaxed strides". Not "5K", "Zone 2" or "RPE 6". */
+/** "7 km", "6 × 400 m", "75–90 seconds", "40-minute", "7:05–7:15/km", "10 hill repeats". Not "5K", "Zone 2" or "RPE 6". */
 const AMOUNT = new RegExp(
   [
-    `\\d+\\s*[×x]\\s*${NUMBER}(?:\\s*${UNIT}\\b)?`,
+    `\\d+\\s*[×x]\\s*${DIGITS}(?:K\\b|\\s*${UNIT}\\b)?`,
     `${CLOCK}(?:\\s*[–-]\\s*${CLOCK})?(?:\\s*(?:min\\b|/\\s*km\\b|per km\\b))?`,
-    `${NUMBER}[\\s-]*${UNIT}\\b`,
-    `\\b${WORD}[\\s-]+(?:(?!more\\b)[a-z-]+\\s+)?${UNIT}\\b`
+    `${NUMBER}(?:[\\s-]*|\\s+${WHICH})${UNIT}\\b`,
+    `\\b${WORD}[\\s-]+${WHICH}${UNIT}\\b`
   ].join("|"),
   "gi"
 );
-/** When to eat and drink goes by the clock, not by the steps. */
-const FOOD = /\b(?:fuel\w*|eat\w*|drink\w*|sip\w*|gels?|carb\w*|water|fluids?)\b/i;
+/** What a title loses: "10 hill repeats" is still about hill repeats. */
+const TITLE_AMOUNT = new RegExp(`(?:${NUMBER}\\s+|\\b${WORD}[\\s-]+)(?=${WHICH}${PART}\\b)|${AMOUNT.source}`, "gi");
+/** Food, rest between sessions and when to stop go by the clock and the body, not by the steps. */
+const ADVICE = new RegExp(
+  [
+    String.raw`\b(?:fuel\w*|eat\w*|breakfast|drink\w*|sip\w*|gels?|carb\w*|salt|water|fluids?)\b`,
+    String.raw`\b(?:pain\w*|hurt\w*|ach(?:e|es|ing|y)|sore\w*|stiff\w*|injur\w*|swell\w*|swollen|numb\w*|dizz\w*|unwell|sick|ill|fever)\b`,
+    String.raw`\bhours? (?:before|after|between|apart)\b`
+  ].join("|"),
+  "i"
+);
 /** The fast ones, not how someone runs: "your strides", "short strides uphill". */
 const STRIDES = /(?<!\b(?:your|short|shorter|small|smaller|light|lighter)\s)\bstrides\b/i;
 
@@ -38,7 +54,7 @@ export function withoutAmounts(week: RunningWeek, raceDayOffset: number | null):
     ...week,
     sessions: week.sessions.map((session) => (session.dayOffset === raceDayOffset ? session : {
       ...withSentences(session, saysNoAmount),
-      title: session.title.search(AMOUNT) < 0 ? session.title : tidyTitle(session.title.replace(AMOUNT, " "), session.kind)
+      title: titleWithoutAmounts(session.title, session.kind)
     }))
   };
 }
@@ -52,11 +68,26 @@ export function withoutStrides(session: Session): Session {
   };
 }
 
-/** The planner's summary, without the sentences that may no longer be true once a limit changed a run. */
+/** The planner's summary, without the sentences that may no longer be true once a run is not the one it planned. */
 export function withSummaryThatHolds(planned: RunningWeek, final: RunningWeek): RunningWeek {
-  const changed = final.sessions.some(({ distanceKm, kind }, index) =>
-    distanceKm !== planned.sessions[index]?.distanceKm || kind !== planned.sessions[index]?.kind);
-  return changed ? { ...final, summary: sentences(final.summary, saysNoAmount) } : final;
+  const holds = final.sessions.length === planned.sessions.length && final.sessions.every((run, index) => {
+    const own = planned.sessions[index];
+    return run.distanceKm === own.distanceKm && run.kind === own.kind && String(hardParts(run)) === String(plannedHardParts(own));
+  });
+  if (holds) return final;
+  const hasStrides = final.sessions.some((run) => run.steps?.some((step) => step.kind === "stride"));
+  return { ...final, summary: sentences(final.summary, (sentence) => saysNoAmount(sentence) && (hasStrides || !STRIDES.test(sentence))) };
+}
+
+/** Each repetition, block and stride of a run: its seconds, or else its metres. */
+function hardParts({ steps }: Session): number[] {
+  return (steps ?? []).flatMap((step) => (step.kind === "work" || step.kind === "stride" ? [step.seconds ?? step.meters] : []));
+}
+
+function plannedHardParts({ kind, workout }: Session): number[] {
+  return (workout ?? [])
+    .filter((line) => line.part === "strides" || (line.part === "run" && QUALITY_RUN_KINDS.has(kind)))
+    .flatMap((line) => Array<number>(Math.max(1, Math.round(line.repeats))).fill(line.seconds || line.meters));
 }
 
 function withSentences(session: Session, keep: (sentence: string) => boolean): Session {
@@ -72,7 +103,13 @@ function sentences(text: string, keep: (sentence: string) => boolean): string {
 }
 
 function saysNoAmount(sentence: string): boolean {
-  return sentence.search(AMOUNT) < 0 || FOOD.test(sentence);
+  return sentence.search(AMOUNT) < 0 || ADVICE.test(sentence);
+}
+
+/** Again until nothing is left: "six 20-second strides" has two. */
+function titleWithoutAmounts(title: string, kind: RunKind): string {
+  const shorter = title.replace(TITLE_AMOUNT, " ");
+  return shorter === title ? title : titleWithoutAmounts(tidyTitle(shorter, kind), kind);
 }
 
 function tidyTitle(title: string, kind: RunKind): string {

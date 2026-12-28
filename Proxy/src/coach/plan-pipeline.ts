@@ -94,7 +94,7 @@ export async function runCombinedWeekPipeline(deps: CombinedPipelineDeps): Promi
         ? keepRunningContinuity(own, context.currentPlan)
         : { week: own, adjustments: [] };
       const clamped = clampRunningWeek(kept.week, context, guardrails);
-      const value = withRunSteps(withSummaryThatHolds(own, clamped.week), guardrails.raceDayOffset);
+      const value = withSummaryThatHolds(own, withRunSteps(clamped.week, guardrails.raceDayOffset));
       return { value, adjustments: [...kept.adjustments, ...clamped.adjustments] };
     },
     validate: (week) => validateRunningWeek(week, context, guardrails).messages,

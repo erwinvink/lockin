@@ -33,7 +33,7 @@ export function fitRunSteps(run: Run): RunStep[] {
   let lines = linesOf(run) ?? linesOf({ ...run, workout: defaultWorkout(run) });
   while (lines && !fits(lines, total)) lines = shortened(lines, total);
   if (lines) return legsThatAddUp(lines, total);
-  if (!QUALITY_RUN_KINDS.has(run.kind)) return [{ kind: "run", meters: total }];
+  if (!QUALITY_RUN_KINDS.has(run.kind)) return oneBlock(run);
   const warmup = roundTo100(total * 0.3);
   const cooldown = roundTo100(total * 0.2);
   const steps: RunStep[] = [
@@ -42,12 +42,18 @@ export function fitRunSteps(run: Run): RunStep[] {
   return steps.filter((step) => step.meters > 0);
 }
 
+/** The whole run in one go. */
+function oneBlock(run: Run): RunStep[] {
+  const meters = Math.round(run.distanceKm * 1000);
+  return meters > 0 ? [{ kind: QUALITY_RUN_KINDS.has(run.kind) ? "work" : "run", meters }] : [];
+}
+
 /** The week with each run's legs, and no talk of strides in a run without them. Race day is the race in one block. */
 export function withRunSteps(week: RunningWeek, raceDayOffset: number | null): RunningWeek {
   return {
     ...week,
     sessions: week.sessions.map((session) => {
-      if (session.dayOffset === raceDayOffset) return { ...session, steps: fitRunSteps({ ...session, workout: [] }) };
+      if (session.dayOffset === raceDayOffset) return { ...session, steps: oneBlock(session) };
       const steps = fitRunSteps(session);
       return { ...(steps.some((step) => step.kind === "stride") ? session : withoutStrides(session)), steps };
     })

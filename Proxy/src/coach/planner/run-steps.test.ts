@@ -160,6 +160,14 @@ test("the week's runs get their steps; strides that no longer fit leave the word
   assert.deepEqual(week.sessions.map((session) => session.title), ["Easy run with strides", "Easy run", "Plain"]);
 });
 
+test("race day is one block, whatever kind of run the planner calls it", () => {
+  for (const kind of ["easy", "long", "recovery", "tempo", "intervals", "hills"] as const) {
+    const race = { ...run("City 5K", 5, kind, 5), workout: [line("run", { repeats: 5, seconds: 60, jogSeconds: 90 })] };
+    const [session] = withRunSteps(runningWeek([race]), 5).sessions;
+    assert.deepEqual(session.steps, [{ kind: ["tempo", "intervals", "hills"].includes(kind) ? "work" : "run", meters: 5000 }], kind);
+  }
+});
+
 test("race day is the race, without a warm-up inside its distance", () => {
   const race = { ...run("Parkrun with strides", 5, "long", 5), workout: [line("warmup", { meters: 2000 }), line("run", { meters: 5000 }), line("cooldown", { meters: 1000 })] };
   const [session] = withRunSteps(runningWeek([race]), 5).sessions;
