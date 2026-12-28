@@ -30,7 +30,9 @@ const fallbackLockTimeZone = "Europe/Amsterdam";
  * Raise this together with _BUILDER_VERSION in GarminService/garmin_mapping.py
  * when the sidecar turns the same run into a different workout: runs already
  * on the watch then count as changed and are replaced by the next plan sync or
- * retry. Deploy the sidecar first. 2: steps end by themselves.
+ * retry. Deploy the sidecar first, then call retry-sync until it answers
+ * "synced": a replacement that fails halfway leaves runs off the watch.
+ * 2: steps end by themselves.
  */
 const WATCH_WORKOUT_VERSION = 2;
 

@@ -110,7 +110,9 @@ checked to stay inside `users/` before anything is read, written or removed.
   to `build_workout` makes a different workout from the same run, raise
   `_BUILDER_VERSION` here and `WATCH_WORKOUT_VERSION` in the proxy and deploy
   the sidecar first; `POST /garmin/retry-sync` on the proxy then replaces the
-  runs already on the watch. One failure never aborts the batch. Pushes are idempotent:
+  runs already on the watch. Repeat it until it answers `synced`: a replacement
+  that fails halfway leaves runs off the watch. One failure never aborts the
+  batch. Pushes are idempotent:
   each created workout's description ends with `lockin:<sessionId>:<content
   fingerprint>`; before creating, the sidecar lists the user's workouts and
   reuses one with the same tag (scheduling it only if it is not on the
