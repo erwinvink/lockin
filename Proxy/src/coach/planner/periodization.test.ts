@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildCoachContext } from "./build-coach-context";
 import { computePeriodization } from "./periodization";
+import { runningGuardrails } from "./running-guardrails";
 import { POST_RACE_STRENGTH_TEXT } from "./season";
 import type { CoachRequest, PlannedSession, RunSummary, TrainingLog } from "./types";
 
@@ -169,6 +170,69 @@ test("a recovery week that was done resets the cycle; one trained through does n
   assert.equal(ignored.recentWeeks.at(-1)?.note, "planned recovery week trained through (48 km)");
   assert.equal(ignored.loadingWeeksSinceRecovery, 4);
   assert.equal(ignored.recoveryWeekDue, true, "still needs its recovery week");
+});
+
+/** Block week 4 of a 5K goal whose current time is an estimate, about 15 km a week. */
+const LOW_VOLUME = { [-3]: 14, [-2]: 14, [-1]: 14, 0: 14, 1: 14, 2: 15, 3: 17 };
+
+function fiveKRequest(weekStart: string, weeklyKm: Record<number, number>, plannedSessions: PlannedSession[] = []): CoachRequest {
+  return request({ weekStart, weeklyKm, plannedSessions, raceDate: "2028-07-01T00:00:00Z", raceDistanceKm: 5 });
+}
+
+function plannedRunOn(scheduledDate: string, title: string, distanceKm: number, status = "planned"): PlannedSession {
+  return { id: `${title}-${scheduledDate}`, scheduledDate, title, focus: "mixed", status, exercises: [], discipline: "running", runKind: title === "5K test" ? "intervals" : "easy", distanceKm };
+}
+
+test("a recovery week with a timed 5K has room for it and three easy runs, also at a low volume", () => {
+  const recoveryKm = (day: number, sessions: PlannedSession[] = [], weeklyKm: Record<number, number> = LOW_VOLUME, measured = false) => {
+    const req = fiveKRequest(blockDay(4, day), weeklyKm, sessions);
+    if (measured) Object.assign(req.running!.raceGoal, { goalSeconds: 1050, currentSeconds: 1500, currentMeasuredAt: blockDay(2, 1) });
+    for (const session of sessions.filter((entry) => entry.status === "completed")) {
+      req.running!.recentRuns.push({ completedAt: session.scheduledDate, distanceKm: session.distanceKm!, movingSeconds: 2900, elevationGainM: 0, kind: "intervals" });
+    }
+    const context = buildCoachContext(req, new Date(Date.parse(req.weekStart) + 2 * 60 * 60 * 1000));
+    const limit = runningGuardrails(context).weeklyVolume;
+    assert.ok(limit.kind === "capped");
+    assert.equal(limit.capKm, context.periodization?.recoveryWeek?.weeklyKmCap, "the coach reads the limit that is enforced");
+    return { capKm: limit.capKm, basis: limit.basis, target: context.periodization?.recoveryWeek?.targetWeeklyKm };
+  };
+  const due = recoveryKm(2);
+  assert.equal(due.capKm, 17, "8 km for the test and 9 km easy instead of 75% of 15 km");
+  assert.deepEqual(due.target, { low: 14, high: 17 });
+  assert.match(due.basis, /room for the timed 5K/);
+  assert.equal(recoveryKm(3, [plannedRunOn(blockDay(4, 3), "5K test", 8)]).capKm, 17, "on the test day the easy runs after it still fit");
+  assert.equal(recoveryKm(4, [plannedRunOn(blockDay(4, 3), "5K test", 8, "completed")]).capKm, 17, "the days after it stay as planned");
+  const usual = recoveryKm(2, [], LOW_VOLUME, true);
+  assert.equal(usual.capKm, 11.3, "no test this week: 75% as always");
+  assert.doesNotMatch(usual.basis, /timed 5K/);
+  assert.equal(recoveryKm(2, [], STEADY).capKm, 32.9, "enough room already");
+});
+
+test("a recovery week with the timed 5K in it counts as done, so no second one follows", () => {
+  const kmInWeek4 = (easyKm: number, title: string, status = "completed") => {
+    const req = fiveKRequest(blockDay(5, 1), LOW_VOLUME, [plannedRunOn(blockDay(4, 3), title, 8, status)]);
+    const done = (day: number, distanceKm: number, kind: string): RunSummary =>
+      ({ completedAt: new Date(Date.parse(blockDay(4, day)) + 8 * 60 * 60 * 1000).toISOString(), distanceKm, movingSeconds: distanceKm * 380, elevationGainM: 0, kind });
+    req.running!.recentRuns.push(done(1, 3.5, "easy"), done(3, 8.2, "intervals"), done(5, easyKm, "easy"), done(7, easyKm, "easy"));
+    return periodization(req);
+  };
+  assert.equal(kmInWeek4(3.3, "5K test").recentWeeks.at(-1)?.classification, "recovery");
+  assert.equal(kmInWeek4(3.3, "5K test").recoveryWeekDue, false);
+  assert.equal(kmInWeek4(3.3, "Intervals").recoveryWeekDue, true, "without a test the same kilometres were no recovery week");
+  assert.equal(kmInWeek4(3.3, "5K test", "missed").recoveryWeekDue, true, "a test that was not run changes nothing");
+  assert.equal(kmInWeek4(3.3, "5K test", "planned").recoveryWeekDue, true);
+  assert.equal(kmInWeek4(6, "5K test").recoveryWeekDue, true, "a full week around the test was trained through");
+});
+
+test("a session on the first day of a week stays in that week after the clocks change", () => {
+  // Local midnight comes an hour earlier once summer time has started, and an hour later when it ends.
+  const testInWeek4 = (hours: number) => {
+    const midnight = new Date(Date.parse(blockDay(4, 1)) + hours * 60 * 60 * 1000).toISOString();
+    const req = fiveKRequest(blockDay(5, 1), LOW_VOLUME, [plannedRunOn(midnight, "5K test", 8, "completed")]);
+    req.running!.recentRuns.push(...weekOfRuns(4, 21));
+    return periodization(req).recentWeeks.at(-1)?.classification;
+  };
+  assert.deepEqual([0, -1, 1].map(testInWeek4), ["recovery", "recovery", "recovery"]);
 });
 
 test("a recovery week stays recognised when its first day still held a long run", () => {

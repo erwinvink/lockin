@@ -25,7 +25,7 @@ import {
 } from "./running-floors";
 import { RUNNING_LIMITS } from "./running-limits";
 import { daysBetween, postRaceDaysFor, SEASON_LIMITS } from "./season";
-import { isTestRun } from "./speed-goal";
+import { isTimedRun, TEST_EFFORT, TEST_KM, TEST_MIN_KM } from "./speed-goal";
 import type { CoachContext, RunningWeek, RunSummary, RunTarget } from "./types";
 import { wellnessGate, WELLNESS_GATE_LIMITS } from "./wellness-gate";
 
@@ -178,7 +178,7 @@ export function runningGuardrails(context: CoachContext, options: RunningGuardra
   }
   const today = todayRun(context);
   const frequency = running
-    ? feasibleFrequency(runFrequencyPolicy(context, availability.offsets.length, recentRunCountLast6Weeks), weeklyVolume, today)
+    ? feasibleFrequency(runFrequencyPolicy(context, availability.offsets.length, recentRunCountLast6Weeks), weeklyVolume, today, context.season?.speedBlock?.testDue === true)
     : null;
   return {
     anchor: now.toISOString(),
@@ -377,9 +377,10 @@ export function countedWeeklyKm(week: RunningWeek, guardrails: RunningGuardrails
 
 /**
  * Deterministic, safe fixes applied before validation: implausible targets
- * are replaced with the athlete's easy reference or dropped, over-cap runs
- * are shortened to the long-run cap, and easy/recovery runs are shortened to
- * fit the weekly cap when they can absorb the excess. Returns a new week.
+ * are replaced with the athlete's easy reference or dropped, a timed 5K gets
+ * no pace to hold, over-cap runs are shortened to the long-run cap, and
+ * easy/recovery runs are shortened to fit the weekly cap when they can absorb
+ * the excess. Returns a new week.
  */
 export function clampRunningWeek(
   week: RunningWeek,
@@ -390,6 +391,11 @@ export function clampRunningWeek(
   const sessions = week.sessions.map((session) => ({ ...session, target: { ...session.target }, notes: [...session.notes] }));
 
   sessions.forEach((session, index) => {
+    // A test shows what the athlete can do. With a range from an older time the watch would call them too fast.
+    if (isTimedRun(session)) {
+      session.target = noTarget();
+      session.zone = TEST_EFFORT;
+    }
     const fixed = fixTarget(session, guardrails.easyReference);
     if (fixed) {
       session.target = fixed.target;
@@ -431,7 +437,7 @@ export function clampRunningWeek(
       // run and the quality session give up to 40% too once the easy runs
       // are at their floor. A timed 5K keeps its length.
       const others = guardrails.weeklyVolume.phase
-        ? counted.filter((session) => !EASY_RUN_KINDS.has(session.kind) && session.distanceKm > 0 && !isTestRun(session))
+        ? counted.filter((session) => !EASY_RUN_KINDS.has(session.kind) && session.distanceKm > 0 && !isTimedRun(session))
         : [];
       const otherReducible = others.reduce((sum, session) => sum + (session.distanceKm - phaseFloor(session.distanceKm)), 0);
       if (reducible + otherReducible >= excess) {
@@ -543,11 +549,11 @@ function clampPhaseRules(sessions: RunningWeek["sessions"], guardrails: RunningG
 
   const limit = guardrails.qualityLimit;
   if (limit) {
-    let kept = 0;
+    const quality = sessions.filter((session) => QUALITY_RUN_KINDS.has(session.kind) && !isRaceDaySession(session, guardrails));
+    // With one too many the timed 5K stays, then the earliest.
+    const kept = [...quality.filter(isTimedRun), ...quality.filter((session) => !isTimedRun(session))].slice(0, limit.max);
     sessions.forEach((session, index) => {
-      if (!QUALITY_RUN_KINDS.has(session.kind) || isRaceDaySession(session, guardrails)) return;
-      kept += 1;
-      if (kept <= limit.max) return;
+      if (!quality.includes(session) || kept.includes(session)) return;
       const before = session.kind;
       const title = session.title;
       convertToEasy(session, limit.reason, false, guardrails.easyReference);
@@ -761,20 +767,24 @@ function computedRelaxations(context: CoachContext, anchorMs: number, raceDayOff
 /**
  * Keeps the run-count floor reachable under the weekly cap: minRuns easy
  * runs of the minimum length must fit the budget today's run leaves, else
- * the floor drops to what fits.
+ * the floor drops to what fits. A timed 5K that is due takes its own length.
  */
-function feasibleFrequency(policy: RunFrequencyPolicy, weeklyVolume: WeeklyVolumeLimit, today: TodayRun | null): RunFrequencyPolicy {
+function feasibleFrequency(policy: RunFrequencyPolicy, weeklyVolume: WeeklyVolumeLimit, today: TodayRun | null, testDue: boolean): RunFrequencyPolicy {
   if (weeklyVolume.kind !== "capped") return policy;
   const budget = kmLeftAfterToday(weeklyVolume, today);
   const todayKm = today?.distanceKm ?? 0;
-  const fits = Math.max(0, Math.floor((budget + 1e-9) / RUNNING_LIMITS.easyRunMinimumKm));
+  const easyRunsIn = (km: number) => Math.max(0, Math.floor((km + 1e-9) / RUNNING_LIMITS.easyRunMinimumKm));
+  const withTest = testDue && budget >= TEST_MIN_KM;
+  const fits = withTest ? 1 + easyRunsIn(budget - TEST_KM) : easyRunsIn(budget);
   if (policy.minRuns <= fits) return policy;
   const minRuns = fits;
   const where = todayKm > 0 ? `the ${round1(budget)} km left of the ${weeklyVolume.capKm} km cap after today's ${todayKm} km run` : `the ${weeklyVolume.capKm} km cap`;
   return {
     ...policy,
     minRuns,
-    basis: `${policy.basis}; at most ${minRuns} runs of ${RUNNING_LIMITS.easyRunMinimumKm} km fit ${where}`
+    basis: withTest
+      ? `${policy.basis}; the timed 5K and ${plural(minRuns - 1, "run")} of ${RUNNING_LIMITS.easyRunMinimumKm} km fit ${where}`
+      : `${policy.basis}; at most ${minRuns} runs of ${RUNNING_LIMITS.easyRunMinimumKm} km fit ${where}`
   };
 }
 

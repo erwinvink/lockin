@@ -35,13 +35,15 @@ Plan three runs, with rest days between them where the available days allow. Jud
 
 ## The timed 5K
 
-When `speedBlock.testDue` is true, plan one run titled exactly "5K test": kind `intervals`, with about 2000 m `warmup`, one `run` of 5000 m and 1000 m `cooldown`. The title makes the app ask for the elapsed time, which becomes the new current time.
+When `speedBlock.testDue` is true, plan one run titled exactly "5K test" on `speedBlock.testFromDayOffset` or a later day: kind `intervals`, with about 2000 m `warmup`, one `run` of 5000 m and 1000 m `cooldown`. The title makes the app ask for the elapsed time, which becomes the new current time.
 
-- Put it on fresh legs, at least two days after hard running or strength, on a flat measured route. It is the week's only quality session.
+It is due in week 12, and in week 4 as well while the current time is an estimate: threshold and speed work need a measured pace.
+
+- Put it on fresh legs, at least two days after hard running or strength, on a flat measured route. It is the plan's only quality session, so the runs before it are easy.
 - It replaces the long run, on the long-run day when that is far enough from hard work. Keep it at 7 km or more in total, also in a recovery week; the easy runs give up the kilometres.
 - `notes`: start controlled, run evenly, use what is left in the last kilometre, record the time.
 - When the athlete has not run 5 km in the last 30 days, or the test does not fit the long-run limit, plan "3K time trial" instead and say why.
-- When `testDue` is false in a test week, the test is done: keep the rest easy.
+- After the test, or when it is set for today, keep the rest of that training week easy (`speedBlock.reason` says so).
 
 ## Basis
 

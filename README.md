@@ -31,7 +31,7 @@ Core app flow:
 
 lockin also coaches running alongside the strength work. The athlete can set a race goal — name, race date, distance in km, and elevation gain in meters — plus preferred running days and a long-run day. With a race goal set, the Coach screen plans the week as one coordinated whole: the runs are planned first (long run, quality work, easy volume), then the strength sessions are scheduled around them so hard days do not collide.
 
-A race of 10 km or shorter also has a time now and a goal time. Running then leads the season in 12-week blocks (aerobic base, threshold, speed, timed 5K), repetitions go to the watch one by one, and the result of each "5K test" sets the next block's paces. The rules live in `Proxy/src/coach/planner/speed-goal.ts` and the running skill's `references/5k-speed.md`.
+A race of 10 km or shorter also has a time now and a goal time. Running then leads the season in 12-week blocks (aerobic base, threshold, speed, timed 5K), repetitions go to the watch one by one, and the result of each "5K test" sets the next paces. While the time now is an estimate, week 4 has a timed 5K as well. The rules live in `Proxy/src/coach/planner/speed-goal.ts` and the running skill's `references/5k-speed.md`.
 
 With a Garmin account connected on the server, the sync is two-way:
 
