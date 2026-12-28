@@ -186,6 +186,9 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testGarminDeleteResponseDecodesProxyShape`
   - Verifies the `{results, error?}` delete response decodes.
 
+- `testAPlanWithoutRunsIsSentToTheWatchToo`
+  - A new plan without runs still goes to the proxy, which may know of workouts the app never got an id for.
+
 ### Persistence, Reset, and Journey State
 
 - `testWipeAllDataDeletesEveryModel`

@@ -420,6 +420,30 @@ test("after a night without an answer from Garmin the next plan leaves one run p
   assert.equal(calls.length, 2, "nothing is left to clean up");
 });
 
+test("a push that never finished leaves one run per day: the proxy stopped, or an older one did not write it down", async (t) => {
+  const replan = (store: GarminSyncStore, calls: string[], sessionId: string, overrides: object = {}) => submitGarminSyncPlan(store, {
+    userId: "user-1", planRevisionId: "plan", lockedThroughDate: "2026-12-28", workouts: [runOn(sessionId, "2026-12-30")]
+  }, { ...replacingDeps(calls), now: () => new Date("2026-12-28T20:00:00Z"), ...overrides });
+
+  const stopped = await tempStore(t);
+  const afterStop: string[] = [];
+  await assert.rejects(replan(stopped, [], "mon-wed", { pushWorkouts: async () => { throw new Error("the process ends here"); } }));
+  await replan(stopped, afterStop, "tue-wed");
+  assert.deepEqual(afterStop, ["delete session:mon-wed", "push tue-wed"]);
+
+  for (const retried of [false, true]) {
+    const older = await tempStore(t);
+    const calls: string[] = [];
+    await seedFromOlderBuilder(older, [runOn("mon-wed", "2026-12-30")]);
+    await older.updateUser("user-1", (user) => {
+      Object.assign(user.workouts["mon-wed"], { status: "retrying", garminWorkoutId: null, attempts: 1 });
+    });
+    if (retried) await replan(older, [], "mon-wed");
+    await replan(older, calls, "tue-wed");
+    assert.deepEqual(calls, [`delete ${retried ? "new-mon-wed," : ""}session:mon-wed`, "push tue-wed"]);
+  }
+});
+
 test("a run that comes back and is dropped again is removed again", async (t) => {
   const store = await tempStore(t);
   const calls: string[] = [];

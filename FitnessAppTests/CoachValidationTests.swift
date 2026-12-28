@@ -2297,6 +2297,26 @@ extension CoachValidationTests {
     }
 
     /// W2: background Garmin sync no longer waits for the Profile screen.
+    /// After a push without an answer the app has no ids to clean up: only an
+    /// empty plan tells the proxy that the runs are gone.
+    func testAPlanWithoutRunsIsSentToTheWatchToo() async throws {
+        let revisionKey = "garminLastSyncedPlanRevisionId"
+        let revision = UserDefaults.standard.string(forKey: revisionKey)
+        URLProtocol.registerClass(WatchSyncStub.self)
+        defer {
+            URLProtocol.unregisterClass(WatchSyncStub.self)
+            UserDefaults.standard.set(revision, forKey: revisionKey)
+        }
+        let container = try ModelContainerFactory.make(inMemory: true)
+
+        let message = await GarminSyncCoordinator.syncPlannedRuns(
+            endpoint: "http://127.0.0.1:\(WatchSyncStub.port)/generate-week-plan", userId: "user", planRevisionId: "plan", stalePushedIds: [], in: container.mainContext
+        )
+
+        XCTAssertEqual(WatchSyncStub.paths, ["/garmin/sync-plan"])
+        XCTAssertEqual(message, "No future runs need Garmin.")
+    }
+
     func testGarminSyncAttemptThrottle() {
         let now = Date(timeIntervalSince1970: 1_000_000)
         let t = now.timeIntervalSince1970
@@ -2371,5 +2391,24 @@ extension CoachValidationTests {
         PlanRefreshRequest.mark(defaults: defaults)
         XCTAssertTrue(PlanRefreshRequest.consume(defaults: defaults))
         XCTAssertFalse(PlanRefreshRequest.consume(defaults: defaults))
+    }
+}
+
+/// Answers the watch sync without a server.
+private final class WatchSyncStub: URLProtocol {
+    static let port = 59_999
+    nonisolated(unsafe) static var paths: [String] = []
+
+    override class func canInit(with request: URLRequest) -> Bool { request.url?.port == port }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else { return }
+        Self.paths.append(url.path)
+        let body = #"{"userId":"user","status":"synced","message":"No future runs need Garmin.","workouts":[],"pendingDeleteCount":0,"failedDeleteCount":0}"#
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
     }
 }

@@ -48,10 +48,7 @@ enum GarminSyncCoordinator {
                     staleWorkoutIds: staleIds,
                     sessions: sessions
                 )
-                guard !request.workouts.isEmpty || !request.staleWorkoutIds.isEmpty else {
-                    continue
-                }
-
+                // Also without runs: the proxy may know of a workout the app has no id for.
                 let response = try await client.syncGarminPlan(request)
                 staleQueue.remove(staleIds)
                 let refreshedSessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())

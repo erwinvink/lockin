@@ -91,13 +91,13 @@ export async function submitGarminSyncPlan(
   const staleWorkoutIds = asWorkoutIds(request.staleWorkoutIds ?? []);
   const lockedThroughDate = lockedThroughDateFor(request.lockedThroughDate, resolved.now());
 
-  return store.updateUser(userId, async (user) => {
+  return store.updateUser(userId, async (user, state) => {
     user.planRevisionId = planRevisionId;
     user.status = "syncing";
     user.lastError = null;
 
     mergePlanIntoState(user, planRevisionId, workouts, staleWorkoutIds, lockedThroughDate, resolved.now());
-    await advanceSyncState(user, resolved);
+    await advanceSyncState(user, resolved, () => store.write(state));
     summarizeUser(user);
   }).then(toResponse);
 }
@@ -113,7 +113,7 @@ export async function retryGarminSync(
     throw new GarminSyncInputError("userId is required");
   }
 
-  return store.updateUser(userId, async (user) => {
+  return store.updateUser(userId, async (user, state) => {
     for (const record of [...Object.values(user.workouts), ...Object.values(user.deletes)]) {
       if (record.status === "failed" || record.status === "retrying" || record.status === "blocked_on_delete") {
         record.status = "pending";
@@ -124,7 +124,7 @@ export async function retryGarminSync(
     replaceOutdatedWorkouts(user, resolved.now());
     user.status = "syncing";
     user.lastError = null;
-    await advanceSyncState(user, resolved);
+    await advanceSyncState(user, resolved, () => store.write(state));
     summarizeUser(user);
   }).then(toResponse);
 }
@@ -175,7 +175,7 @@ function mergePlanIntoState(
     if (record.garminWorkoutId) {
       addDelete(user, record.garminWorkoutId, now);
     }
-    if (record.maybeOnGarmin) {
+    if (mayBeOnGarmin(record)) {
       addDelete(user, `${SESSION_REF}${record.sessionId}`, now);
     }
     record.status = "deleted";
@@ -208,7 +208,7 @@ function mergePlanIntoState(
       payload: workout,
       status: adoptedGarminId ? "synced" : "pending",
       garminWorkoutId: adoptedGarminId,
-      ...(existing?.maybeOnGarmin ? { maybeOnGarmin: true } : {}),
+      ...(existing ? { maybeOnGarmin: mayBeOnGarmin(existing) } : {}),
       attempts: existing?.attempts ?? 0,
       lastError: null,
       nextRetryAt: null,
@@ -240,7 +240,7 @@ function replaceOutdatedWorkouts(user: GarminUserSyncState, nowDate: Date): void
   }
 }
 
-async function advanceSyncState(user: GarminUserSyncState, deps: GarminSyncDeps): Promise<void> {
+async function advanceSyncState(user: GarminUserSyncState, deps: GarminSyncDeps, save: () => Promise<void>): Promise<void> {
   await drainDeletes(user, deps);
   const blockingDeletes = Object.values(user.deletes).filter((record) => record.status !== "deleted");
   if (blockingDeletes.length > 0) {
@@ -255,7 +255,7 @@ async function advanceSyncState(user: GarminUserSyncState, deps: GarminSyncDeps)
     return;
   }
 
-  await pushPendingWorkouts(user, deps);
+  await pushPendingWorkouts(user, deps, save);
 }
 
 async function drainDeletes(user: GarminUserSyncState, deps: GarminSyncDeps): Promise<void> {
@@ -290,7 +290,7 @@ async function drainDeletes(user: GarminUserSyncState, deps: GarminSyncDeps): Pr
   }
 }
 
-async function pushPendingWorkouts(user: GarminUserSyncState, deps: GarminSyncDeps): Promise<void> {
+async function pushPendingWorkouts(user: GarminUserSyncState, deps: GarminSyncDeps, save: () => Promise<void>): Promise<void> {
   const dueWorkouts = Object.values(user.workouts).filter((record) => {
     return record.status !== "synced" && record.status !== "deleted" && isDue(record, deps.now());
   });
@@ -298,16 +298,26 @@ async function pushPendingWorkouts(user: GarminUserSyncState, deps: GarminSyncDe
     return;
   }
 
+  // Written down before the push: when this process stops halfway, the next plan still knows what to clean up.
+  const unsureBefore = dueWorkouts.map(mayBeOnGarmin);
+  for (const record of dueWorkouts) record.maybeOnGarmin = true;
+  await save();
+
   const response = await deps.pushWorkouts(dueWorkouts.map((record) => record.payload), fetch, { userId: user.userId });
   if (response.error) {
     for (const record of dueWorkouts) {
-      record.maybeOnGarmin = true;
       markRetry(record, response.error, deps.now());
     }
     return;
   }
 
+  dueWorkouts.forEach((record, index) => { record.maybeOnGarmin = unsureBefore[index]; });
   applyPushResponse(user, dueWorkouts, response, deps.now());
+}
+
+/** Whether Garmin may have a workout for this run that nobody here knows the id of. Older records don't say: any push without an id. */
+function mayBeOnGarmin(record: GarminWorkoutSyncRecord): boolean {
+  return record.maybeOnGarmin ?? (record.attempts > 0 && !record.garminWorkoutId);
 }
 
 function applyPushResponse(
