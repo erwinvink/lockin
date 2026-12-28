@@ -10,6 +10,8 @@ npm run dev
 
 Put the real `OPENAI_API_KEY` in `.env`. Keep `.env` local or on your server only; commit `.env.example`, not `.env`. `GARMIN_SERVICE_URL` points at the internal Garmin sidecar (`GarminService/`), defaulting to `http://127.0.0.1:8788`.
 
+The production image is built from `Proxy/Dockerfile` (Coolify build pack Dockerfile, base directory `/Proxy`). Keep `/app/.data` on a persistent volume: it holds the plans, the Garmin sync state and the `/v1` database, and a redeploy without the volume erases them.
+
 Environment:
 
 | Var | Default | Meaning |
