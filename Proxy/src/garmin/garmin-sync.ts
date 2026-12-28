@@ -32,9 +32,13 @@ const fallbackLockTimeZone = "Europe/Amsterdam";
  * on the watch then count as changed and are replaced by the next plan sync or
  * retry. Deploy the sidecar first, then call retry-sync until it answers
  * "synced": a replacement that fails halfway leaves runs off the watch.
- * 2: steps end by themselves.
+ * 2: steps end by themselves. 3: strides and other timed steps; a long run
+ * without steps is one block.
  */
-const WATCH_WORKOUT_VERSION = 2;
+const WATCH_WORKOUT_VERSION = 3;
+
+/** The step kinds build_workout knows (Proxy run-steps.ts). */
+const STEP_KINDS = new Set(["warmup", "run", "work", "stride", "recover", "cooldown"]);
 
 /** In place of a workout id: whatever the sidecar made for this session, when its id never arrived (GarminService/main.py). */
 const SESSION_REF = "session:";
@@ -496,11 +500,16 @@ function normalizeSteps(raw: unknown, km: number): GarminSyncWorkoutPayload["ste
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > 50) return undefined;
   const steps: NonNullable<GarminSyncWorkoutPayload["steps"]> = [];
   for (const step of raw) {
-    if (!isRecord(step) || typeof step.kind !== "string" || !["warmup", "work", "recover", "cooldown"].includes(step.kind)) return undefined;
-    if (typeof step.meters !== "number" || !Number.isInteger(step.meters) || step.meters < 1) return undefined;
-    steps.push({ kind: step.kind, meters: step.meters });
+    if (!isRecord(step) || typeof step.kind !== "string" || !STEP_KINDS.has(step.kind) || !isCount(step.meters)) return undefined;
+    if (step.seconds === undefined || step.seconds === null) steps.push({ kind: step.kind, meters: step.meters });
+    else if (isCount(step.seconds)) steps.push({ kind: step.kind, meters: step.meters, seconds: step.seconds });
+    else return undefined;
   }
   return steps.reduce((sum, step) => sum + step.meters, 0) === Math.round(km * 1000) ? steps : undefined;
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
 }
 
 function lockedThroughDateFor(value: unknown, nowDate: Date): string {

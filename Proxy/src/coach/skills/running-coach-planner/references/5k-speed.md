@@ -31,15 +31,15 @@ In the last 16 weeks the season phase leads: `base` as threshold weeks, `build` 
 
 ## Back after a break
 
-Plan three runs, with rest days between them where the available days allow. Judge their length by the runs the athlete recently handled: someone who ran 7 km last week gets runs of 3-4 km, not 2 km, and none under 3 km unless the weekly limit forces it. Fitness from earlier years returns faster than tendons and calves adapt, so keep growth steady even when it feels easy. Walking breaks help a runner who cannot yet keep an easy pace; leave them out when the runs show they are not needed.
+Plan three runs, with rest days between them where the available days allow. Judge their length by the runs the athlete recently handled: someone who ran 7 km last week gets runs of 3-4 km, not 2 km, and none under 3 km unless the weekly limit forces it. Fitness from earlier years returns faster than tendons and calves adapt, so keep growth steady even when it feels easy. Walking breaks help a runner who cannot yet keep an easy pace (repetitions of `run`, with the walk as the jog); leave them out when the runs show they are not needed.
 
 ## The timed 5K
 
-When `speedBlock.testDue` is true, plan one run titled exactly "5K test": kind `intervals`, one repetition of 5000 m, about 2000 m warm-up and 1000 m cool-down. The title makes the app ask for the elapsed time, which becomes the new current time.
+When `speedBlock.testDue` is true, plan one run titled exactly "5K test": kind `intervals`, with about 2000 m `warmup`, one `run` of 5000 m and 1000 m `cooldown`. The title makes the app ask for the elapsed time, which becomes the new current time.
 
 - Put it on fresh legs, at least two days after hard running or strength, on a flat measured route. It is the week's only quality session.
 - It replaces the long run, on the long-run day when that is far enough from hard work. Keep it at 7 km or more in total, also in a recovery week; the easy runs give up the kilometres.
-- `notes`: a few strides to warm up, start controlled, run evenly, use what is left in the last kilometre, record the time.
+- `notes`: start controlled, run evenly, use what is left in the last kilometre, record the time.
 - When the athlete has not run 5 km in the last 30 days, or the test does not fit the long-run limit, plan "3K time trial" instead and say why.
 - When `testDue` is false in a test week, the test is done: keep the rest easy.
 

@@ -210,5 +210,5 @@ export function postRaceContext(daysAfterRace: number, distanceKm: number, overr
 // The nightly plan covers offsets 1-6 (today is locked) while the floors are
 // weekly: today's run counts toward them, done or still planned.
 export function todayPlanned(kind: RunKind, distanceKm: number): NonNullable<CoachContext["todayPlannedRuns"]> {
-  return [{ dayOffset: 0, title: `${kind} run`, kind, distanceKm, elevationMeters: 60, target: null }];
+  return [{ dayOffset: 0, title: `${kind} run`, kind, distanceKm, elevationMeters: 60, target: null, workout: null }];
 }

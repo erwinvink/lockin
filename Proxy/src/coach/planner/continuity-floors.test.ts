@@ -18,7 +18,7 @@ function withPlan(context: CoachContext, runs: Array<[dayOffset: number, kind: s
     currentPlan: {
       generatedAt: null,
       source: "app",
-      runs: runs.map(([dayOffset, kind, distanceKm]) => ({ dayOffset, title: `${kind} run`, kind, distanceKm, elevationMeters: 60, target: null })),
+      runs: runs.map(([dayOffset, kind, distanceKm]) => ({ dayOffset, title: `${kind} run`, kind, distanceKm, elevationMeters: 60, target: null, workout: null })),
       strengthSessions: [],
       changeSignals: [],
       keepUnlessChanged: true,

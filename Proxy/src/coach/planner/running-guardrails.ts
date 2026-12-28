@@ -594,7 +594,9 @@ function convertToEasy(session: RunningWeek["sessions"][number], reason: string,
   if (target.type === "pace" && session.distanceKm > 0) {
     session.durationMinutes = Math.round((session.distanceKm * (target.low + target.high)) / 2 / 60);
   }
-  session.notes.push(`Changed to an easy run: ${reason}.`);
+  // Its repetitions and the notes about them belong to the hard run.
+  session.workout = [];
+  session.notes = [`Changed to an easy run: ${reason}.`];
 }
 
 function shortenProportionally(

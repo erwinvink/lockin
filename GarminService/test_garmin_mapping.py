@@ -415,11 +415,25 @@ def legs_of(steps):
     return out
 
 
+def ends_of(steps):
+    return [step["endCondition"]["conditionTypeKey"] for step in steps]
+
+
 def legs(*parts):
     return [{"kind": kind, "meters": meters} for kind, meters in parts]
 
 
 SIX_TIMES_100 = legs(("warmup", 1200), *[("work", 100), ("recover", 200)] * 5, ("work", 100), ("cooldown", 1000))
+
+# 4 x 20 s in an easy run of 3.6 km. A timed leg ends on its seconds; its metres are an estimate.
+EASY_WITH_STRIDES = [
+    {"kind": "run", "meters": 2000},
+    {"kind": "stride", "meters": 51, "seconds": 20}, {"kind": "recover", "meters": 190, "seconds": 80},
+    {"kind": "stride", "meters": 50, "seconds": 20}, {"kind": "recover", "meters": 189, "seconds": 80},
+    {"kind": "stride", "meters": 50, "seconds": 20}, {"kind": "recover", "meters": 190, "seconds": 80},
+    {"kind": "stride", "meters": 80, "seconds": 20},
+    {"kind": "run", "meters": 800},
+]
 
 # Garmin's own ids, read from GET /workout-service/workout/types on 2026-12-28.
 # Garmin goes by the id and ignores the key next to it: id 1 with key "distance"
@@ -437,6 +451,7 @@ class TestStepsEndByThemselves:
         pytest.param({"kind": "tempo", "distanceKm": 0, "durationMinutes": 45}, id="tempo by time"),
         pytest.param({"kind": "tempo", "distanceKm": 8, "target": {"type": "hr", "low": 150, "high": 162}}, id="tempo on heart rate"),
         pytest.param({"kind": "intervals", "distanceKm": 3.8, "steps": SIX_TIMES_100}, id="repetitions"),
+        pytest.param({"kind": "easy", "distanceKm": 3.6, "steps": EASY_WITH_STRIDES}, id="strides"),
     ])
     def test_no_step_waits_for_the_lap_button(self, payload):
         for step in all_steps(steps_of(build_workout(make_payload(**payload)))):
@@ -464,7 +479,7 @@ class TestBuildWorkout:
         assert seg["segmentOrder"] == 1
         assert seg["sportType"]["sportTypeKey"] == "running"
 
-    @pytest.mark.parametrize("kind", ["long", "tempo", "intervals", "hills"])
+    @pytest.mark.parametrize("kind", ["tempo", "intervals", "hills"])
     def test_hard_kinds_get_warmup_main_cooldown(self, kind):
         w = build_workout(make_payload(kind=kind))
         steps = steps_of(w)
@@ -475,7 +490,7 @@ class TestBuildWorkout:
         assert [s["stepOrder"] for s in steps] == [1, 2, 3]
         assert all(s["type"] == "ExecutableStepDTO" for s in steps)
 
-    @pytest.mark.parametrize("kind", ["easy", "recovery"])
+    @pytest.mark.parametrize("kind", ["easy", "recovery", "long"])
     def test_easy_kinds_get_single_steady_step(self, kind):
         w = build_workout(make_payload(kind=kind, target=None))
         steps = steps_of(w)
@@ -502,7 +517,7 @@ class TestBuildWorkout:
     @pytest.mark.parametrize("km", [0.8, 1.5, 3.0, 4.2, 7.0, 21.1, 42.195])
     def test_hard_distance_session_ends_at_the_planned_distance(self, km):
         # The watch ends the run after the last leg, so the legs must add up.
-        steps = steps_of(build_workout(make_payload(kind="long", distanceKm=km)))
+        steps = steps_of(build_workout(make_payload(kind="tempo", distanceKm=km)))
         assert all(s["endCondition"]["conditionTypeKey"] == "distance" for s in steps)
         assert all(s["endConditionValue"] > 0 for s in steps)
         assert sum(s["endConditionValue"] for s in steps) == pytest.approx(km * 1000, abs=0.5)
@@ -615,8 +630,8 @@ class TestWorkoutTags:
         assert workout_fingerprint(base) == workout_fingerprint(make_payload(existingGarminWorkoutId="5"))
 
     def test_a_workout_from_an_older_builder_is_not_reused(self):
-        # What the builder that waited for the lap button tagged this run with.
-        assert workout_fingerprint(make_payload()) != "eb3e3df23261"
+        # What the builder that waited for the lap button (1) and the one without timed legs (2) tagged this run with.
+        assert workout_fingerprint(make_payload()) not in ("eb3e3df23261", "9a389abf9b5e")
 
     def test_tag_is_appended_to_the_description(self):
         w = tag_workout(build_workout(make_payload()), "sess-123", "abc123abc123")
@@ -684,6 +699,52 @@ class TestRepetitions:
         steps = steps_of(build_workout(make_payload(kind="intervals", distanceKm=3.8, steps=malformed)))
         assert [name for name, _ in legs_of(steps)] == ["warmup", "interval", "cooldown"]
 
+    def test_repetitions_by_time_end_on_time(self):
+        parts = [
+            {"kind": "warmup", "meters": 1500},
+            {"kind": "work", "meters": 1000, "seconds": 300}, {"kind": "recover", "meters": 200, "seconds": 90},
+            {"kind": "work", "meters": 1000, "seconds": 300},
+            {"kind": "cooldown", "meters": 1000},
+        ]
+        _, block, _ = self.steps_for(parts)
+        assert legs_of([block]) == [("interval", 300.0), ("recovery", 90.0), ("interval", 300.0)]
+        assert ends_of(block["workoutSteps"]) == ["time", "time"]
+
     def test_fingerprint_covers_the_legs(self):
         payload = make_payload(kind="intervals", distanceKm=3.8, steps=SIX_TIMES_100)
         assert workout_fingerprint(payload) != workout_fingerprint(dict(payload, steps=SIX_TIMES_100[::-1]))
+
+
+class TestEasyRunsWithStrides:
+    @staticmethod
+    def steps_for(parts, **overrides):
+        return steps_of(build_workout(make_payload(kind="easy", distanceKm=3.6, steps=parts, **overrides)))
+
+    def test_strides_are_steps_of_their_own_that_end_on_time(self):
+        before, strides, after = self.steps_for(EASY_WITH_STRIDES)
+        assert legs_of([before, after]) == [("interval", 2000.0), ("interval", 800.0)]
+        assert ends_of([before, after]) == ["distance", "distance"]
+        assert (strides["numberOfIterations"], strides["skipLastRestStep"]) == (4, True)
+        assert legs_of(strides["workoutSteps"]) == [("interval", 20.0), ("recovery", 80.0)]
+        assert ends_of(strides["workoutSteps"]) == ["time", "time"]
+
+    def test_the_easy_running_has_the_target_and_the_strides_have_none(self):
+        steps = self.steps_for(EASY_WITH_STRIDES, target={"type": "pace", "low": 390, "high": 430})
+        assert ["targetValueOne" in step for step in all_steps(steps)] == [True, False, False, False, True]
+
+    def test_running_and_walking_in_turns_becomes_one_repeat_block(self):
+        parts = [{"kind": "run", "meters": 750, "seconds": 300}, {"kind": "recover", "meters": 100, "seconds": 60}] * 4
+        steps = self.steps_for([*parts, {"kind": "run", "meters": 200}])
+        assert steps[0]["numberOfIterations"] == 4
+        assert legs_of(steps) == [("interval", 300.0), ("recovery", 60.0)] * 4 + [("interval", 200.0)]
+
+    @pytest.mark.parametrize("seconds", [0, -20, 20.5, "20", True, 100000])
+    def test_an_unreadable_time_falls_back_to_one_block(self, seconds):
+        parts = [dict(EASY_WITH_STRIDES[0]), {"kind": "stride", "meters": 1600, "seconds": seconds}]
+        assert legs_of(self.steps_for(parts)) == [("interval", 3600.0)]
+
+    def test_estimated_duration_counts_timed_legs_by_their_time(self):
+        workout = build_workout(make_payload(
+            kind="easy", distanceKm=3.6, durationMinutes=None, steps=EASY_WITH_STRIDES, target={"type": "pace", "low": 290, "high": 310},
+        ))
+        assert workout["estimatedDurationInSecs"] == 2.8 * 300 + 4 * 20 + 3 * 80

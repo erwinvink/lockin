@@ -4,7 +4,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { RUNNING_FLOOR_LIMITS, RUNNING_LIMITS } from "./running-guardrails";
 import { RECOVERY_RUN_LIMITS, TAPER_LIMITS } from "./running-phase-limits";
+import { fitRunSteps, RUN_STEP_LIMITS } from "./run-steps";
 import { SEASON_LIMITS } from "./season";
+import type { RunWorkoutLine } from "./types";
 import { WELLNESS_GATE_LIMITS } from "./wellness-gate";
 
 // The running planner skill, from where the proxy loads it (server.ts), and
@@ -52,7 +54,37 @@ test("the running skill stays short and leaves the computed limits to the reques
   }
 });
 
-test("the running skill describes interval distances the way run-steps.ts adds them up", () => {
+test("the running skill describes a workout the way run-steps.ts adds it up", () => {
   assert.match(SKILL, /one fewer than the repetitions/);
   assert.match(SKILL, /add up to `distanceKm`/);
+
+  const line = (part: RunWorkoutLine["part"], meters: number, repeats = 1, jogMeters = 0): RunWorkoutLine => ({
+    part, repeats, meters, seconds: 0, jogMeters, jogSeconds: 0
+  });
+  assert.ok(SKILL.includes("| Intervals, 6.4 km | `warmup` 2000 m; `run` 6 × 400 m, jog 200 m; `cooldown` 1000 m |"));
+  const steps = fitRunSteps({
+    kind: "intervals", distanceKm: 6.4, durationMinutes: 38, target: { type: "pace", low: 259, high: 269 },
+    workout: [line("warmup", 2000), line("run", 400, 6, 200), line("cooldown", 1000)]
+  });
+  assert.deepEqual(
+    [steps[0], steps[1], steps[2], steps.at(-1), steps.length],
+    [{ kind: "warmup", meters: 2000 }, { kind: "work", meters: 400 }, { kind: "recover", meters: 200 }, { kind: "cooldown", meters: 1000 }, 13],
+    "the example goes through unchanged"
+  );
+});
+
+test("the schema, the skill and the code know the same workout parts", () => {
+  const schema = JSON.parse(readFileSync(join(ROOT, "references", "running-week.schema.json"), "utf8"));
+  const workout = schema.properties.sessions.items.properties.workout.items;
+  const parts: Record<RunWorkoutLine["part"], true> = { warmup: true, run: true, strides: true, cooldown: true };
+  const fields: Record<keyof RunWorkoutLine, true> = { part: true, repeats: true, meters: true, seconds: true, jogMeters: true, jogSeconds: true };
+  assert.deepEqual(workout.properties.part.enum, Object.keys(parts));
+  assert.deepEqual(workout.required, Object.keys(fields), "structured output needs every field");
+  assert.deepEqual(Object.keys(workout.properties), Object.keys(fields));
+  assert.equal(workout.properties.repeats.maximum, RUN_STEP_LIMITS.maxRepeats);
+  const section = SKILL.split("\n## ").find((text) => text.startsWith("The workout"));
+  assert.ok(section, "SKILL.md explains the workout");
+  for (const word of [...Object.keys(parts), ...Object.keys(fields).filter((field) => field !== "part")]) {
+    assert.ok(section.includes(`\`${word}\``), `the workout section explains ${word}`);
+  }
 });

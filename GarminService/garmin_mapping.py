@@ -43,16 +43,21 @@ _TARGET_NONE = {"workoutTargetTypeId": 1, "workoutTargetTypeKey": "no.target", "
 _TARGET_HR = {"workoutTargetTypeId": 4, "workoutTargetTypeKey": "heart.rate.zone", "displayOrder": 4}
 _TARGET_PACE = {"workoutTargetTypeId": 6, "workoutTargetTypeKey": "pace.zone", "displayOrder": 6}
 
-# The coach's leg kinds (Proxy run-steps.ts) as Garmin steps.
+# The coach's leg kinds (Proxy run-steps.ts) as Garmin steps. "interval" is the
+# step a runner sees as "Run".
 _LEG_STEPS = {
     "warmup": _STEP_WARMUP,
+    "run": _STEP_INTERVAL,
     "work": _STEP_INTERVAL,
+    "stride": _STEP_INTERVAL,
     "recover": _STEP_RECOVERY,
     "cooldown": _STEP_COOLDOWN,
 }
+# Legs at the run's target. Strides go by feel.
+_TARGET_LEGS = {"run", "work"}
 
-# Session kinds that get a warmup + main + cooldown structure on the watch.
-_HARD_KINDS = {"long", "tempo", "intervals", "hills"}
+# Session kinds that get warmup + main + cooldown when they come without legs.
+_HARD_KINDS = {"tempo", "intervals", "hills"}
 
 # The easy part around a hard run without legs of its own.
 _EASY_METERS = 2500
@@ -61,6 +66,10 @@ _WARMUP_SHARE = 0.6
 _WARMUP_SECONDS = 600.0
 _COOLDOWN_SECONDS = 300.0
 _DEFAULT_SEC_PER_KM = 360.0  # 6:00/km duration estimate fallback
+
+# One leg: kind, metres and seconds. With seconds the watch ends it on time and
+# the metres are an estimate; without, it ends on the metres.
+_Leg = tuple[str, int, int]
 
 
 # ---------------------------------------------------------------------------
@@ -337,50 +346,55 @@ def _step(order: int, step_type: dict, end_condition: dict, end_value: float,
     return step
 
 
-def _planned_legs(raw: Any, distance_km: float) -> list[tuple[str, int]]:
-    """The coach's own legs as (kind, meters), or [] when they are malformed
-    or do not add up to the run."""
+def _planned_legs(raw: Any, distance_km: float) -> list[_Leg]:
+    """The coach's own legs, or [] when they are malformed or do not add up to
+    the run."""
     if not isinstance(raw, list) or not 1 <= len(raw) <= 50:
         return []
     legs = []
     for part in raw:
         if not isinstance(part, dict):
             return []
-        kind, meters = part.get("kind"), part.get("meters")
+        kind, meters, seconds = part.get("kind"), part.get("meters"), part.get("seconds")
         if not isinstance(kind, str) or kind not in _LEG_STEPS or type(meters) is not int or not 1 <= meters <= 100000:
             return []
-        legs.append((kind, meters))
-    return legs if abs(sum(meters for _, meters in legs) - distance_km * 1000) < 0.5 else []
+        if seconds is not None and (type(seconds) is not int or not 1 <= seconds <= 36000):
+            return []
+        legs.append((kind, meters, seconds or 0))
+    return legs if abs(sum(meters for _, meters, _ in legs) - distance_km * 1000) < 0.5 else []
 
 
-def _default_legs(hard: bool, distance_km: float) -> list[tuple[str, int]]:
+def _default_legs(hard: bool, distance_km: float) -> list[_Leg]:
     """One block, with an easy warm-up and cool-down around it for hard kinds.
     The legs add up to the planned distance, because the watch ends the run
     after the last one."""
     total = round(distance_km * 1000)
     if not hard:
-        return [("work", total)]
+        return [("run", total, 0)]
     main = max(total - _EASY_METERS, total // 2, min(total, 1000))
     warmup = round((total - main) * _WARMUP_SHARE)
-    legs = [("warmup", warmup), ("work", main), ("cooldown", total - main - warmup)]
+    legs = [("warmup", warmup, 0), ("work", main, 0), ("cooldown", total - main - warmup, 0)]
     return [leg for leg in legs if leg[1] > 0]
 
 
-def _leg_steps(legs: list[tuple[str, int]], target: dict | None) -> list[dict]:
-    """One step per leg, the target on the work only. Equal repetitions become
-    one repeat block; the coach plans no jog after the last repetition, so the
-    block skips that recovery."""
+def _leg_steps(legs: list[_Leg], target: dict | None) -> list[dict]:
+    """One step per leg, the target on the run or its work only. Equal
+    repetitions become one repeat block; the coach plans no jog after the last
+    repetition, so the block skips that recovery."""
 
-    def leg_step(order: int, leg: tuple[str, int]) -> dict:
-        kind, meters = leg
-        return _step(order, _LEG_STEPS[kind], _COND_DISTANCE, meters, target if kind == "work" else None)
+    def leg_step(order: int, leg: _Leg) -> dict:
+        kind, meters, seconds = leg
+        condition, value = (_COND_TIME, seconds) if seconds else (_COND_DISTANCE, meters)
+        return _step(order, _LEG_STEPS[kind], condition, value, target if kind in _TARGET_LEGS else None)
 
+    # The estimated metres of a timed leg do not make a repetition different.
+    legs = [(kind, 0 if seconds else meters, seconds) for kind, meters, seconds in legs]
     steps: list[dict] = []
     order, at = 1, 0
     while at < len(legs):
         pair = legs[at:at + 2]
         repeats = 1
-        if [kind for kind, _ in pair] == ["work", "recover"]:
+        if len(pair) == 2 and pair[0][0] in ("run", "work", "stride") and pair[1][0] == "recover":
             while legs[at + 2 * repeats - 1:at + 2 * repeats + 1] == pair[::-1]:
                 repeats += 1
         if repeats > 1:
@@ -404,7 +418,7 @@ def _leg_steps(legs: list[tuple[str, int]], target: dict | None) -> list[dict]:
 
 
 def _work_pace(target: dict | None) -> float:
-    """Seconds per km to expect for the work: the middle of a pace target."""
+    """Seconds per km to expect at the target: the middle of a pace target."""
     if target and _str(target.get("type")) == "pace":
         low = _num(target.get("low"))
         high = _num(target.get("high"))
@@ -418,12 +432,12 @@ def build_workout(payload: Any) -> dict[str, Any]:
 
     Payload: {"sessionId","title","date","kind","distanceKm","durationMinutes",
     "target":{"type","low","high"},"notes","steps"?}. A run with a distance
-    becomes distance legs that add up to it: the coach's own `steps`, or one
-    block, with an easy warm-up and cool-down around it for hard kinds (long/
-    tempo/intervals/hills). A run with only a duration gets the same shape in
-    time. Every step ends by itself; none waits for the lap button. The
-    schedule date is NOT part of the workout JSON — scheduling is a separate
-    Garmin call.
+    becomes the coach's own `steps` (legs that add up to it, a leg with
+    `seconds` ending on time), or without them one block, with an easy warm-up
+    and cool-down around it for hard kinds (tempo/intervals/hills). A run with
+    only a duration gets the same shape in time. Every step ends by itself;
+    none waits for the lap button. The schedule date is NOT part of the workout
+    JSON — scheduling is a separate Garmin call.
     """
     payload = payload if isinstance(payload, dict) else {}
     kind = _str(payload.get("kind")).lower()
@@ -432,7 +446,7 @@ def build_workout(payload: Any) -> dict[str, Any]:
     duration_minutes = _num(payload.get("durationMinutes")) or 0.0
     target = payload.get("target") if isinstance(payload.get("target"), dict) else None
 
-    legs: list[tuple[str, int]] = []
+    legs: list[_Leg] = []
     if distance_km > 0:
         legs = _planned_legs(payload.get("steps"), distance_km) or _default_legs(hard, distance_km)
         steps = _leg_steps(legs, target)
@@ -452,7 +466,8 @@ def build_workout(payload: Any) -> dict[str, Any]:
         estimated = duration_minutes * 60.0
     elif legs:
         estimated = sum(
-            meters / 1000.0 * (_work_pace(target) if leg == "work" else _DEFAULT_SEC_PER_KM) for leg, meters in legs
+            seconds or meters / 1000.0 * (_work_pace(target) if leg in _TARGET_LEGS else _DEFAULT_SEC_PER_KM)
+            for leg, meters, seconds in legs
         )
     else:
         estimated = sum(step["endConditionValue"] for step in steps)
@@ -489,7 +504,8 @@ _TAG_PREFIX = "lockin:"
 # Raise this when build_workout turns the same run into a different workout,
 # together with WATCH_WORKOUT_VERSION in Proxy/src/garmin/garmin-sync.ts, which
 # replaces the runs that are already on the watch. 2: steps end by themselves.
-_BUILDER_VERSION = 2
+# 3: strides and other timed legs; a long run without legs is one block.
+_BUILDER_VERSION = 3
 _FINGERPRINT_FIELDS = ("title", "date", "kind", "distanceKm", "durationMinutes", "target", "notes")
 
 

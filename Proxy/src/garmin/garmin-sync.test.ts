@@ -342,6 +342,27 @@ test("interval legs reach the watch, and legs that do not add up fall back to on
   assert.deepEqual(seen, [good, undefined]);
 });
 
+test("strides reach the watch with their time, and an unreadable time falls back to one block", async (t) => {
+  const store = await tempStore(t);
+  const strides = [
+    { kind: "run", meters: 2000 },
+    { kind: "stride", meters: 80, seconds: 20 }, { kind: "recover", meters: 170, seconds: 80 }, { kind: "stride", meters: 80, seconds: 20 },
+    { kind: "run", meters: 5670 }
+  ];
+  const seen: unknown[] = [];
+  const push = async (sessionId: string, steps: object[]) => submitGarminSyncPlan(store, {
+    userId: sessionId, planRevisionId: "a", workouts: [{ ...workout, sessionId, kind: "easy", steps }]
+  }, {
+    pushWorkouts: async (items) => {
+      seen.push((items[0] as { steps?: unknown }).steps);
+      return { results: [{ sessionId, garminWorkoutId: "123", scheduled: true, error: null }] };
+    }
+  });
+  await push("good", strides);
+  for (const seconds of [0, -20, 1.5, "20"]) await push(`bad ${seconds}`, strides.map((step) => (step.kind === "stride" ? { ...step, seconds } : step)));
+  assert.deepEqual(seen, [strides, undefined, undefined, undefined, undefined]);
+});
+
 test("a retry replaces the runs an older workout builder put on the watch, but not today's", async (t) => {
   const store = await tempStore(t);
   await seedFromOlderBuilder(store, [runOn("run-mon", "2026-12-28"), runOn("run-wed", "2026-12-30"), runOn("run-fri", "2027-01-01")]);

@@ -549,7 +549,7 @@ test("a race this week is the week's quality session", () => {
 
   const planned: CoachContext = {
     ...contextWith({ recentRuns: steadyWeeks([45, 45, 45, 45]) }),
-    todayPlannedRuns: [{ dayOffset: 0, title: "Tune-up race", kind: "race", distanceKm: 21, elevationMeters: 300, target: null }]
+    todayPlannedRuns: [{ dayOffset: 0, title: "Tune-up race", kind: "race", distanceKm: 21, elevationMeters: 300, target: null, workout: null }]
   };
   assert.equal(runningGuardrails(planned).floors.qualityRun.required, false);
 

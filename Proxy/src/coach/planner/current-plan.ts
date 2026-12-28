@@ -3,6 +3,7 @@ import { highEffortOffPlan, testsAGoal } from "./effort-flags";
 import { GOAL_METRICS, hardestOf, isGoalTest, LOGGED_FLAG, METRIC_LABEL, METRIC_PLURAL, metricForExercise, prescriptionEffort, type GoalMetric } from "./goal-metrics";
 import { plural, round1 } from "./numbers";
 import { NORMAL_READINESS_STATES, readinessStateAt } from "./readiness-state";
+import { describeSteps } from "./run-steps";
 import { isSpeedGoal, speedFocusAt, speedFocusText } from "./speed-goal";
 import { computeSeason, daysBetween, postRaceDaysFor, seasonPhaseText } from "./season";
 import type {
@@ -13,6 +14,7 @@ import type {
   CurrentPlanStrengthSession,
   PlannedSession,
   RunningWeek,
+  RunStep,
   TrainingLog,
   WeeklyPlan
 } from "./types";
@@ -48,7 +50,7 @@ const TOLERANCE_PCT = Math.round(CONTINUITY_LIMITS.runDistanceTolerance * 100);
 export const READINESS_BACK_TO_NORMAL = "Readiness is back to normal: return to the full plan.";
 
 export const CONTINUITY_RULE =
-  `coachContext.currentPlan is the plan made earlier for these days. When keepUnlessChanged is true (no computed signal changed), keep each planned day's session: the same run kind with roughly the same distance (within ${TOLERANCE_PCT}%), and the same strength focus and goal targets. When changeSignals lists reasons, change only what they call for. Either way, say in the summary what changed and why, or that nothing changed.`;
+  `coachContext.currentPlan is the plan made earlier for these days. When keepUnlessChanged is true (no computed signal changed), keep each planned day's session: the same run kind and workout with roughly the same distance (within ${TOLERANCE_PCT}%), and the same strength focus and goal targets. When changeSignals lists reasons, change only what they call for. Either way, say in the summary what changed and why, or that nothing changed.`;
 
 /** The planned future sessions (tomorrow through offset 6) the app sent, as day offsets. */
 export function currentPlanFromRequest(request: CoachRequest): Pick<CurrentPlanContext, "runs" | "strengthSessions"> {
@@ -105,8 +107,18 @@ function planRunFromSession(session: PlannedSession, dayOffset: number): Current
     kind: session.runKind ?? null,
     distanceKm: typeof session.distanceKm === "number" ? session.distanceKm : null,
     elevationMeters: typeof session.elevationMeters === "number" ? session.elevationMeters : null,
-    target: session.target ?? null
+    target: session.target ?? null,
+    workout: workoutText(session.steps)
   };
+}
+
+function workoutText(steps: RunStep[] | undefined): string | null {
+  return steps?.length ? describeSteps(steps) : null;
+}
+
+function planRunFromStored(run: RunningWeek["sessions"][number], dayOffset: number): CurrentPlanRun {
+  const { title, kind, distanceKm, elevationMeters, target } = run;
+  return { dayOffset, title, kind, distanceKm, elevationMeters, target, workout: workoutText(run.steps) };
 }
 
 export type StoredPlan = {
@@ -125,7 +137,7 @@ export function currentPlanFromStoredPlan(plan: StoredPlan, weekStart: string): 
   for (const run of plan.runningWeek?.sessions ?? []) {
     const dayOffset = run.dayOffset - shift;
     if (dayOffset < 1 || dayOffset > 6) continue;
-    runs.push({ dayOffset, title: run.title, kind: run.kind, distanceKm: run.distanceKm, elevationMeters: run.elevationMeters, target: run.target });
+    runs.push(planRunFromStored(run, dayOffset));
   }
   for (const session of plan.strengthWeek?.sessions ?? []) {
     const dayOffset = session.dayOffset - shift;
@@ -211,7 +223,7 @@ function todayRunsFromStoredPlan(plan: StoredPlan, weekStart: string): CurrentPl
   if (!Number.isFinite(shift)) return [];
   return (plan.runningWeek?.sessions ?? [])
     .filter((run) => run.dayOffset - shift === 0)
-    .map((run) => ({ dayOffset: 0, title: run.title, kind: run.kind, distanceKm: run.distanceKm, elevationMeters: run.elevationMeters, target: run.target }));
+    .map((run) => planRunFromStored(run, 0));
 }
 
 /** What changed since the current plan was made, in athlete-readable words. */

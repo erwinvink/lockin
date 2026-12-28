@@ -99,15 +99,19 @@ checked to stay inside `users/` before anything is read, written or removed.
   "movingSeconds","elevationGainM","averageHr","averagePaceSecPerKm","name"}`.
 - `POST /workouts/push` body `{"userId","workouts":[{"sessionId","title","date","kind",
   "distanceKm","durationMinutes","target":{"type","low","high"},"notes",
-  "steps"?:[{"kind","meters"}]}]}` →
+  "steps"?:[{"kind","meters","seconds"?}]}]}` →
   per item `{"sessionId","garminWorkoutId","scheduled","error","connected"}`
   (`connected` false: no Garmin login, so nothing was made). Creates a
   structured workout and schedules it on `date`. Every step ends by itself, so
-  the watch goes on without a button press: a run with a distance becomes
-  distance legs that add up to it (its own `steps`, with equal repetitions as
-  one repeat block; otherwise hard kinds get warmup/main/cooldown and
-  easy/recovery one steady step), a run with only a duration gets the same
-  shape in time. Pace targets are sec/km in, m/s pace zones out. When a change
+  the watch goes on without a button press. The run's own `steps` are the
+  workout, one to one: `kind` is `warmup`, `run`, `work`, `stride`, `recover`
+  or `cooldown`, only `run` and `work` carry the target, a step with `seconds`
+  ends on time (its `meters` is an estimate) and the others on distance, and
+  equal repetitions become one repeat block. The app shows the same steps. A
+  run without `steps` (an older plan) gets a default shape that adds up to its
+  distance: warmup/main/cooldown for tempo, intervals and hills, one block for
+  the rest; with only a duration, the same shape in time. Pace targets are
+  sec/km in, m/s pace zones out. When a change
   to `build_workout` makes a different workout from the same run, raise
   `_BUILDER_VERSION` here and `WATCH_WORKOUT_VERSION` in the proxy and deploy
   the sidecar first; `POST /garmin/retry-sync` on the proxy then replaces the

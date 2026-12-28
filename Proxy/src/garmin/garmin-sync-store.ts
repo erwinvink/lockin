@@ -22,7 +22,7 @@ export type GarminSyncWorkoutPayload = {
     high: number;
   };
   notes: string;
-  steps?: { kind: string; meters: number }[];
+  steps?: { kind: string; meters: number; seconds?: number }[];
   existingGarminWorkoutId?: string | null;
 };
 

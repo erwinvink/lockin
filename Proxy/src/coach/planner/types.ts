@@ -111,6 +111,7 @@ export type PlannedSession = {
   durationMinutes?: number;
   target?: RunTarget;
   zone?: string;
+  steps?: RunStep[];
 };
 
 export type PlannedExercisePrescription = {
@@ -352,6 +353,8 @@ export type CurrentPlanRun = {
   distanceKm: number | null;
   elevationMeters: number | null;
   target: RunTarget | null;
+  /** The run's legs in words (run-steps.ts); null from an app that does not send them. */
+  workout: string | null;
 };
 
 export type CurrentPlanStrengthSession = {
@@ -566,17 +569,26 @@ export type RunKind = "easy" | "long" | "recovery" | "hills" | "tempo" | "interv
  */
 export type RunTarget = { type: "pace" | "hr" | "none"; low: number; high: number };
 
-/** A quality run's repetitions as the planner writes them; repeats 0 for every other run. */
-export type RunIntervals = {
-  warmupMeters: number;
+/**
+ * One line of a run as the planner writes it, by distance or by time (the
+ * other is 0). "run" is at the run's target. The jog is the easy running
+ * after a repetition.
+ */
+export type RunWorkoutLine = {
+  part: "warmup" | "run" | "strides" | "cooldown";
   repeats: number;
-  workMeters: number;
-  recoverMeters: number;
-  cooldownMeters: number;
+  meters: number;
+  seconds: number;
+  jogMeters: number;
+  jogSeconds: number;
 };
 
-/** One leg of a run on the watch; only "work" carries the run's target. */
-export type RunStep = { kind: "warmup" | "work" | "recover" | "cooldown"; meters: number };
+/**
+ * One leg of a run, the same in the app and on the watch. "run" (easy
+ * running) and "work" (a quality run's repetitions or main block) are at the
+ * run's target. With `seconds` it ends on time and `meters` is an estimate.
+ */
+export type RunStep = { kind: "warmup" | "run" | "work" | "stride" | "recover" | "cooldown"; meters: number; seconds?: number };
 
 export type RunningWeek = {
   summary: string;
@@ -592,8 +604,9 @@ export type RunningWeek = {
     target: RunTarget;
     zone: string;
     notes: string[];
-    intervals?: RunIntervals;
-    /** Computed from intervals after the caps (run-steps.ts); they add up to distanceKm. */
+    /** What to run, as the planner wrote it. */
+    workout?: RunWorkoutLine[];
+    /** Computed from `workout` after the caps (run-steps.ts); they add up to distanceKm. */
     steps?: RunStep[];
   }>;
 };

@@ -5,6 +5,7 @@ import { CONTINUITY_RULE, continuityState, keepRunningContinuity, strengthContin
 import { clampRunningWeek, runningGuardrails, runningGuardrailsForPrompt, type RunningGuardrails } from "./planner/running-guardrails";
 import { clampWeeklyPlan, maxStrengthSessions, strengthGuardrailsForPrompt, strengthWeek, type StrengthWeek } from "./planner/strength-guardrails";
 import { withRunSteps } from "./planner/run-steps";
+import { withoutAmounts } from "./planner/run-text";
 import { validateCombinedWeek, withoutLegsBeforeHardRuns } from "./planner/validate-combined-week";
 import { validateRunningWeek } from "./planner/validate-running-week";
 import { validateWeeklyPlan } from "./planner/validate-week-plan";
@@ -86,10 +87,12 @@ export async function runCombinedWeekPipeline(deps: CombinedPipelineDeps): Promi
     stage: "running",
     generate: (repair) => deps.generateRunning(runningGuidance, repair),
     prepare: (week) => {
-      // Continuity first, so the caps still win over a kept distance.
+      // The planner's own words first, so the notes the caps add stay whole.
+      const own = withoutAmounts(week, guardrails.raceDayOffset);
+      // Continuity next, so the caps still win over a kept distance.
       const kept = continuity?.keep && context.currentPlan
-        ? keepRunningContinuity(week, context.currentPlan)
-        : { week, adjustments: [] };
+        ? keepRunningContinuity(own, context.currentPlan)
+        : { week: own, adjustments: [] };
       const clamped = clampRunningWeek(kept.week, context, guardrails);
       return { value: withRunSteps(clamped.week), adjustments: [...kept.adjustments, ...clamped.adjustments] };
     },
