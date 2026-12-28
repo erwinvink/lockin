@@ -639,6 +639,49 @@ extension TrainingEngineTests {
     }
 
     /// A screen that is still opening can ask for a picture of no width.
+    func testAStopInOneKilometreHidesNoPaces() {
+        // The third kilometre has a stop in it: its block is too low for the text.
+        let frames = [
+            CGRect(x: 0, y: 40, width: 40, height: 60), CGRect(x: 41, y: 42, width: 40, height: 58),
+            CGRect(x: 82, y: 84, width: 72, height: 16), CGRect(x: 155, y: 44, width: 40, height: 56),
+            CGRect(x: 196, y: 40, width: 9, height: 60)
+        ]
+        let spots = runPaceSpots(sizes: frames.map { _ in CGSize(width: 27, height: 14) }, frames: frames, isSteady: true, top: 1)
+
+        XCTAssertEqual(spots.map { $0?.isInside }, [true, true, false, true, nil], "Only the last metres are too narrow for a pace")
+        XCTAssertEqual(spots.compactMap { $0?.isUpright }, [false, false, false, false])
+        XCTAssertLessThanOrEqual(spots[2]?.y ?? .infinity, 84, "Above the low block, not over its edge")
+    }
+
+    func testNarrowKilometresHaveUprightPacesAlsoAfterAStop() {
+        let frames = [
+            CGRect(x: 0, y: 40, width: 22, height: 60), CGRect(x: 23, y: 42, width: 22, height: 58),
+            CGRect(x: 46, y: 80, width: 44, height: 20), CGRect(x: 91, y: 44, width: 22, height: 56)
+        ]
+        let spots = runPaceSpots(sizes: frames.map { _ in CGSize(width: 27, height: 14) }, frames: frames, isSteady: true, top: 1)
+
+        XCTAssertEqual(spots.map { $0?.isInside }, [true, true, false, true])
+        XCTAssertEqual(spots.map { $0?.isUpright }, [true, true, true, true], "All paces of a run read the same way")
+    }
+
+    func testTheKilometresOfASteadyRunAllHaveAPaceOrNoneHas() {
+        // Large text: the second kilometre is a little too low for it, without room above it.
+        let sizes = Array(repeating: CGSize(width: 54, height: 28), count: 3)
+        let frames = [
+            CGRect(x: 0, y: 1, width: 40, height: 64), CGRect(x: 41, y: 9, width: 44, height: 56),
+            CGRect(x: 86, y: 2, width: 40, height: 63)
+        ]
+
+        XCTAssertEqual(runPaceSpots(sizes: sizes, frames: frames, isSteady: true, top: 1), [nil, nil, nil])
+    }
+
+    func testAPaceAboveALowBlockStaysUnderTheNames() {
+        let low = CGRect(x: 0, y: 30, width: 60, height: 10)
+
+        XCTAssertNil(runPaceSpots(sizes: [CGSize(width: 27, height: 14)], frames: [low], isSteady: false, top: 18)[0])
+        XCTAssertEqual(runPaceSpots(sizes: [CGSize(width: 27, height: 14)], frames: [low], isSteady: false, top: 12)[0]?.isInside, false)
+    }
+
     func testAPictureWithoutAWidthStillHasAPlaceForEveryBlock() {
         XCTAssertEqual(RunBlocksLayout(seconds: [600, 300], width: 0, gap: 1.5, narrowest: 3).spans, [0...0, 0...0])
         XCTAssertEqual(RunBlocksLayout(seconds: [], width: 0, gap: 1.5, narrowest: 3).spans, [])

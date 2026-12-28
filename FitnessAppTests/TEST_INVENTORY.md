@@ -348,6 +348,7 @@ This file is the durable human-readable test list for the lockin app. It records
   - `testAFasterBlockIsHigherOnAScaleThatIsTheSameForEveryRun`: the height is the pace; an easy run is as low on its own as next to a fast one.
   - `testThePartsOfAPlannedRunHaveTheirNameAboveTheirBlocks`, `testAPartOfAFinishedRunHasItsPlannedNameWhenAllOfItWasRun`, `testLabelsOnOneLineNeverTouch`: the names above the blocks.
   - `testTheTimeScaleFollowsTheBlocks`, `testTheKilometresOfASteadyRunAreCounted`: the minutes or kilometres under them.
+  - `testAStopInOneKilometreHidesNoPaces`, `testNarrowKilometresHaveUprightPacesAlsoAfterAStop`, `testTheKilometresOfASteadyRunAllHaveAPaceOrNoneHas`, `testAPaceAboveALowBlockStaysUnderTheNames`: the pace in a block, or above a low one.
   - `testThePlannedPaceStandsOverThePartItWasMeantFor`, `testARunIsOnlyHeldAgainstATargetThatWasMeantForIt`: the planned pace belongs to the repetitions of a quality run or to the whole of an easy one.
   - `testTheHeadlineNamesWhatTheRunWasAbout`, `testRepetitionsPlannedOnHeartRateShowTheHeartRateThatWasRun`: the average pace, the time for a 5K test, and the heart rate where the plan asked for one.
   - `testRepetitionsAreComparedWithThePlannedPaceInWords`, `testAFewSecondsPerKilometreStillMeetThePlannedPace`: how many repetitions met the plan, were faster or slower. For a steady run the whole kilometres are counted.
