@@ -23,7 +23,7 @@ test("notes keep how to run it and lose what to run, which is in the steps", () 
     "Finish at the same easy effort. No fast final kilometre."
   ]);
   for (const amount of ["6x400m", "400 metres", "10-minute", "150 bpm", "8 min", "1.5 km", "four times 90 s", "3 repetitions", "6 strides", "six strides", "four to six relaxed strides", "ten minutes",
-    "10 hill repeats", "8 short accelerations", "five rounds", "two tempo blocks", "6 hills", "3 sets", "12 intervals", "six strong efforts"]) {
+    "10 hill repeats", "8 short accelerations", "five rounds", "two tempo blocks", "6 hills", "3 sets", "12 intervals", "six strong efforts", "4 to 6 strides", "two or three rounds"]) {
     assert.deepEqual(cleaned("Run", [`Do ${amount} now.`]).notes, [], amount);
   }
 });
@@ -34,7 +34,10 @@ test("a note about effort, form, food or when to stop stays, also with a number 
     "Use what is left in the last kilometre.", "Breathe out for 3 steps.", "Eat something every 30-40 minutes.", "Take a gel after ten minutes.",
     "Stop if your calf still hurts after 10 minutes and walk home.", "Walk for 5 minutes when you feel dizzy.", "Keep 3 reps in the tank.",
     "Leave at least six hours between this run and your strength session.", "Have breakfast 2 hours before you start.",
-    "Hold Zone 4 effort on the climbs.", "Run the repeats at RPE 8 effort.", "Think of the 5K repeats from last week."
+    "Hold Zone 4 effort on the climbs.", "Run the repeats at RPE 8 effort.", "Think of the 5K repeats from last week.",
+    "Run the climbs at 7/10 effort.", "Hold RPE 6 to 7 effort.",
+    "Stop if your Achilles still feels tight after 10 minutes.", "If a cramp comes back within 2 km, turn back.", "Cut the run short if your chest feels tight in the first 5 minutes.",
+    "Skip the last two repetitions if your form goes."
   ]) {
     assert.deepEqual(cleaned("Run", [note]).notes, [note]);
   }
@@ -54,6 +57,10 @@ test("the summary loses its amounts only when a limit changed a run", () => {
   assert.equal(withSummaryThatHolds(planned, planned).summary, summary);
   assert.equal(withSummaryThatHolds(planned, shorter).summary, "A steady week. Wednesday stays easy.");
   assert.equal(withSummaryThatHolds(planned, easier).summary, "A steady week. Wednesday stays easy.");
+  for (const amount of ["This week 39 km, mostly easy.", "The number of 400 m repetitions goes up to 10 × 400 m."]) {
+    const own = { ...planned, summary: `A steady week. ${amount}` };
+    assert.equal(withSummaryThatHolds(own, { ...shorter, summary: own.summary }).summary, "A steady week.");
+  }
 });
 
 test("the summary loses its amounts when the steps lost a part of the workout", () => {
@@ -84,7 +91,12 @@ test("titles name the run without its amounts", () => {
     ["10 hill repeats", "Hill repeats", "hills"],
     ["Easy run with 6 strides", "Easy run with strides"],
     ["Easy run with six 20-second strides", "Easy run with strides"],
+    ["Easy run with 4 to 6 strides", "Easy run with strides"],
+    ["Easy run with four to six relaxed strides", "Easy run with relaxed strides"],
+    ["4 to 6 × 20 s strides", "Strides"],
     ["400 m repeats", "Repeats", "intervals"],
+    ["Week 3 hill repeats", "Week 3 hill repeats", "hills"],
+    ["Zone 3 to 4 intervals", "Zone 3 to 4 intervals", "intervals"],
     ["Zone 3-4 intervals", "Zone 3-4 intervals", "intervals"],
     ["5K repeats", "5K repeats", "intervals"],
     ["6 × 400 m", "Intervals", "intervals"],

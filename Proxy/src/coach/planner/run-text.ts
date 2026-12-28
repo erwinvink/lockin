@@ -1,13 +1,15 @@
 import { QUALITY_RUN_KINDS } from "./running-phase-limits";
 import type { RunKind, RunningWeek } from "./types";
 
-const DIGITS = String.raw`\d+(?:[.,]\d+)?(?:\s*[–-]\s*\d+(?:[.,]\d+)?)?`;
-/** Not the number of a zone or an effort: "Zone 3-4 intervals". */
-const NUMBER = String.raw`(?<!\b(?:zone|rpe|week)\s*)(?<!\d\s*[–-]\s*)\b${DIGITS}`;
-const WORD = "(?:two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|forty|fifty|sixty|ninety)";
+const TO = String.raw`\s*(?:[–-]|to\b|or\b)\s*`;
+const orRange = (number: string) => `${number}(?:${TO}${number})?`;
+const DIGITS = orRange(String.raw`\d+(?:[.,]\d+)?`);
+/** Not the number of a zone, an effort or a week: "Zone 3-4 intervals", "Week 3 hill repeats". */
+const NUMBER = String.raw`(?<!\b(?:zone|rpe|(?<!\b(?:this|last|next)\s)week)\s*)(?<!\d${TO})\b${DIGITS}`;
+const WORD = orRange("(?:two|three|four|five|six|seven|eight|nine|ten|twelve|fifteen|twenty|thirty|forty|fifty|sixty|ninety)");
 /** "Two reps in reserve" is an effort, not an amount. */
 const REPS = String.raw`(?:reps?|repetitions?)(?!\s+(?:in reserve|in the tank|left|possible))`;
-const PART = `(?:strides?|repeats?|intervals?|hills?|blocks?|rounds?|sets?|efforts?|accelerations?|pick-?ups?|sprints?|surges?|${REPS})`;
+const PART = `(?:strides?|repeats?|intervals?|hills?|blocks?|rounds?|sets?|efforts|accelerations?|pick-?ups?|sprints?|surges?|${REPS})`;
 const LENGTH = "(?:km|kilomet(?:er|re)s?|m|met(?:er|re)s?|h|hours?|min|minutes?|s|sec|seconds?|bpm)";
 const UNIT = `(?:${LENGTH}|${PART})`;
 /** One word may stand between: "six relaxed strides", "10 hill repeats". Not "two more". */
@@ -16,7 +18,7 @@ const CLOCK = String.raw`\d+:\d\d`;
 /** "7 km", "6 × 400 m", "75–90 seconds", "40-minute", "7:05–7:15/km", "10 hill repeats". Not "5K", "Zone 2" or "RPE 6". */
 const AMOUNT = new RegExp(
   [
-    `\\d+\\s*[×x]\\s*${DIGITS}(?:K\\b|\\s*${UNIT}\\b)?`,
+    `${DIGITS}\\s*[×x]\\s*${DIGITS}(?:K\\b|\\s*${UNIT}\\b)?`,
     `${CLOCK}(?:\\s*[–-]\\s*${CLOCK})?(?:\\s*(?:min\\b|/\\s*km\\b|per km\\b))?`,
     `${NUMBER}(?:[\\s-]*|\\s+${WHICH})${UNIT}\\b`,
     `\\b${WORD}[\\s-]+${WHICH}${UNIT}\\b`
@@ -29,8 +31,9 @@ const TITLE_AMOUNT = new RegExp(`(?:${NUMBER}\\s+|\\b${WORD}[\\s-]+)(?=${WHICH}$
 const ADVICE = new RegExp(
   [
     String.raw`\b(?:fuel\w*|eat\w*|breakfast|drink\w*|sip\w*|gels?|carb\w*|salt|water|fluids?)\b`,
-    String.raw`\b(?:pain\w*|hurt\w*|ach(?:e|es|ing|y)|sore\w*|stiff\w*|injur\w*|swell\w*|swollen|numb\w*|dizz\w*|unwell|sick|ill|fever)\b`,
-    String.raw`\bhours? (?:before|after|between|apart)\b`
+    String.raw`\b(?:pain\w*|hurt\w*|ach(?:e|es|ing|y)|sore\w*|stiff\w*|injur\w*|swell\w*|swollen|numb(?:ness)?|dizz\w*|unwell|sick|ill|fever)\b`,
+    String.raw`\bhours? (?:before|after|between|apart)\b`,
+    String.raw`^(?=.*\bif\b).*\b(?:stop|skip|turn back|walk (?:home|back)|ease off|cut (?:it|the \w+) short|end the (?:run|session))\b`
   ].join("|"),
   "i"
 );
