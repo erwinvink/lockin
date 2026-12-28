@@ -36,7 +36,7 @@ A race of 10 km or shorter also has a time now and a goal time. Running then lea
 With a Garmin account connected on the server, the sync is two-way:
 
 - Pull: daily wellness (sleep, HRV, body battery, training readiness, resting HR) and completed running activities. An activity on the same day as a planned run completes it (80% of the planned distance or more) or marks it partial (30% or more). The athlete can add RPE and "how it felt" to a Garmin-completed run from Log.
-- Push: planned runs go to the watch as structured Garmin workouts scheduled on their calendar date, with pace or heart-rate targets when the plan sets them.
+- Push: planned runs go to the watch as structured Garmin workouts scheduled on their calendar date, with pace or heart-rate targets when the plan sets them. Every step ends by itself at its planned distance, so the watch moves on without a button press.
 
 Without Garmin (or when the watch wasn't worn), the athlete logs a run by hand from Today with distance, moving time, RPE and feel. A later Garmin activity on the same day replaces the manual row and keeps the athlete's RPE and feel. The app pulls Garmin in the background every 30 minutes on its own; it no longer waits for the Profile screen to be opened.
 

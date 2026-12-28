@@ -26,6 +26,16 @@ export type GarminSyncPlanRequest = {
 // Old clients don't send lockedThroughDate; protect today in the owner's zone.
 const fallbackLockTimeZone = "Europe/Amsterdam";
 
+/**
+ * Raise this together with _BUILDER_VERSION in GarminService/garmin_mapping.py
+ * when the sidecar turns the same run into a different workout: runs already
+ * on the watch then count as changed and are replaced by the next plan sync or
+ * retry. Deploy the sidecar first, then call retry-sync until it answers
+ * "synced": a replacement that fails halfway leaves runs off the watch.
+ * 2: steps end by themselves.
+ */
+const WATCH_WORKOUT_VERSION = 2;
+
 export type GarminSyncWorkoutStatus = {
   sessionId: string;
   status: GarminSyncOperationStatus;
@@ -104,6 +114,7 @@ export async function retryGarminSync(
         record.lastError = null;
       }
     }
+    replaceOutdatedWorkouts(user, resolved.now());
     user.status = "syncing";
     user.lastError = null;
     await advanceSyncState(user, resolved);
@@ -197,6 +208,26 @@ function mergePlanIntoState(
   }
 
   user.planRevisionId = planRevisionId;
+}
+
+/** Pushes runs again whose workout an older builder made. Today's stays: it is locked, and may already be done. */
+function replaceOutdatedWorkouts(user: GarminUserSyncState, nowDate: Date): void {
+  const now = nowDate.toISOString();
+  const lockedThroughDate = lockedThroughDateFor(undefined, nowDate);
+  for (const record of Object.values(user.workouts)) {
+    const contentHash = workoutContentHash(record.payload);
+    if (record.status === "deleted" || record.contentHash === contentHash || record.payload.date <= lockedThroughDate) {
+      continue;
+    }
+    if (record.garminWorkoutId) {
+      addDelete(user, record.garminWorkoutId, now);
+    }
+    record.contentHash = contentHash;
+    record.status = "pending";
+    record.garminWorkoutId = null;
+    record.pushedAt = null;
+    record.updatedAt = now;
+  }
 }
 
 async function advanceSyncState(user: GarminUserSyncState, deps: GarminSyncDeps): Promise<void> {
@@ -480,7 +511,7 @@ function asWorkoutIds(value: unknown[]): string[] {
 
 function workoutContentHash(workout: GarminSyncWorkoutPayload): string {
   const { existingGarminWorkoutId: _unused, ...hashable } = workout;
-  return createHash("sha256").update(JSON.stringify(hashable)).digest("hex");
+  return createHash("sha256").update(JSON.stringify([WATCH_WORKOUT_VERSION, hashable])).digest("hex");
 }
 
 function emptyUser(userId: string, now: string): GarminUserSyncState {
