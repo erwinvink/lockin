@@ -41,7 +41,7 @@ It is due in week 12, and in week 4 as well while the current time is an estimat
 
 - Put it on fresh legs, at least two days after hard running or strength, on a flat measured route. It is the plan's only quality session, so the runs before it are easy.
 - It replaces the long run, on the long-run day when that is far enough from hard work. Keep it at 7 km or more in total, also in a recovery week; the easy runs give up the kilometres.
-- `notes`: start controlled, run evenly, use what is left in the last kilometre, record the time.
+- It is run on feel: the app and the watch show "Best effort" and leave out the `target` you fill in, so nothing you write points at a pace. `notes`: start controlled, run evenly, use what is left in the last kilometre, record the time.
 - When the athlete has not run 5 km in the last 30 days, or the test does not fit the long-run limit, plan "3K time trial" instead and say why.
 - After the test, or when it is set for today, keep the rest of that training week easy (`speedBlock.reason` says so).
 
