@@ -1,3 +1,4 @@
+import { validTimeZone } from "../local-time";
 import type { CoachRequest, PlannedSession, RunningRequest, SpeedBlock, SpeedFocus, TimeGoal } from "./types";
 
 /**
@@ -73,7 +74,7 @@ export function speedFocusAt(
 }
 
 export function computeSpeedBlock(
-  request: Pick<CoachRequest, "planBlockStartedAt" | "weekStart" | "plannedSessions"> & { running?: Pick<RunningRequest, "raceGoal" | "longRunDayOffset"> }
+  request: Pick<CoachRequest, "planBlockStartedAt" | "weekStart" | "plannedSessions" | "timeZone"> & { running?: Pick<RunningRequest, "raceGoal" | "longRunDayOffset"> }
 ): SpeedBlock | null {
   const at = speedFocusAt(request.planBlockStartedAt, request.weekStart);
   if (!at) return null;
@@ -100,13 +101,15 @@ export function computeSpeedBlock(
       `Week ${week.weekOfBlock} of ${weeksInBlock} in training block ${week.block}, ${FOCUS_TEXT[week.focus]}.`,
       testDue && inTestWeek && week.focus !== "test" ? "The current 5K time is an estimate, so this week has a timed 5K." : "",
       testedThisWeek ? "The timed 5K is done or set for today, so the rest of the week is easy." : "",
-      nextTestWeek ? `The next timed 5K comes in week ${nextTestWeek}, which starts ${inDays((nextTestWeek - week.weekOfBlock) * 7 - dayOfWeek)}.` : ""
+      nextTestWeek ? `The next timed 5K comes in week ${nextTestWeek}, which starts on ${dateAfter(request, (nextTestWeek - week.weekOfBlock) * 7 - dayOfWeek)}.` : ""
     ].filter(Boolean).join(" ")
   };
 }
 
-function inDays(days: number): string {
-  return days === 1 ? "tomorrow" : `in ${days} days`;
+/** "14 January": the athlete's calendar date `days` after weekStart, read at noon so that a clock change cannot shift it. */
+function dateAfter(request: Pick<CoachRequest, "weekStart" | "timeZone">, days: number): string {
+  const timeZone = validTimeZone(request.timeZone) ?? "UTC";
+  return new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "long", timeZone }).format(Date.parse(request.weekStart) + (days + 0.5) * DAY_MS);
 }
 
 export function speedFocusText(focus: SpeedFocus): string {

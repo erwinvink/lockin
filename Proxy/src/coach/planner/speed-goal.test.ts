@@ -71,7 +71,7 @@ test("a timed 5K is planned once the long-run day of its week is in reach, so th
   assert.equal(due(72), null);
   assert.deepEqual([73, 77].map(due), [4, 1], "week 12 works the same way");
   assert.equal(due(83), null, "week 12 is over tomorrow");
-  assert.match(speedBlock(day(17), goalTime, [], 6)?.reason ?? "", /The next timed 5K comes in week 4, which starts in 4 days\./);
+  assert.match(speedBlock(day(17), goalTime, [], 6)?.reason ?? "", /The next timed 5K comes in week 4, which starts on 14 January\./);
 });
 
 test("the first timed 5K is run once, and its week stays easy afterwards", () => {
@@ -92,13 +92,21 @@ test("the first timed 5K is run once, and its week stays easy afterwards", () =>
   assert.equal(speedBlock(day(25), goalTime, [ran(23, "3K time trial")])?.testDue, false, "a 3K time trial takes the test's place");
 });
 
+test("the block names the date of the next timed 5K in the athlete's own time zone", () => {
+  const reason = (weekStart: string, planBlockStartedAt: string, timeZone?: string) =>
+    computeSpeedBlock({ planBlockStartedAt, weekStart, plannedSessions: [], timeZone, running: { raceGoal: goalTime } })?.reason ?? "";
+  assert.match(reason("2026-12-28T23:00:00Z", "2026-12-23T23:00:00Z", "Europe/Amsterdam"), /starts on 14 January\./);
+  assert.match(reason("2026-12-28T11:00:00Z", "2026-12-23T11:00:00Z", "Pacific/Auckland"), /starts on 14 January\./);
+  assert.match(reason("2026-12-28T23:00:00Z", "2026-12-23T23:00:00Z", "no such zone"), /starts on 14 January\./);
+});
+
 test("the block says when the next timed 5K comes and why the first one is early", () => {
-  assert.match(speedBlock(day(4), goalTime)?.reason ?? "", /The next timed 5K comes in week 4, which starts in 17 days\./);
-  assert.match(speedBlock(day(4), { ...goalTime, currentMeasuredAt: day(0) })?.reason ?? "", /comes in week 12, which starts in 73 days\./);
+  assert.match(speedBlock(day(4), goalTime)?.reason ?? "", /The next timed 5K comes in week 4, which starts on 14 January\./);
+  assert.match(speedBlock(day(4), { ...goalTime, currentMeasuredAt: day(0) })?.reason ?? "", /comes in week 12, which starts on 11 March\./);
   const due = speedBlock(day(22), goalTime)?.reason ?? "";
   assert.match(due, /The current 5K time is an estimate, so this week has a timed 5K\./);
   assert.doesNotMatch(due, /next timed 5K/);
-  assert.match(speedBlock(day(36), goalTime)?.reason ?? "", /comes in week 12, which starts in 41 days\./);
+  assert.match(speedBlock(day(36), goalTime)?.reason ?? "", /comes in week 12, which starts on 11 March\./);
   assert.doesNotMatch(speedBlock(day(11 * 7), goalTime)?.reason ?? "", /next timed 5K|estimate/);
 });
 
