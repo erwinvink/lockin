@@ -661,14 +661,7 @@ private struct RunRouteSection: View {
 
             VStack(spacing: 0) {
                 RunDetailRow(title: "Distance", value: runDistanceText(km: session.plannedDistanceKm))
-                if let steps = runStepsText(session.runSteps) {
-                    Hairline()
-                    Text(steps)
-                        .font(.trail(16, .semibold, relativeTo: .body).monospacedDigit())
-                        .foregroundStyle(AppTheme.text)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
-                }
+                RunStepList(session: session)
                 if session.plannedElevationM > 0 {
                     Hairline()
                     RunDetailRow(title: "Climb", value: "\(session.plannedElevationM) m")
@@ -677,6 +670,7 @@ private struct RunRouteSection: View {
                     Hairline()
                     RunDetailRow(title: "Time", value: signDurationText(minutes: session.estimatedDurationMinutes))
                 }
+                RunCoachNotes(session: session)
             }
             .padding(.horizontal, 16)
             .card(padding: 0)

@@ -576,6 +576,7 @@ struct CoachPlannedSession: Codable, Equatable {
     var durationMinutes: Int? = nil
     var target: CoachPlannedRunTarget? = nil
     var zone: String? = nil
+    var steps: [RunStep]? = nil
 }
 
 struct CoachPlannedRunTarget: Codable, Equatable {
@@ -2014,7 +2015,8 @@ func makeCoachRequest(
                 target: session.isRun && !session.runTargetTypeRaw.isEmpty
                     ? CoachPlannedRunTarget(type: session.runTargetTypeRaw, low: session.runTargetLow, high: session.runTargetHigh)
                     : nil,
-                zone: session.isRun && !session.runZone.isEmpty ? session.runZone : nil
+                zone: session.isRun && !session.runZone.isEmpty ? session.runZone : nil,
+                steps: session.runSteps.isEmpty ? nil : session.runSteps
             )
         },
         planBlockStartedAt: Calendar.current.startOfDay(for: profile.planBlockStartedAt),

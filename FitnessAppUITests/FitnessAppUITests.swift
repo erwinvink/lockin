@@ -182,9 +182,22 @@ final class DesignScreenshotTour: XCTestCase {
         snap(app, "speed-3-progress-estimate", in: directory)
 
         app.tabBars.buttons["Log"].tap()
+        let strides = app.buttons["week-plan-row-Easy run with strides"]
+        XCTAssertTrue(strides.waitForExistence(timeout: 5))
+        var attempts = 0
+        while !strides.isHittable, attempts < 6 {
+            app.swipeUp()
+            attempts += 1
+        }
+        strides.tap()
+        XCTAssertTrue(app.staticTexts["Workout details"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Strides, 4 × 20 sec, Fast but relaxed, 80 sec easy jog between"].exists)
+        snap(app, "speed-3b-strides", in: directory)
+        app.buttons["Done"].tap()
+
         let rate = app.buttons["Rate 5K test"]
         XCTAssertTrue(rate.waitForExistence(timeout: 5))
-        var attempts = 0
+        attempts = 0
         while !rate.isHittable, attempts < 6 {
             app.swipeUp()
             attempts += 1

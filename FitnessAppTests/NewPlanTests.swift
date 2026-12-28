@@ -378,28 +378,73 @@ final class NewPlanTests: XCTestCase {
         XCTAssertNil(ultra["currentMeasuredAt"])
     }
 
-    func testRepetitionsReachTheSessionAndTheWatch() throws {
+    /// One list of steps: what the coach planned is what the app keeps, what
+    /// the watch gets and what the coach reads back.
+    func testARunHasTheSameStepsInTheAppOnTheWatchAndForTheCoach() throws {
         let container = try ModelContainerFactory.make(inMemory: true)
         let modelContext = container.mainContext
         let json = """
         {"summary":"","safetyFlags":[],"sessions":[
-        {"title":"6 x 400 m","dayOffset":1,"kind":"intervals","purpose":"Speed","distanceKm":4.9,"durationMinutes":32,"elevationMeters":0,
-        "target":{"type":"pace","low":300,"high":310},"zone":"Z4","notes":[],
+        {"title":"5K effort","dayOffset":1,"kind":"intervals","purpose":"Speed","distanceKm":3.5,"durationMinutes":22,"elevationMeters":0,
+        "target":{"type":"pace","low":300,"high":310},"zone":"Z4","notes":["Stay relaxed.","Stop when your form goes."],
         "steps":[{"kind":"warmup","meters":1500},{"kind":"work","meters":400},{"kind":"recover","meters":200},{"kind":"work","meters":400},{"kind":"cooldown","meters":1000}]},
-        {"title":"Easy","dayOffset":2,"kind":"easy","purpose":"Base","distanceKm":5,"durationMinutes":35,"elevationMeters":0,
-        "target":{"type":"hr","low":130,"high":145},"zone":"Z2","notes":[]}]}
+        {"title":"Easy run with strides","dayOffset":2,"kind":"easy","purpose":"Base","distanceKm":3.6,"durationMinutes":25,"elevationMeters":0,
+        "target":{"type":"pace","low":390,"high":430},"zone":"Zone 2","notes":[],
+        "steps":[{"kind":"run","meters":2100},{"kind":"stride","meters":92,"seconds":20},{"kind":"recover","meters":192,"seconds":80},{"kind":"stride","meters":48,"seconds":20},{"kind":"run","meters":1168}]},
+        {"title":"Easy","dayOffset":3,"kind":"easy","purpose":"Base","distanceKm":5,"durationMinutes":35,"elevationMeters":0,
+        "target":{"type":"hr","low":130,"high":145},"zone":"Zone 2","notes":[]}]}
         """
         let week = try JSONDecoder().decode(RunningWeekResponse.self, from: Data(json.utf8))
+        let planned = week.sessions.map(\.steps)
+        XCTAssertEqual(planned[1]?.map(\.seconds), [nil, 20, 80, 20, nil])
         try persist(runningWeek: week, weekStart: now, in: modelContext)
 
         let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.scheduledDate)]))
-        let workouts = garminSyncWorkouts(from: sessions)
-        XCTAssertEqual(workouts.map { $0.steps?.count }, [5, nil])
+        XCTAssertEqual(sessions.map(\.runSteps), planned.map { $0 ?? [] })
+        XCTAssertEqual(sessions.map(\.coachNotes), ["Stay relaxed.\nStop when your form goes.", "", ""])
+
+        let onWatch = garminSyncWorkouts(from: sessions)
+        XCTAssertEqual(onWatch.map(\.steps), planned)
+        let sent = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(onWatch[1])) as? [String: Any])
+        let steps = try XCTUnwrap(sent["steps"] as? [[String: Any]])
+        XCTAssertEqual(steps.map { $0["seconds"] as? Int }, [nil, 20, 80, 20, nil])
+
+        let request = makeCoachRequest(profile: profileFixture(), modelID: "gpt-5-mini", logs: [], sessions: sessions)
+        XCTAssertEqual(request.plannedSessions.map(\.steps), planned)
+    }
+
+    func testTheAppListsARunTheWayTheWatchWalksThroughIt() {
+        func lines(_ kind: RunKind, _ steps: [RunStep], title: String = "Run", target: RunTargetType = .pace) -> [String] {
+            let session = WorkoutSession(
+                scheduledDate: now, title: title, weekIndex: 0, focus: .mixed, summary: "", discipline: .running,
+                runKind: kind, runTargetType: target, runTargetLow: 150, runTargetHigh: 160, runSteps: steps
+            )
+            return runWorkoutLines(for: session, locale: Locale(identifier: "en_US"))
+                .map { [$0.title, $0.amount, $0.detail].compactMap(\.self).joined(separator: " | ") }
+        }
+        func step(_ kind: String, _ meters: Int, _ seconds: Int? = nil) -> RunStep { RunStep(kind: kind, meters: meters, seconds: seconds) }
+
+        // The estimated metres of the first stride differ; to the athlete they are the same.
         XCTAssertEqual(
-            runStepsText(sessions[0].runSteps, locale: Locale(identifier: "en_US")),
-            "1.5 km warm-up, 2 × 400 m with 200 m jog, 1 km cool-down"
+            lines(.easy, [step("run", 2_100), step("stride", 92, 20), step("recover", 192, 80), step("stride", 48, 20), step("run", 700)]),
+            ["Run | 2.1 km", "Strides | 2 × 20 sec | Fast but relaxed, 80 sec easy jog between", "Run | 700 m"]
         )
-        XCTAssertNil(runStepsText(sessions[1].runSteps))
+        let fourHundreds = [step("work", 400), step("recover", 200), step("work", 400), step("recover", 200), step("work", 400)]
+        XCTAssertEqual(
+            lines(.intervals, [step("warmup", 1_500)] + fourHundreds + [step("cooldown", 1_000)]),
+            ["Warm-up | 1.5 km", "Intervals | 3 × 400 m | At target pace, 200 m easy jog between", "Cool-down | 1 km"]
+        )
+        XCTAssertEqual(
+            lines(.hills, [step("warmup", 2_000), step("work", 250, 90), step("recover", 300, 120), step("work", 250, 90), step("cooldown", 1_000)], target: .hr)[1],
+            "Hills | 2 × 90 sec | At target heart rate, 2 min easy jog between"
+        )
+        XCTAssertEqual(
+            lines(.tempo, [step("warmup", 2_000), step("work", 4_000), step("recover", 1_000), step("work", 3_000), step("cooldown", 1_000)]),
+            ["Warm-up | 2 km", "Tempo | 4 km | At target pace", "Easy jog | 1 km", "Tempo | 3 km | At target pace", "Cool-down | 1 km"]
+        )
+        XCTAssertEqual(lines(.intervals, [step("warmup", 2_000), step("work", 5_000), step("cooldown", 1_000)], title: "5K test")[1], "Test | 5 km")
+        XCTAssertEqual(lines(.easy, [step("run", 5_000)]), [], "The distance says it all")
+        XCTAssertEqual(lines(.easy, []), [])
     }
 
     func testFiveKTestSetsTheCurrentTime() throws {

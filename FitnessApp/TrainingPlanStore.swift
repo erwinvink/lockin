@@ -1253,7 +1253,8 @@ func persist(
             runTargetLow: run.target.low,
             runTargetHigh: run.target.high,
             runZone: run.zone,
-            runSteps: run.steps ?? []
+            runSteps: run.steps ?? [],
+            coachNotes: run.notes.joined(separator: "\n")
         )
         modelContext.insert(session)
     }
@@ -1689,29 +1690,82 @@ func runDistanceText(km: Double, locale: Locale = .current) -> String {
     "\(km.formatted(.number.precision(.fractionLength(0...1)).locale(locale))) km"
 }
 
-/// "1.5 km warm-up, 6 × 400 m with 200 m jog, 1 km cool-down"; nil for a
-/// run in one block. The coach's repetitions are all the same length.
-func runStepsText(_ steps: [RunStep], locale: Locale = .current) -> String? {
-    func length(_ meters: Int) -> String {
-        meters >= 1_000
-            ? "\((Double(meters) / 1_000).formatted(.number.precision(.fractionLength(0...2)).locale(locale))) km"
-            : "\(meters) m"
+/// One line of a planned run: "Strides", "4 × 20 sec", "Fast but relaxed, 80 sec easy jog between".
+struct RunWorkoutLine: Equatable {
+    var title: String
+    var amount: String
+    var detail: String?
+}
+
+/// The run's steps the way the watch walks through them, equal repetitions on
+/// one line. Empty for a run in one block: its distance says it all.
+func runWorkoutLines(for session: WorkoutSession, locale: Locale = .current) -> [RunWorkoutLine] {
+    let steps = session.runSteps
+    guard steps.count > 1 else { return [] }
+    func length(_ step: RunStep) -> String {
+        if let seconds = step.seconds {
+            return seconds < 120 ? "\(seconds) sec" : durationText(seconds: seconds)
+        }
+        return step.meters >= 1_000
+            ? "\((Double(step.meters) / 1_000).formatted(.number.precision(.fractionLength(0...2)).locale(locale))) km"
+            : "\(step.meters) m"
     }
-    let work = steps.filter { $0.kind == "work" }
-    guard let repetition = work.first else { return nil }
-    var parts: [String] = []
-    if let warmup = steps.first(where: { $0.kind == "warmup" }) {
-        parts.append("\(length(warmup.meters)) warm-up")
+    // Compared as shown: the metres of a timed step are only an estimate.
+    func isSame(_ index: Int, as step: RunStep) -> Bool {
+        steps.indices.contains(index) && steps[index].kind == step.kind && length(steps[index]) == length(step)
     }
-    var main = work.count > 1 ? "\(work.count) × \(length(repetition.meters))" : length(repetition.meters)
-    if let recover = steps.first(where: { $0.kind == "recover" }) {
-        main += " with \(length(recover.meters)) jog"
+
+    var lines: [RunWorkoutLine] = []
+    var index = 0
+    while index < steps.count {
+        let step = steps[index]
+        var repeats = 1
+        if index + 1 < steps.count, steps[index + 1].kind == "recover" {
+            while isSame(index + 2 * repeats, as: step), isSame(index + 2 * repeats - 1, as: steps[index + 1]) {
+                repeats += 1
+            }
+        }
+        let details = [
+            runStepEffort(step, in: session),
+            repeats > 1 ? "\(length(steps[index + 1])) easy jog between" : nil
+        ].compactMap(\.self)
+        lines.append(RunWorkoutLine(
+            title: runStepTitle(step, in: session),
+            amount: repeats > 1 ? "\(repeats) × \(length(step))" : length(step),
+            detail: details.isEmpty ? nil : details.joined(separator: ", ")
+        ))
+        index += 2 * repeats - 1
     }
-    parts.append(main)
-    if let cooldown = steps.first(where: { $0.kind == "cooldown" }) {
-        parts.append("\(length(cooldown.meters)) cool-down")
+    return lines
+}
+
+private func runStepTitle(_ step: RunStep, in session: WorkoutSession) -> String {
+    switch step.kind {
+    case "warmup": return "Warm-up"
+    case "cooldown": return "Cool-down"
+    case "recover": return "Easy jog"
+    case "stride": return "Strides"
+    case "work" where session.isFiveKTest: return "Test"
+    case "work":
+        switch session.runKind {
+        case .intervals?: return "Intervals"
+        case .hills?: return "Hills"
+        case .tempo?: return "Tempo"
+        default: return "Run"
+        }
+    default: return "Run"
     }
-    return parts.joined(separator: ", ")
+}
+
+/// How hard, for the steps that differ from the rest of the run. A test is all out.
+private func runStepEffort(_ step: RunStep, in session: WorkoutSession) -> String? {
+    if step.kind == "stride" { return "Fast but relaxed" }
+    guard step.kind == "work", !session.isFiveKTest, session.runTargetLow > 0 else { return nil }
+    switch session.runTargetType {
+    case .pace?: return "At target pace"
+    case .hr?: return "At target heart rate"
+    case nil: return nil
+    }
 }
 
 func runPaceText(secondsPerKm: Int) -> String {
