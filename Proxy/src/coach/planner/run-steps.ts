@@ -213,7 +213,7 @@ function legsThatAddUp(lines: Line[], total: number): RunStep[] {
   const least = leastMeters(lines);
   const room = total - hardMeters(lines);
   const timed = legsOf(lines).some((leg) => leg.seconds);
-  // A timed leg's metres are an estimate: it takes the odd ones, so that the easy parts are round numbers when there is room.
+  // A timed leg's metres are an estimate: it takes the odd ones, a jog if there is one, so that the easy parts are round numbers when there is room.
   const odd = timed ? room % 100 : 0;
   let difference = room - odd - sum(easy.map((line) => line.leg));
   const meters = easy.map((line) => line.leg.meters);
@@ -223,7 +223,7 @@ function legsThatAddUp(lines: Line[], total: number): RunStep[] {
     meters[index] = next;
   }
   const legs = legsOf(lines.map((line) => (isEasy(line) ? { ...line, leg: { meters: meters[easy.indexOf(line)] } } : line)));
-  const firstTimed = legs.find((leg) => leg.seconds);
+  const firstTimed = legs.find((leg) => leg.seconds && leg.kind === "recover") ?? legs.find((leg) => leg.seconds);
   if (firstTimed) firstTimed.meters += odd + difference;
   return legs.filter((leg) => leg.meters > 0);
 }

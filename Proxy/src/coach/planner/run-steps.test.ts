@@ -25,8 +25,8 @@ test("strides in an easy run are steps of their own, and the run still adds up",
 test("a stride covers more ground than the easy running around it", () => {
   // 25 minutes for 3.6 km is 6:57 per km; 20 seconds of that is 48 m, of a stride about 80 m.
   const legs = fitRunSteps({ ...run("Run", 1, "easy", 3.6), durationMinutes: 25, workout: [line("run", { meters: 2000 }), STRIDES, line("run", { meters: 800 })] });
-  assert.deepEqual(legs.filter((leg) => leg.kind === "stride").slice(1).map((leg) => leg.meters), [80, 80, 80]);
-  assert.deepEqual(legs.filter((leg) => leg.kind === "recover").map((leg) => leg.meters), [192, 192, 192]);
+  assert.deepEqual(legs.filter((leg) => leg.kind === "stride").map((leg) => leg.meters), [80, 80, 80, 80]);
+  assert.deepEqual(legs.filter((leg) => leg.kind === "recover").map((leg) => leg.meters), [196, 192, 192], "a jog takes the odd metres");
 });
 
 test("every run has steps, also when the planner wrote nothing usable", () => {
