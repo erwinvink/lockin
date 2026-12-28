@@ -272,6 +272,22 @@ test("a timed 5K that is due and missing from the plan is a change signal", () =
   assert.ok(!signals([next]).includes(second));
 });
 
+test("the app's own plan says whether the timed 5K is today, also when a newer plan waits on the server", () => {
+  // The athlete has not opened the app since that newer plan was made, so they see the app's plan today.
+  const swapped = (appToday: string, storedToday: string, storedLater: string) => {
+    const req = request({
+      planBlockStartedAt: new Date(Date.parse(WEEK_START) - 22 * DAY_MS).toISOString(),
+      plannedSessions: [{ ...plannedRun("today", 0, "intervals", 8), title: appToday }],
+      running: { ...request().running!, raceGoal: { name: "Fast 5K", raceDate: "2028-05-01T00:00:00Z", distanceKm: 5, elevationGainM: 0, goalSeconds: 1050, currentSeconds: 1725 } }
+    });
+    const runningWeek = { summary: "s", safetyFlags: [], sessions: [run(storedToday, 1, "intervals", 8), run(storedLater, 4, "intervals", 8)] };
+    const context = withStoredCurrentPlan(buildCoachContext(req, NOW), req, { generatedAt: "2026-05-11T20:00:00.000Z", weekStart: "2026-05-11T00:00:00.000Z", runningWeek }, NOW);
+    return { due: context.season?.speedBlock?.testDue, signals: context.currentPlan?.changeSignals.filter((signal) => signal.includes("timed 5K")) };
+  };
+  assert.deepEqual(swapped("Strides", "5K test", "Hills"), { due: true, signals: ["A timed 5K is due and the plan has none."] });
+  assert.deepEqual(swapped("5K test", "Strides", "5K test"), { due: false, signals: ["The timed 5K is done or set for today, and the plan has another one."] });
+});
+
 // Final review item 7: "The recovery week is over." fired after any lighter
 // week, such as the post-race weeks. It now follows a planned recovery week only.
 test("the recovery week is over only after a planned recovery week, not after the post-race weeks", () => {

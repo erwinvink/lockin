@@ -250,9 +250,9 @@ function collectWeek(
     return Number.isFinite(at) && at >= from && at < end;
   };
   const weekRuns = runs.filter((run) => within(run.completedAt));
-  const strengthSessions = sessions.filter(
-    (session) => within(session.scheduledDate) && session.discipline !== "running" && (session.exercises ?? []).length > 0
-  );
+  // Planned at the athlete's midnight, which moves an hour when the clocks change: counted in whole days.
+  const weekSessions = sessions.filter((session) => Math.floor(Math.round((Date.parse(session.scheduledDate) - start) / DAY_MS) / 7) === 0);
+  const strengthSessions = weekSessions.filter((session) => session.discipline !== "running" && (session.exercises ?? []).length > 0);
   const hardSets = (list: PlannedSession[]) =>
     list.reduce(
       (total, session) =>
@@ -262,7 +262,7 @@ function collectWeek(
   const executed = strengthSessions.filter((session) => EXECUTED_STATUSES.has(session.status));
 
   const weekLogs = logs.filter((log) => within(log.completedAt));
-  const deloads = sessions.filter((session) => within(session.scheduledDate) && session.status === "deload").length;
+  const deloads = weekSessions.filter((session) => session.status === "deload").length;
   const pain = weekLogs.find((log) => log.painLevel >= 4);
   const veryWeak = weekLogs.find((log) => log.fatigueLevel >= 9);
   const sessionsById = new Map(sessions.map((session) => [session.id, session]));
@@ -299,7 +299,7 @@ function collectWeek(
     plannedHardSets: hardSets(strengthSessions),
     executedHardSets: hardSets(executed),
     executedStrengthSessions: executed.length,
-    tested: sessions.some((session) => within(session.scheduledDate) && isTimedRun(session) && (session.status === "completed" || session.status === "partial")),
+    tested: weekSessions.some((session) => isTimedRun(session) && (session.status === "completed" || session.status === "partial")),
     wholeBodyReason,
     strengthReason,
     raceReason

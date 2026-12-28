@@ -6,7 +6,7 @@ import { coachReferencePointsFor } from "./compute-training-signals";
 import { clampRunningWeek, runningGuardrails } from "./running-guardrails";
 import { contextWith, recoveryContext, run, runningWeek, runSummary, todayPlanned } from "./running.fixtures";
 import { computeSeason, hybridCoachReadLens } from "./season";
-import { computeSpeedBlock, SPEED_GOAL, speedFocusAt, TEST_TITLE, timeGoalOf } from "./speed-goal";
+import { computeSpeedBlock, isTimedRun, SPEED_GOAL, speedFocusAt, TEST_TITLE, timeGoalOf } from "./speed-goal";
 import type { PlannedSession, RunningRequest, RunningWeek, WeeklyPlan, CoachContext } from "./types";
 import { withoutLegsBeforeHardRuns } from "./validate-combined-week";
 import { validateRunningWeek } from "./validate-running-week";
@@ -47,14 +47,20 @@ test("a finished 5K test is not planned twice in its test week", () => {
 });
 
 const goalTime = { ...race, goalSeconds: 1050, currentSeconds: 1725 };
-const speedBlock = (weekStart: string, raceGoal: RunningRequest["raceGoal"], plannedSessions: PlannedSession[] = [], longRunDayOffset?: number) =>
-  computeSpeedBlock({ planBlockStartedAt: START, weekStart, plannedSessions, running: { raceGoal, longRunDayOffset } });
+const speedBlock = (weekStart: string, raceGoal: RunningRequest["raceGoal"], plannedSessions: PlannedSession[] = [], days: Partial<RunningRequest> = {}) =>
+  computeSpeedBlock({ planBlockStartedAt: START, weekStart, plannedSessions, running: { raceGoal, ...days } });
+
+test("only the two titles of a timed run count, whatever else a run is called", () => {
+  const timed = (title: unknown) => isTimedRun({ title } as { title?: string });
+  assert.deepEqual(["5K test", "First 5k Test", "3K time trial", "Uphill time trial", undefined, 17].map(timed), [true, true, true, false, false, false]);
+});
 
 test("while the 5K time is an estimate, the base weeks end with a timed 5K, with one spare week", () => {
   const testWeeks = (raceGoal: RunningRequest["raceGoal"]) =>
     Array.from({ length: 12 }, (_, index) => index + 1).filter((week) => speedBlock(day((week - 1) * 7), raceGoal)?.testDue);
   assert.deepEqual(testWeeks(goalTime), [4, 5, 12]);
   assert.deepEqual(testWeeks({ ...goalTime, currentMeasuredAt: day(20) }), [12], "a measured time needs no extra test");
+  assert.deepEqual(testWeeks({ ...race, currentSeconds: 1725, currentMeasuredAt: day(20) }), [12], "also when there is no goal time");
   assert.deepEqual(testWeeks({ ...goalTime, currentSeconds: undefined }), [4, 5, 12], "no time at all needs one too");
 });
 
@@ -62,7 +68,7 @@ test("a timed 5K is planned once the long-run day of its week is in reach, so th
   // The long run is on day 2 of every block week (days 2, 9, 16, 23, ...).
   const due = (today: number) => {
     const longRunDayOffset = [1, 2, 3, 4, 5, 6].find((offset) => (today + offset) % 7 === 2);
-    const block = speedBlock(day(today), goalTime, [], longRunDayOffset);
+    const block = speedBlock(day(today), goalTime, [], { longRunDayOffset });
     return block?.testDue ? block.testFromDayOffset : null;
   };
   assert.equal(due(16), null, "only the first days of the test week are in reach, not its long-run day");
@@ -71,7 +77,18 @@ test("a timed 5K is planned once the long-run day of its week is in reach, so th
   assert.equal(due(72), null);
   assert.deepEqual([73, 77].map(due), [4, 1], "week 12 works the same way");
   assert.equal(due(83), null, "week 12 is over tomorrow");
-  assert.match(speedBlock(day(17), goalTime, [], 6)?.reason ?? "", /The next timed 5K comes in week 4, which starts on 14 January\./);
+  assert.match(speedBlock(day(17), goalTime, [], { longRunDayOffset: 6 })?.reason ?? "", /The next timed 5K comes in week 4, which starts on 14 January\./);
+});
+
+test("a timed 5K is only due on a running day of its week", () => {
+  const due = (today: number, runningDayOffsets: number[]) => {
+    const block = speedBlock(day(today), goalTime, [], { runningDays: ["saturday"], runningDayOffsets });
+    return block?.testDue ? block.testFromDayOffset : null;
+  };
+  assert.equal(due(21, [2, 5]), 2, "the first running day of week 4");
+  assert.equal(due(82, [1, 5]), 1, "one day of week 12 is left, and it is a running day");
+  assert.equal(due(82, [5]), null, "the next running day is in the next block");
+  assert.equal(due(21, []), null);
 });
 
 test("the first timed 5K is run once, and its week stays easy afterwards", () => {
@@ -158,6 +175,25 @@ test("a timed 5K keeps its length in a recovery week and may be the longest run 
   assert.doesNotMatch(messages(15), /longest run must land/);
   assert.doesNotMatch(messages(8), /warm-up and a cool-down/);
   assert.match(messages(5.4), /warm-up and a cool-down/);
+
+  // The easy runs are at their shortest, so only the long run is left to give.
+  context.periodization!.recoveryWeek!.weeklyKmCap = 21;
+  const trial = runningWeek([run("Easy", 1, "easy", 3), run("3K time trial", 3, "intervals", 6), run("Long run", 5, "long", 14), run("Easy", 6, "easy", 3)]);
+  const shortened = clampRunningWeek(trial, context, runningGuardrails(context)).week.sessions;
+  assert.deepEqual(shortened.map((session) => session.distanceKm), [3, 6, 9, 3], "the shorter trial keeps its length too");
+});
+
+test("a timed 5K that no longer fits after today's run waits for a later plan", () => {
+  const messages = (title: string, weeklyKmCap: number, todayKm: number) => {
+    const context = recoveryContext();
+    context.periodization!.recoveryWeek!.weeklyKmCap = weeklyKmCap;
+    context.todayPlannedRuns = todayPlanned("easy", todayKm);
+    return validateRunningWeek(runningWeek([run(title, 5, "intervals", 6)]), context, runningGuardrails(context)).messages.join(" ");
+  };
+  assert.match(messages(TEST_TITLE, 17, 11), /leave the 5K test for a later plan/);
+  assert.match(messages("3K time trial", 17, 11), /leave the 5K test for a later plan/, "tomorrow the 5K fits, so no shorter trial tonight");
+  assert.doesNotMatch(messages(TEST_TITLE, 17, 9.5), /later plan/, "7.5 km left: a shorter test fits");
+  assert.doesNotMatch(messages("3K time trial", 6, 0), /later plan/, "this week never holds the 5K, so the shorter trial may stay");
 });
 
 test("a timed 5K has no pace to hold, so the watch never calls the athlete too fast", () => {

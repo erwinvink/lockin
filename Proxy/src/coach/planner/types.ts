@@ -317,7 +317,7 @@ export type SpeedBlock = {
   weeksInBlock: number;
   /** A timed 5K belongs in the coming days and has not been run yet. */
   testDue: boolean;
-  /** With testDue: the first day offset inside the test's week. */
+  /** With testDue: the first running day inside the test's week. */
   testFromDayOffset?: number;
   /** The timed 5K of this training week was run, or is set for today. */
   testedThisWeek: boolean;

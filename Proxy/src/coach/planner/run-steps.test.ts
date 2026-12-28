@@ -44,6 +44,8 @@ test("every run has steps, also when the planner wrote nothing usable", () => {
     }
     const test5k = fitRunSteps({ ...run("5K test", 1, "intervals", 8), workout: nothing });
     assert.deepEqual(seen(test5k), ["warmup 1500", "work 5000", "cooldown 1500"], "the app asks for the time of 5 km");
+    const trial = fitRunSteps({ ...run("3K time trial", 1, "intervals", 5.5), workout: nothing });
+    assert.deepEqual(seen(trial), ["warmup 1500", "work 3000", "cooldown 1000"]);
   }
   assert.deepEqual(steps("easy", 0), []);
 });

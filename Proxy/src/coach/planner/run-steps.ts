@@ -1,6 +1,6 @@
 import { withoutStrides } from "./run-text";
 import { QUALITY_RUN_KINDS } from "./running-phase-limits";
-import { isTestRun } from "./speed-goal";
+import { isTestRun, isTimedRun } from "./speed-goal";
 import type { RunningWeek, RunStep, RunWorkoutLine } from "./types";
 
 type Run = Pick<RunningWeek["sessions"][number], "title" | "kind" | "distanceKm" | "durationMinutes" | "target" | "workout">;
@@ -122,10 +122,10 @@ function linesOf(run: Run): Line[] | null {
   return joined(lines);
 }
 
-/** A hard run written without usable lines: the timed 5 km of a test, otherwise a minute hard per km. Empty when one block will do. */
+/** A hard run written without usable lines: the timed 5 or 3 km of a test, otherwise a minute hard per km. Empty when one block will do. */
 function defaultWorkout(run: Run): RunWorkoutLine[] {
   const line = { part: "run" as const, repeats: 1, meters: 0, seconds: 0, jogMeters: 0, jogSeconds: 0 };
-  if (isTestRun(run)) return [{ ...line, meters: 5000 }];
+  if (isTimedRun(run)) return [{ ...line, meters: isTestRun(run) ? 5000 : 3000 }];
   if (run.kind !== "intervals" && run.kind !== "hills") return [];
   return [{ ...line, repeats: Math.max(1, Math.round(run.distanceKm)), seconds: 60, jogSeconds: 90 }];
 }

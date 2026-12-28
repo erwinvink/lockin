@@ -224,6 +224,17 @@ test("a recovery week with the timed 5K in it counts as done, so no second one f
   assert.equal(kmInWeek4(6, "5K test").recoveryWeekDue, true, "a full week around the test was trained through");
 });
 
+test("a session on the first day of a week stays in that week after the clocks change", () => {
+  // Local midnight comes an hour earlier once summer time has started, and an hour later when it ends.
+  const testInWeek4 = (hours: number) => {
+    const midnight = new Date(Date.parse(blockDay(4, 1)) + hours * 60 * 60 * 1000).toISOString();
+    const req = fiveKRequest(blockDay(5, 1), LOW_VOLUME, [plannedRunOn(midnight, "5K test", 8, "completed")]);
+    req.running!.recentRuns.push(...weekOfRuns(4, 21));
+    return periodization(req).recentWeeks.at(-1)?.classification;
+  };
+  assert.deepEqual([0, -1, 1].map(testInWeek4), ["recovery", "recovery", "recovery"]);
+});
+
 test("a recovery week stays recognised when its first day still held a long run", () => {
   // Day 1 of block week 4 was planned the night before, as a loading day.
   const runs = runsFor({ ...STEADY, 5: 46, 6: 47 });

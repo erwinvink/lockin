@@ -25,6 +25,8 @@ export const SPEED_GOAL = {
 
 /** The title every timed 5K carries: the app asks for the elapsed time on it. */
 export const TEST_TITLE = "5K test";
+/** The title of the run in its place while 5 km is too far. */
+const SHORT_TEST_TITLE = "3K time trial";
 /** What the app shows as its target. */
 export const TEST_EFFORT = "Best effort";
 
@@ -34,12 +36,16 @@ export const TEST_MIN_KM = 7;
 export const TEST_KM = 8;
 
 export function isTestRun(session: { title?: string }): boolean {
-  return session.title?.toLowerCase().includes(TEST_TITLE.toLowerCase()) ?? false;
+  return hasTitle(session, TEST_TITLE);
 }
 
-/** A timed 5K, or the shorter time trial in its place while 5 km is too far. */
+/** A timed 5K, or the shorter time trial in its place. */
 export function isTimedRun(session: { title?: string }): boolean {
-  return isTestRun(session) || (session.title?.toLowerCase().includes("time trial") ?? false);
+  return isTestRun(session) || hasTitle(session, SHORT_TEST_TITLE);
+}
+
+function hasTitle({ title }: { title?: string }, wanted: string): boolean {
+  return typeof title === "string" && title.toLowerCase().includes(wanted.toLowerCase());
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -73,22 +79,31 @@ export function speedFocusAt(
   return { focus, block: Math.floor(week / SPEED_GOAL.weeksInBlock) + 1, weekOfBlock, dayOfWeek: days % 7 };
 }
 
+/**
+ * Whether the test is done or set for today comes from the sessions the app
+ * sent, also when a newer plan waits on the server: until the app is opened,
+ * its own plan is the one the athlete runs.
+ */
 export function computeSpeedBlock(
-  request: Pick<CoachRequest, "planBlockStartedAt" | "weekStart" | "plannedSessions" | "timeZone"> & { running?: Pick<RunningRequest, "raceGoal" | "longRunDayOffset"> }
+  request: Pick<CoachRequest, "planBlockStartedAt" | "weekStart" | "plannedSessions" | "timeZone"> & {
+    running?: Pick<RunningRequest, "raceGoal"> & Partial<Pick<RunningRequest, "runningDays" | "runningDayOffsets" | "longRunDayOffset">>;
+  }
 ): SpeedBlock | null {
   const at = speedFocusAt(request.planBlockStartedAt, request.weekStart);
   if (!at) return null;
   const { dayOfWeek, ...week } = at;
   const { weeksInBlock, firstTestWeeks, focusUntilWeek } = SPEED_GOAL;
   const testedDaysAgo = daysSinceTest(request.plannedSessions, request.weekStart);
-  const measured = request.running !== undefined && timeGoalOf(request.running.raceGoal, request.weekStart)?.currentIsMeasured === true;
+  const measured = request.running !== undefined && isMeasured(request.running.raceGoal, request.weekStart);
   const testWeeks = [...(measured || testedDaysAgo !== null ? [] : firstTestWeeks), focusUntilWeek.test];
   const inTestWeek = testWeeks.includes(week.weekOfBlock);
   // The plan covers offsets 1-6. The test is due from the night its long-run
   // day comes into reach: known that early, the days before it stay easy.
+  const { runningDays = [], runningDayOffsets = [], longRunDayOffset = 0 } = request.running ?? {};
   const testOffsets = testedDaysAgo !== null ? [] : [1, 2, 3, 4, 5, 6].filter((offset) =>
+    (runningDays.length === 0 || runningDayOffsets.includes(offset)) &&
     testWeeks.includes(((week.weekOfBlock - 1 + Math.floor((dayOfWeek + offset) / 7)) % weeksInBlock) + 1));
-  const testDue = testOffsets.length > 0 && (inTestWeek || testOffsets.includes(request.running?.longRunDayOffset ?? 0));
+  const testDue = testOffsets.length > 0 && (inTestWeek || testOffsets.includes(longRunDayOffset));
   const testedThisWeek = testedDaysAgo !== null && (week.focus === "test" || testedDaysAgo <= dayOfWeek);
   const nextTestWeek = testDue && inTestWeek ? undefined : testWeeks.find((candidate) => candidate > week.weekOfBlock);
   return {
@@ -135,15 +150,20 @@ export function timeGoalOf(race: RunningRequest["raceGoal"], weekStart: string):
   const distance = positive(race.distanceKm);
   if (goal === null || distance === null) return undefined;
   const current = positive(race.currentSeconds);
-  const age = Math.round((Date.parse(weekStart) - Date.parse(race.currentMeasuredAt ?? "")) / DAY_MS);
   return {
     goalTime: clock(goal),
     goalPacePerKm: clock(goal / distance),
     currentTime: current === null ? null : clock(current),
     currentPacePerKm: current === null ? null : clock(current / distance),
-    currentIsMeasured: current !== null && Number.isFinite(age) && age >= -1 && age <= SPEED_GOAL.measuredForDays,
+    currentIsMeasured: isMeasured(race, weekStart),
     secondsToGain: current === null ? null : Math.max(0, Math.round(current - goal))
   };
+}
+
+/** The current time is a recent result, not an estimate. */
+function isMeasured(race: RunningRequest["raceGoal"], weekStart: string): boolean {
+  const age = Math.round((Date.parse(weekStart) - Date.parse(race.currentMeasuredAt ?? "")) / DAY_MS);
+  return positive(race.currentSeconds) !== null && Number.isFinite(age) && age >= -1 && age <= SPEED_GOAL.measuredForDays;
 }
 
 function positive(value: unknown): number | null {

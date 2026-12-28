@@ -19,7 +19,7 @@ import {
 import { followsTodayHardRun, todayCountsAsRun, todayHardKind, todayRunLabel } from "./running-floors";
 import { QUALITY_RUN_KINDS, runRuleFor } from "./running-phase-limits";
 import { contextSeason, raceTimingText } from "./season";
-import { isTestRun, TEST_MIN_KM } from "./speed-goal";
+import { isTestRun, isTimedRun, TEST_MIN_KM } from "./speed-goal";
 import type { CoachContext, RunningWeek } from "./types";
 import { WELLNESS_GATE_LIMITS } from "./wellness-gate";
 
@@ -82,6 +82,10 @@ export function validateRunningWeek(
     }
   }
 
+  // The caps hold the 5K test, but not in what today's run leaves of the week: it comes a night later, not shorter.
+  const { longRun, weeklyVolume } = guardrails;
+  const mostKm = Math.min(longRun?.capKm ?? Infinity, weeklyVolume.kind === "capped" ? weeklyVolume.capKm : Infinity);
+  const testWaits = budget !== null && budget < TEST_MIN_KM && mostKm >= TEST_MIN_KM;
   let previousOffset = -1;
   for (const [index, session] of week.sessions.entries()) {
     const label = `Run ${index + 1}`;
@@ -99,7 +103,9 @@ export function validateRunningWeek(
     if (problem) {
       messages.push(`${label} ${problem}.`);
     }
-    if (isTestRun(session) && session.distanceKm < TEST_MIN_KM) {
+    if (isTimedRun(session) && testWaits) {
+      messages.push(`${label} (${session.title}) does not fit: a timed 5K takes at least ${TEST_MIN_KM} km and today's run leaves ${budget} km of this week's cap. Drop it and leave the 5K test for a later plan.`);
+    } else if (isTestRun(session) && session.distanceKm < TEST_MIN_KM) {
       messages.push(`${label} (${session.title}) is ${session.distanceKm} km; the timed 5 km needs a warm-up and a cool-down, so make it at least ${TEST_MIN_KM} km and shorten the other runs. If the long-run cap is lower than that, plan a run titled "3K time trial" instead.`);
     }
     if (session.distanceKm < 0 || session.durationMinutes < 0 || session.elevationMeters < 0) {
