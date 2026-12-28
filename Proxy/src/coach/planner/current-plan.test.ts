@@ -332,7 +332,7 @@ test("unchanged: a re-planned run keeps its kind and stays within 15% of its dis
   const { week: kept, adjustments } = keepRunningContinuity(week, context.currentPlan!);
 
   assert.equal(kept.sessions[2].distanceKm, 23, "26 km back to 115% of the planned 20 km");
-  assert.ok(kept.sessions[2].notes.some((note) => note.includes("Kept close to the earlier plan (20 km)")));
+  assert.ok(kept.sessions[2].notes.some((note) => note.includes("Kept close to the earlier plan")));
   assert.deepEqual(adjustments, [
     "Continuity, offset 3: tempo changed to easy although nothing changed.",
     "Continuity, offset 5: 26 km kept within 15% of the planned 20 km (23 km) because nothing changed.",

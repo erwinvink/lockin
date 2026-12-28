@@ -832,7 +832,7 @@ test("after the caps the athlete reads the same run everywhere: amounts only in 
   const result = await runCombinedWeekPipeline({
     context,
     now: NOW,
-    generateRunning: async () => ok(runningWeek([
+    generateRunning: async () => ok({ ...runningWeek([
       {
         ...run("Easy 10 km with strides", 1, "easy", 10),
         notes: ["Run 9 km easy first.", "Stay relaxed through the shoulders."],
@@ -847,13 +847,14 @@ test("after the caps the athlete reads the same run everywhere: amounts only in 
       run("Easy aerobic run", 4, "easy", 8),
       run("Long trail run", 5, "long", 22),
       run("Recovery jog", 6, "recovery", 9)
-    ])),
+    ]), summary: "Volume leads this week. Tuesday goes to 10 km." }),
     generateStrength: async () => ok(strengthWeek([strengthSession("Full-body strength", 1, "hard")])),
     recordValidationFailure: async () => {}
   });
 
   assert.equal(result.ok, true, JSON.stringify(result));
   if (!result.ok) return;
+  assert.equal(result.runningWeek.summary, "Volume leads this week.", "Tuesday is shorter now");
   for (const session of result.runningWeek.sessions) {
     assert.equal(session.steps?.reduce((sum, step) => sum + step.meters, 0), session.distanceKm * 1000, session.title);
   }

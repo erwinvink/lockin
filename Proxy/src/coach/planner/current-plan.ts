@@ -446,7 +446,7 @@ export function keepRunningContinuity(week: RunningWeek, plan: CurrentPlanContex
     next.durationMinutes = Math.max(0, Math.round(next.durationMinutes * ratio));
     next.elevationMeters = Math.max(0, Math.round(next.elevationMeters * ratio));
     next.distanceKm = keptKm;
-    next.notes.push(`Kept close to the earlier plan (${previous.distanceKm} km): nothing in your training changed since.`);
+    next.notes.push("Kept close to the earlier plan: nothing in your training changed since.");
     adjustments.push(`${label}: ${before} km kept within ${TOLERANCE_PCT}% of the planned ${previous.distanceKm} km (${keptKm} km) because nothing changed.`);
   }
   const previousOffsets = new Set(plan.runs.map((run) => run.dayOffset));

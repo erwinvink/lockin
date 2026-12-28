@@ -29,8 +29,39 @@ test("every run has steps, also when the planner wrote nothing usable", () => {
   assert.deepEqual(steps("long", 21.0975, [line("run", { meters: 21098 })]), [{ kind: "run", meters: 21098 }]);
   for (const nothing of [undefined, [], [line("run", {})], [line("run", { repeats: 0, meters: 400 })]]) {
     assert.deepEqual(steps("tempo", 10, nothing), [{ kind: "warmup", meters: 3000 }, { kind: "work", meters: 5000 }, { kind: "cooldown", meters: 2000 }]);
+    for (const kind of ["intervals", "hills"] as const) {
+      const legs = steps(kind, 8, nothing);
+      assert.equal(total(legs), 8000);
+      assert.deepEqual(seen(legs).slice(1, 4), ["work 60s", "recover 90s", "work 60s"], "never one long block at repetition pace");
+      assert.equal(legs.filter((leg) => leg.kind === "work").length, 8);
+    }
+    const test5k = fitRunSteps({ ...run("5K test", 1, "intervals", 8), workout: nothing });
+    assert.deepEqual(seen(test5k), ["warmup 1500", "work 5000", "cooldown 1500"], "the app asks for the time of 5 km");
   }
   assert.deepEqual(steps("easy", 0), []);
+});
+
+test("the steps always add up to the run, whatever the planner wrote and a cap changed", () => {
+  // A small generator with a fixed seed, so that a failure comes back.
+  let seed = 20261228;
+  const pick = <T>(values: readonly T[]): T => {
+    seed = (seed * 1103515245 + 12345) % 2147483648;
+    return values[Math.floor((seed / 2147483648) * values.length)];
+  };
+  const amount = () => pick([
+    { meters: pick([100, 250, 350, 400, 645, 1000, 1609, 3000, 9000]) }, { seconds: pick([15, 20, 45, 90, 480, 1200]) }
+  ]);
+  const jog = () => pick([{}, { jogMeters: pick([50, 100, 200, 333, 1000]) }, { jogSeconds: pick([30, 60, 75, 180]) }]);
+  for (let round = 0; round < 20_000; round += 1) {
+    const kind = pick(["easy", "long", "recovery", "hills", "tempo", "intervals"] as const);
+    const workout = Array.from({ length: pick([1, 2, 3, 4, 5]) }, () =>
+      line(pick(["warmup", "run", "run", "strides", "cooldown"] as const), { repeats: pick([1, 1, 2, 4, 10, 20]), ...amount(), ...jog() }));
+    const distanceKm = pick([0.8, 1.5, 2.25, 3, 3.5, 4.2, 5, 6.4, 8, 10.55, 21.0975]);
+    const legs = fitRunSteps({ ...run("Run", 1, kind, distanceKm), durationMinutes: pick([0, 20, 45]), workout });
+    const what = `${kind} ${distanceKm} km ${JSON.stringify(workout)} -> ${seen(legs).join(", ")}`;
+    assert.equal(total(legs), Math.round(distanceKm * 1000), what);
+    assert.ok(legs.length <= 50 && legs.every((leg) => Number.isInteger(leg.meters) && leg.meters >= 1), what);
+  }
 });
 
 test("the easy parts take what the caps changed; repetitions only drop when they no longer fit", () => {
@@ -88,16 +119,45 @@ test("the watch never gets more than 50 steps", () => {
   assert.equal(total(legs), 20_000);
 });
 
-test("the week's runs get their steps, and a run says so when its strides are left out", () => {
+test("a run without strides in its steps does not talk about them", () => {
+  const plain = [line("run", { meters: 5000 })];
+  const words = (title: string, notes: string[], workout = plain, kind: RunKind = "easy", purpose = "Build the base.") => {
+    const session = withRunSteps(runningWeek([{ ...run(title, 2, kind, 5), purpose, notes, workout }]), null).sessions[0];
+    return [session.title, session.purpose, ...session.notes];
+  };
+  assert.deepEqual(
+    words("Easy run with strides", ["Keep it easy. Finish with a few relaxed strides on flat ground."], plain, "easy", "Easy volume. The strides keep your legs quick."),
+    ["Easy run", "Easy volume.", "Keep it easy."]
+  );
+  assert.deepEqual(
+    words("Easy run with strides", ["Stay relaxed in the strides."], [line("run", { meters: 3000 }), STRIDES, line("run", { meters: 1000 })]),
+    ["Easy run with strides", "Build the base.", "Stay relaxed in the strides."]
+  );
+  assert.deepEqual(words("Intervals", ["Do four strides in the warm-up."], SIX_BY_400, "intervals"), ["Intervals", "Build the base."]);
+  assert.deepEqual(words("Hills", ["Take short strides uphill."], SIX_BY_400, "hills"), ["Hills", "Build the base.", "Take short strides uphill."]);
+  for (const title of ["Wednesday easy run + strides", "Wednesday easy run and relaxed strides", "Wednesday easy run (strides)", "Wednesday easy run, strides"]) {
+    assert.equal(words(title, [])[0], "Wednesday easy run");
+  }
+  assert.equal(words("Strides and easy running", [])[0], "Easy running");
+  assert.equal(words("Strides", [])[0], "Easy run");
+});
+
+test("the week's runs get their steps; strides that no longer fit leave the words too", () => {
   const workout = [line("run", { meters: 2000 }), STRIDES, line("run", { meters: 800 })];
   const week = withRunSteps(runningWeek([
-    { ...run("With strides", 1, "easy", 3.6), workout },
-    { ...run("Too short", 3, "easy", 2), workout },
+    { ...run("Easy run with strides", 1, "easy", 3.6), workout },
+    { ...run("Easy run with strides", 3, "easy", 2), workout },
     { ...run("Plain", 5, "easy", 5), steps: [{ kind: "work", meters: 1 }] }
-  ]));
+  ]), null);
   assert.deepEqual(week.sessions.map((session) => session.steps?.length), [9, 1, 1]);
-  assert.deepEqual(week.sessions.map((session) => session.notes.length), [1, 2, 1]);
-  assert.match(week.sessions[1].notes[1], /strides/i);
+  assert.deepEqual(week.sessions.map((session) => session.title), ["Easy run with strides", "Easy run", "Plain"]);
+});
+
+test("race day is the race, without a warm-up inside its distance", () => {
+  const race = { ...run("Parkrun with strides", 5, "long", 5), workout: [line("warmup", { meters: 2000 }), line("run", { meters: 5000 }), line("cooldown", { meters: 1000 })] };
+  const [session] = withRunSteps(runningWeek([race]), 5).sessions;
+  assert.deepEqual(session.steps, [{ kind: "run", meters: 5000 }]);
+  assert.equal(session.title, "Parkrun with strides", "its name stays");
 });
 
 test("the steps read as one line for the coach", () => {

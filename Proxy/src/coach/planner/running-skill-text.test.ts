@@ -63,7 +63,7 @@ test("the running skill describes a workout the way run-steps.ts adds it up", ()
   });
   assert.ok(SKILL.includes("| Intervals, 6.4 km | `warmup` 2000 m; `run` 6 × 400 m, jog 200 m; `cooldown` 1000 m |"));
   const steps = fitRunSteps({
-    kind: "intervals", distanceKm: 6.4, durationMinutes: 38, target: { type: "pace", low: 259, high: 269 },
+    title: "Intervals", kind: "intervals", distanceKm: 6.4, durationMinutes: 38, target: { type: "pace", low: 259, high: 269 },
     workout: [line("warmup", 2000), line("run", 400, 6, 200), line("cooldown", 1000)]
   });
   assert.deepEqual(

@@ -5,7 +5,7 @@ import { CONTINUITY_RULE, continuityState, keepRunningContinuity, strengthContin
 import { clampRunningWeek, runningGuardrails, runningGuardrailsForPrompt, type RunningGuardrails } from "./planner/running-guardrails";
 import { clampWeeklyPlan, maxStrengthSessions, strengthGuardrailsForPrompt, strengthWeek, type StrengthWeek } from "./planner/strength-guardrails";
 import { withRunSteps } from "./planner/run-steps";
-import { withoutAmounts } from "./planner/run-text";
+import { withoutAmounts, withSummaryThatHolds } from "./planner/run-text";
 import { validateCombinedWeek, withoutLegsBeforeHardRuns } from "./planner/validate-combined-week";
 import { validateRunningWeek } from "./planner/validate-running-week";
 import { validateWeeklyPlan } from "./planner/validate-week-plan";
@@ -94,7 +94,8 @@ export async function runCombinedWeekPipeline(deps: CombinedPipelineDeps): Promi
         ? keepRunningContinuity(own, context.currentPlan)
         : { week: own, adjustments: [] };
       const clamped = clampRunningWeek(kept.week, context, guardrails);
-      return { value: withRunSteps(clamped.week), adjustments: [...kept.adjustments, ...clamped.adjustments] };
+      const value = withRunSteps(withSummaryThatHolds(own, clamped.week), guardrails.raceDayOffset);
+      return { value, adjustments: [...kept.adjustments, ...clamped.adjustments] };
     },
     validate: (week) => validateRunningWeek(week, context, guardrails).messages,
     record: deps.recordValidationFailure

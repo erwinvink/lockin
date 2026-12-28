@@ -1,7 +1,9 @@
+import { withoutStrides } from "./run-text";
 import { QUALITY_RUN_KINDS } from "./running-phase-limits";
+import { isTestRun } from "./speed-goal";
 import type { RunningWeek, RunStep, RunWorkoutLine } from "./types";
 
-type Run = Pick<RunningWeek["sessions"][number], "kind" | "distanceKm" | "durationMinutes" | "target" | "workout">;
+type Run = Pick<RunningWeek["sessions"][number], "title" | "kind" | "distanceKm" | "durationMinutes" | "target" | "workout">;
 
 /** Repetitions of one leg, with the jog after each. */
 type Line = { kind: RunStep["kind"]; repeats: number; leg: Length; jog: Length | null };
@@ -26,7 +28,7 @@ const DEFAULT_SEC_PER_KM = 360;
 export function fitRunSteps(run: Run): RunStep[] {
   const total = Math.round(run.distanceKm * 1000);
   if (!(total > 0)) return [];
-  let lines = linesOf(run);
+  let lines = linesOf(run) ?? linesOf({ ...run, workout: defaultWorkout(run) });
   while (lines && !fits(lines, total)) lines = shortened(lines, total);
   if (lines) return legsThatAddUp(lines, total);
   if (!QUALITY_RUN_KINDS.has(run.kind)) return [{ kind: "run", meters: total }];
@@ -38,16 +40,14 @@ export function fitRunSteps(run: Run): RunStep[] {
   return steps.filter((step) => step.meters > 0);
 }
 
-/** The week with each run's legs. A run that had to give up its strides says so. */
-export function withRunSteps(week: RunningWeek): RunningWeek {
+/** The week with each run's legs, and no talk of strides in a run without them. Race day is the race in one block. */
+export function withRunSteps(week: RunningWeek, raceDayOffset: number | null): RunningWeek {
   return {
     ...week,
     sessions: week.sessions.map((session) => {
+      if (session.dayOffset === raceDayOffset) return { ...session, steps: fitRunSteps({ ...session, workout: [] }) };
       const steps = fitRunSteps(session);
-      const lostStrides = !QUALITY_RUN_KINDS.has(session.kind)
-        && (session.workout ?? []).some((line) => line.part === "strides")
-        && !steps.some((step) => step.kind === "stride");
-      return { ...session, steps, notes: lostStrides ? [...session.notes, "Leave the strides out: this run is too short for them."] : session.notes };
+      return { ...(steps.some((step) => step.kind === "stride") ? session : withoutStrides(session)), steps };
     })
   };
 }
@@ -100,9 +100,7 @@ function linesOf(run: Run): Line[] | null {
       const leg = length(line.meters, line.seconds, secPerKm(run, kind));
       const jogSeconds = line.jogSeconds > 0 || line.jogMeters > 0 || repeats === 1 ? line.jogSeconds : MISSING_JOG_SECONDS;
       const jog = line.jogMeters > 0 || jogSeconds > 0 ? length(line.jogMeters, jogSeconds, secPerKm(run, "recover")) : null;
-      const read: Line = { kind, repeats, leg, jog };
-      // Easy parts go by distance, so that the run ends where it was planned.
-      return isEasy(read) ? { ...read, leg: { meters: line.meters > 0 ? leg.meters : Math.max(100, roundTo100(leg.meters)) } } : read;
+      return { kind, repeats, leg, jog };
     });
   if (lines.length === 0 || (quality && !lines.some((line) => line.kind === "work"))) return null;
 
@@ -114,6 +112,14 @@ function linesOf(run: Run): Line[] | null {
     lines.unshift(easyLine("run", 0));
   }
   return joined(lines);
+}
+
+/** A hard run written without usable lines: the timed 5 km of a test, otherwise a minute hard per km. Empty when one block will do. */
+function defaultWorkout(run: Run): RunWorkoutLine[] {
+  const line = { part: "run" as const, repeats: 1, meters: 0, seconds: 0, jogMeters: 0, jogSeconds: 0 };
+  if (isTestRun(run)) return [{ ...line, meters: 5000 }];
+  if (run.kind !== "intervals" && run.kind !== "hills") return [];
+  return [{ ...line, repeats: Math.max(1, Math.round(run.distanceKm)), seconds: 60, jogSeconds: 90 }];
 }
 
 function length(meters: number, seconds: number, pace: number): Length {
@@ -133,10 +139,11 @@ function isEasy(line: Line): boolean {
   return line.repeats === 1 && line.kind !== "work" && line.kind !== "stride";
 }
 
-/** Two easy parts in a row are one. */
+/** Two easy parts in a row are one, and they go by distance, so that the run ends where it was planned. */
 function joined(lines: Line[]): Line[] {
   const result: Line[] = [];
-  for (const line of lines) {
+  for (const each of lines) {
+    const line = isEasy(each) && each.leg.seconds ? { ...each, leg: { meters: Math.max(100, roundTo100(each.leg.meters)) } } : each;
     const before = result[result.length - 1];
     if (before && before.kind === line.kind && isEasy(before) && isEasy(line)) {
       result[result.length - 1] = { ...before, leg: { meters: before.leg.meters + line.leg.meters } };
@@ -197,7 +204,7 @@ function legsThatAddUp(lines: Line[], total: number): RunStep[] {
   const least = leastMeters(lines);
   const room = total - hardMeters(lines);
   const timed = legsOf(lines).some((leg) => leg.seconds);
-  // A timed leg's metres are an estimate: it takes the odd ones, so that the easy parts are round numbers.
+  // A timed leg's metres are an estimate: it takes the odd ones, so that the easy parts are round numbers when there is room.
   const odd = timed ? room % 100 : 0;
   let difference = room - odd - sum(easy.map((line) => line.leg));
   const meters = easy.map((line) => line.leg.meters);
@@ -208,7 +215,7 @@ function legsThatAddUp(lines: Line[], total: number): RunStep[] {
   }
   const legs = legsOf(lines.map((line) => (isEasy(line) ? { ...line, leg: { meters: meters[easy.indexOf(line)] } } : line)));
   const firstTimed = legs.find((leg) => leg.seconds);
-  if (firstTimed) firstTimed.meters += odd;
+  if (firstTimed) firstTimed.meters += odd + difference;
   return legs.filter((leg) => leg.meters > 0);
 }
 

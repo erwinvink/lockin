@@ -275,7 +275,7 @@ export function runRuleFor(session: RunRuleInput, limits: RunningPhaseLimits): R
 
   if (phase === "race_week") {
     rule.allowedKinds = EASY_KINDS;
-    rule.kindReason = `${plural(days, "day")} before ${race.raceName}: only short easy runs or shakeouts (strides inside an easy run are fine)`;
+    rule.kindReason = `${plural(days, "day")} before ${race.raceName}: only short easy runs or shakeouts`;
     rule.maxKm = race.shortRunCapKm;
     rule.maxKmReason = race.normalEasyRunKm === null
       ? `race week shakeouts stay at or below ${race.shortRunCapKm} km`
@@ -285,7 +285,7 @@ export function runRuleFor(session: RunRuleInput, limits: RunningPhaseLimits): R
     rule.kindReason = `${plural(-days, "day")} after ${race.raceName}: easy or recovery runs only`;
   } else if (phase === "post_race_2w") {
     rule.allowedKinds = POST_RACE_LATE_KINDS;
-    rule.kindReason = `${plural(-days, "day")} after ${race.raceName}: easy runs (strides inside them are fine), recovery runs and an easy long run only, no tempo, interval or hill session until day ${race.postRaceDays} after the race`;
+    rule.kindReason = `${plural(-days, "day")} after ${race.raceName}: easy runs, recovery runs and an easy long run only, no tempo, interval or hill session until day ${race.postRaceDays} after the race`;
   } else if (phase === "taper_3w" || phase === "taper_2w") {
     const cap = race.longRunCapKm[phase];
     if (session.kind === "long" && cap !== undefined) {
