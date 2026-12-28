@@ -87,6 +87,27 @@ test("post-training skips normal completion and generates for high-risk feedback
   assert.equal(repeated.action, "skip");
 });
 
+test("post-training replans for a run that felt weak, unless weak is the athlete's usual", async (t) => {
+  const { store, cleanup } = await testStore();
+  t.after(cleanup);
+  const withRuns = (feelScores: number[]) => requestFixture({
+    running: {
+      raceGoal: { name: "5K", raceDate: "2027-06-13T00:00:00Z", distanceKm: 5, elevationGainM: 0 },
+      baselineWeeklyKm: 20,
+      longestRecentRunKm: 8,
+      runningDays: [],
+      runningDayOffsets: [],
+      recentRuns: feelScores.map((feelScore, index) => ({
+        completedAt: `2026-06-${String(index + 1).padStart(2, "0")}T07:00:00Z`, distanceKm: 6, movingSeconds: 2200, elevationGainM: 0, rpe: 4, feelScore
+      }))
+    }
+  });
+  const now = new Date("2026-06-13T18:00:00Z");
+
+  assert.equal((await decide(store, "post_training", withRuns([2, 2, 3, 2, 2, 2]), now)).action, "skip");
+  assert.equal((await decide(store, "post_training", withRuns([3, 3, 3, 3, 3, 2]), now)).action, "generate");
+});
+
 test("post-training replans for a clean push-up best of 20 matched to 17", async (t) => {
   const { store, cleanup } = await testStore();
   t.after(cleanup);

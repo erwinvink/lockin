@@ -348,7 +348,7 @@ export function isStarterBase(running: RunningContext, recentRunCount: number): 
   return recentRunCount < 3 && (running.baselineWeeklyKm || 0) <= 20 && (running.longestRecentRunKm || 0) <= 8;
 }
 
-/** "lifted by a planned recovery week", "lifted by readiness (recovery needed) and a recent run rated feel 1-2". */
+/** "lifted by a planned recovery week", "lifted by readiness (recovery needed) and a recent run that felt weaker than usual". */
 function liftedBy(relaxations: RunningRelaxation[]): string {
   const labels = [...new Set(relaxations.map((relaxation) => relaxation.label))];
   return `lifted by ${labels.length > 1 ? `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}` : labels[0]}`;

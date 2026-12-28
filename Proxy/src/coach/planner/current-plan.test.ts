@@ -150,6 +150,14 @@ test("new logs, misses, runs off plan, and readiness changes since the plan are 
   const weak = request();
   weak.running!.recentRuns.push({ completedAt: at(-1, 7), distanceKm: 8, movingSeconds: 3000, elevationGainM: 90, kind: "easy", feelScore: 2 });
   assert.deepEqual(buildCoachContext(weak, NOW).currentPlan?.changeSignals, ["Run on 2026-05-11 felt weak."]);
+
+  const usuallyWeak = structuredClone(weak);
+  usuallyWeak.running!.recentRuns.forEach((run) => { run.feelScore = 2; });
+  assert.deepEqual(
+    buildCoachContext(usuallyWeak, NOW).currentPlan?.changeSignals,
+    ["Unplanned 8 km run on 2026-05-11."],
+    "weak is this athlete's usual, so the run counts like any other"
+  );
 });
 
 // The plan was made while the pain flag held (recovery needed); with readiness

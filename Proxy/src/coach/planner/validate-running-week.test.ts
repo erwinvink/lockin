@@ -954,7 +954,7 @@ test("general preparation rejects a week under 85% of the reference km and accep
   assert.equal(result.accepted, false);
   const message = result.messages.find((m) => m.includes("below this week's floor"));
   assert.ok(message?.includes("36 km") && message.includes("38.3 km") && message.includes("85%") && message.includes("45 km"), result.messages.join("\n"));
-  assert.ok(message?.includes("a recent run rated feel 1-2 or missing run history; a profile note, a wellness gate and a safety flag cannot"), message);
+  assert.ok(message?.includes("a recent run that felt weaker than usual or missing run history; a profile note, a wellness gate and a safety flag cannot"), message);
 
   const enough: RunningWeek = {
     ...short,

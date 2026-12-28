@@ -1,6 +1,6 @@
 import { round1 } from "./numbers";
 import { contextSeason, FLOOR_PHASES, SEASON_LIMITS } from "./season";
-import type { CoachContext, CoachWellnessDay, RunSummary, Season } from "./types";
+import type { CoachContext, CoachWellnessDay, RunRepetitions, RunSummary, Season } from "./types";
 import { RUNNING_LIMITS } from "./running-limits";
 import { hrvVersusBaseline, latestDayWith, latestHrvDay, WELLNESS_GATE_LIMITS } from "./wellness-gate";
 
@@ -88,6 +88,8 @@ export type TrainingSignals = {
     rpe: number | null;
     feelScore: number | null;
     kind: string | null;
+    /** How fast the work legs were: paceSecPerKm above mixes in the easy ones. */
+    repetitions: RunRepetitions | null;
   } | null;
 };
 
@@ -156,7 +158,8 @@ export function computeTrainingSignals(context: CoachContext, now = new Date()):
           averageHr: lastRun.averageHr ?? null,
           rpe: lastRun.rpe ?? null,
           feelScore: lastRun.feelScore ?? null,
-          kind: lastRun.kind ?? null
+          kind: lastRun.kind ?? null,
+          repetitions: lastRun.repetitions ?? null
         }
       : null
   };

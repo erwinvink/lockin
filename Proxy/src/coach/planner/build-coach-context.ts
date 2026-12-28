@@ -18,6 +18,7 @@ import {
 import { computePeriodization } from "./periodization";
 import { computeReadiness, planBlockStartMs, sortedTrainingLogs } from "./readiness-state";
 import { planBlockContext } from "./plan-block";
+import { withRepetitions } from "./run-repetitions";
 import { preTaperTrainingWeekKm } from "./running-floors";
 import { computeSeason, daysBetween } from "./season";
 import { computeSpeedBlock, timeGoalOf } from "./speed-goal";
@@ -136,7 +137,8 @@ function buildBaseContext(request: CoachRequest, now: Date): CoachContext {
           runningDayOffsets: normalizeFutureDayOffsets(request.running.runningDayOffsets),
           recentRuns: [...request.running.recentRuns]
             .sort((a, b) => new Date(a.completedAt).getTime() - new Date(b.completedAt).getTime())
-            .slice(-30),
+            .slice(-30)
+            .map(withRepetitions),
           weeksToRace: weeksToRace(request.running.raceGoal.raceDate, request.weekStart),
           ...(timeGoal ? { timeGoal } : {}),
           // From the whole history the app sent: the last 30 runs stop short of the weeks before the taper.

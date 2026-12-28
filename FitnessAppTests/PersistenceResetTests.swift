@@ -873,7 +873,7 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertEqual(mondayRun.status, .completed)
         XCTAssertFalse(log.needsConfirmation)
         XCTAssertEqual(log.rpe, 0)
-        XCTAssertEqual(log.feelScore, 3)
+        XCTAssertNil(log.ratedFeel)
         XCTAssertEqual(rank.penaltyPoints, 0, "The miss penalty is refunded exactly")
         XCTAssertEqual(rank.consistencyScore, 40, "Refund restores 30, then normal completion adds 10")
         XCTAssertEqual(rank.streak, 1, "Streak history is not rewritten; completion adds one from the reset")
@@ -907,7 +907,7 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertEqual(plannedRun.status, .completed)
         XCTAssertFalse(pendingLog.needsConfirmation)
         XCTAssertEqual(pendingLog.rpe, 0)
-        XCTAssertEqual(pendingLog.feelScore, 3)
+        XCTAssertNil(pendingLog.ratedFeel)
         XCTAssertEqual(rank.penaltyPoints, 0)
         XCTAssertEqual(rank.consistencyScore, 40, "Garmin completion earns base completion credit immediately")
         XCTAssertEqual(rank.streak, 5)
@@ -1568,7 +1568,7 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertEqual(log.averageHr, 148)
         XCTAssertEqual(log.averagePaceSecPerKm, 374)
         XCTAssertEqual(log.rpe, 0)
-        XCTAssertEqual(log.feelScore, 3)
+        XCTAssertNil(log.ratedFeel, "Nobody rated this run")
         XCTAssertEqual(
             log.completedAt,
             try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 8, hour: 7, minute: 1, second: 33)))
@@ -2162,7 +2162,10 @@ private func garminActivityFixture(
     elevationGainM: Int = 156,
     averageHr: Int = 148,
     averagePaceSecPerKm: Int = 374,
-    name: String = "Utrecht Hardlopen"
+    name: String = "Utrecht Hardlopen",
+    rpe: Int? = nil,
+    feel: Int? = nil,
+    laps: [RunLap]? = nil
 ) -> GarminActivityResponse {
     GarminActivityResponse(
         garminActivityId: id,
@@ -2173,7 +2176,10 @@ private func garminActivityFixture(
         elevationGainM: elevationGainM,
         averageHr: averageHr,
         averagePaceSecPerKm: averagePaceSecPerKm,
-        name: name
+        name: name,
+        rpe: rpe,
+        feel: feel,
+        laps: laps
     )
 }
 
@@ -2188,6 +2194,283 @@ private func plannedRunFixture(scheduledDate: Date, distanceKm: Double, title: S
         runKind: .easy,
         plannedDistanceKm: distanceKm
     )
+}
+
+// MARK: - Garmin rating and laps
+
+extension PersistenceResetTests {
+    private static let runDay = "2026-06-08 07:01:33"
+    private static let laps = [
+        RunLap(kind: "warmup", meters: 1_200, seconds: 470, averageHr: 134),
+        RunLap(kind: "work", meters: 100, seconds: 22.6, averageHr: 156),
+        RunLap(kind: "recover", meters: 100, seconds: 52, averageHr: 150),
+        RunLap(kind: "work", meters: 100, seconds: 24.1, averageHr: 158),
+        RunLap(kind: "cooldown", meters: 1_100, seconds: 480, averageHr: 144)
+    ]
+
+    /// One planned run on 8 June, synced from Garmin as often as the test calls `sync`.
+    private func garminRunFixture() throws -> (run: WorkoutSession, sync: (GarminActivityResponse) throws -> GarminActivityIngest, log: () throws -> RunLog, context: ModelContext) {
+        let container = try ModelContainerFactory.make(inMemory: true)
+        let context = container.mainContext
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
+        let day = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 8, hour: 9)))
+        let run = plannedRunFixture(scheduledDate: day, distanceKm: 12)
+        context.insert(RankState())
+        context.insert(run)
+        try context.save()
+        let sync = { (activity: GarminActivityResponse) in
+            _ = container
+            let logs = try context.fetch(FetchDescriptor<RunLog>())
+            let ingest = try matchGarminActivities([activity], sessions: [run], existingRunLogs: logs, in: context, calendar: calendar)
+            try context.save()
+            return ingest
+        }
+        let log = {
+            let logs = try context.fetch(FetchDescriptor<RunLog>())
+            XCTAssertEqual(logs.count, 1)
+            return try XCTUnwrap(logs.first)
+        }
+        return (run, sync, log, context)
+    }
+
+    func testNewGarminRunBringsItsRatingAndLaps() throws {
+        let fixture = try garminRunFixture()
+
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 8, feel: 2, laps: Self.laps))
+
+        let log = try fixture.log()
+        XCTAssertEqual(log.rpe, 8)
+        XCTAssertEqual(log.feelScore, 2)
+        XCTAssertEqual(log.laps, Self.laps)
+        XCTAssertEqual(fixture.run.status, .completed)
+    }
+
+    /// The athlete often rates the run after the watch already sent it.
+    func testRunAlreadyInTheAppGetsItsGarminRatingAndLapsOnce() throws {
+        let fixture = try garminRunFixture()
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay))
+        XCTAssertEqual(try fixture.log().rpe, 0)
+
+        let rated = garminActivityFixture(startTime: Self.runDay, rpe: 8, feel: 3, laps: Self.laps)
+        let update = try fixture.sync(rated)
+
+        XCTAssertEqual(update, GarminActivityIngest(updatedRuns: 1))
+        XCTAssertTrue(update.hasNews, "The coach must hear about the rating")
+        let log = try fixture.log()
+        XCTAssertEqual(log.rpe, 8)
+        XCTAssertEqual(log.feelScore, 3)
+        XCTAssertEqual(log.laps, Self.laps)
+        XCTAssertEqual(log.sessionId, fixture.run.id)
+        XCTAssertFalse(try fixture.sync(rated).hasNews, "Nothing new, nothing to report")
+    }
+
+    func testStandaloneRunAlreadyInTheAppGetsItsGarminRating() throws {
+        let fixture = try garminRunFixture()
+        let standalone = "2026-06-09 07:01:33"
+        _ = try fixture.sync(garminActivityFixture(startTime: standalone))
+
+        let update = try fixture.sync(garminActivityFixture(startTime: standalone, rpe: 4, feel: 5))
+
+        XCTAssertEqual(update, GarminActivityIngest(updatedRuns: 1))
+        XCTAssertEqual(try fixture.log().rpe, 4)
+        XCTAssertEqual(try fixture.log().feelScore, 5)
+        XCTAssertEqual(try fixture.log().sessionId, RunLog.unattachedSessionId)
+    }
+
+    func testRatingCorrectedInGarminReplacesTheEarlierOne() throws {
+        let fixture = try garminRunFixture()
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 6, feel: 4))
+
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 9, feel: 2))
+
+        XCTAssertEqual(try fixture.log().rpe, 9)
+        XCTAssertEqual(try fixture.log().feelScore, 2)
+    }
+
+    /// The proxy leaves out what it could not read.
+    func testSyncWithoutRatingOrLapsKeepsWhatTheRunHas() throws {
+        let fixture = try garminRunFixture()
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 8, feel: 2, laps: Self.laps))
+
+        let update = try fixture.sync(garminActivityFixture(startTime: Self.runDay))
+
+        XCTAssertEqual(update, GarminActivityIngest())
+        XCTAssertEqual(try fixture.log().rpe, 8)
+        XCTAssertEqual(try fixture.log().feelScore, 2)
+        XCTAssertEqual(try fixture.log().laps, Self.laps)
+    }
+
+    func testRatingChangedInTheAppStaysAfterTheNextSync() throws {
+        let fixture = try garminRunFixture()
+        let rated = garminActivityFixture(startTime: Self.runDay, rpe: 8, feel: 2)
+        _ = try fixture.sync(rated)
+
+        try rateRun(try fixture.log(), rpe: 6, howFelt: 4, session: fixture.run, in: fixture.context)
+        let update = try fixture.sync(rated)
+
+        XCTAssertEqual(update, GarminActivityIngest())
+        XCTAssertEqual(try fixture.log().rpe, 6)
+        XCTAssertEqual(try fixture.log().feelScore, 4)
+    }
+
+    /// Saving a note does not turn Garmin's rating into the athlete's own correction.
+    func testSavingARunWithTheSameRatingKeepsFollowingGarmin() throws {
+        let fixture = try garminRunFixture()
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 8, feel: 2))
+        try rateRun(try fixture.log(), rpe: 8, howFelt: 2, notes: "Cold morning.", session: fixture.run, in: fixture.context)
+
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 7, feel: 3))
+
+        XCTAssertEqual(try fixture.log().rpe, 7)
+        XCTAssertEqual(try fixture.log().feelScore, 3)
+        XCTAssertEqual(try fixture.log().notes, "Cold morning.")
+    }
+
+    func testGarminRatingCountsOverTheManualLogItReplaces() throws {
+        let fixture = try garminRunFixture()
+        fixture.run.status = .completed
+        fixture.run.scoreImpact = 10
+        fixture.context.insert(RunLog(sessionId: fixture.run.id, completedAt: fixture.run.scheduledDate, distanceKm: 11, rpe: 7, feelScore: 4, notes: "Calf tight", source: .manual))
+        try fixture.context.save()
+
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 8, feel: 3))
+
+        let log = try fixture.log()
+        XCTAssertEqual(log.source, .garmin)
+        XCTAssertEqual(log.rpe, 8)
+        XCTAssertEqual(log.feelScore, 3)
+        XCTAssertEqual(log.notes, "Calf tight")
+    }
+
+    /// Garmin's "very weak" is a rating, not a request for an easier session.
+    /// Only choosing it in the app is.
+    func testVeryWeakGarminFeelKeepsTheRunCompleted() throws {
+        let fixture = try garminRunFixture()
+
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 9, feel: 1))
+        let asksDeload = try rateRun(try fixture.log(), rpe: 9, howFelt: 1, notes: "Slept badly.", session: fixture.run, in: fixture.context)
+
+        XCTAssertFalse(asksDeload)
+        XCTAssertEqual(try fixture.log().feelScore, 1)
+        XCTAssertEqual(try fixture.log().notes, "Slept badly.")
+        XCTAssertEqual(fixture.run.status, .completed)
+    }
+
+    /// The same when Garmin shows that a run logged as partly done was a full one.
+    func testVeryWeakGarminFeelGivesACorrectedPartialRunItsFullCredit() throws {
+        let fixture = try garminRunFixture()
+        fixture.run.status = .partial
+        fixture.run.scoreImpact = 5
+        fixture.context.insert(RunLog(sessionId: fixture.run.id, completedAt: fixture.run.scheduledDate, distanceKm: 5, rpe: 7, feelScore: 3, source: .manual))
+        try fixture.context.save()
+
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 5, feel: 1))
+
+        XCTAssertEqual(fixture.run.status, .completed)
+        XCTAssertEqual(fixture.run.scoreImpact, 10)
+    }
+
+    /// The rating screen used to start at the planned effort, and saving stored it.
+    func testSavingAnUnratedRunWithoutChoosingARatingKeepsItUnrated() throws {
+        let fixture = try garminRunFixture()
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay))
+
+        try rateRun(try fixture.log(), rpe: nil, howFelt: nil, notes: "Headwind.", session: fixture.run, in: fixture.context)
+
+        XCTAssertEqual(try fixture.log().rpe, 0)
+        XCTAssertNil(try fixture.log().ratedFeel)
+        XCTAssertEqual(try fixture.log().notes, "Headwind.")
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 8, feel: 3))
+        XCTAssertEqual(try fixture.log().rpe, 8, "Garmin's rating still counts")
+        XCTAssertEqual(try fixture.log().ratedFeel, 3)
+    }
+
+    func testEffortWithoutAFeelLeavesTheFeelUnknown() throws {
+        let fixture = try garminRunFixture()
+
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 8))
+        XCTAssertEqual(try fixture.log().rpe, 8)
+        XCTAssertNil(try fixture.log().ratedFeel)
+
+        try rateRun(try fixture.log(), rpe: 7, howFelt: nil, session: fixture.run, in: fixture.context)
+        XCTAssertEqual(try fixture.log().rpe, 7)
+        XCTAssertNil(try fixture.log().ratedFeel)
+    }
+
+    /// Runs from before this rule all start with feel 3, rated or not.
+    func testOlderUnratedRunCountsAsUnrated() throws {
+        let fixture = try garminRunFixture()
+        let old = RunLog(sessionId: fixture.run.id, completedAt: fixture.run.scheduledDate, distanceKm: 12, feelScore: 3, garminActivityId: "19519498613", source: .garmin)
+        fixture.context.insert(old)
+        XCTAssertNil(old.ratedFeel)
+
+        try rateRun(old, rpe: nil, howFelt: nil, notes: "Headwind.", session: fixture.run, in: fixture.context)
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 8, feel: 3))
+
+        XCTAssertEqual(try fixture.log().rpe, 8)
+        XCTAssertEqual(try fixture.log().ratedFeel, 3)
+    }
+
+    func testEffortAloneDoesNotMakeAnOlderUnratedRunFeelNormal() throws {
+        let fixture = try garminRunFixture()
+        fixture.context.insert(RunLog(sessionId: fixture.run.id, completedAt: fixture.run.scheduledDate, distanceKm: 12, feelScore: 3, garminActivityId: "19519498613", source: .garmin))
+
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 8))
+
+        XCTAssertEqual(try fixture.log().rpe, 8)
+        XCTAssertNil(try fixture.log().ratedFeel)
+    }
+
+    /// Garmin's rating can arrive while the run screen is open. What the
+    /// athlete did not touch there is not theirs to save.
+    func testSavingOnlyANoteKeepsARatingThatArrivedMeanwhile() throws {
+        let fixture = try garminRunFixture()
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 8, feel: 2))
+
+        let asksDeload = try rateRun(try fixture.log(), rpe: nil, howFelt: nil, notes: "Headwind.", session: fixture.run, in: fixture.context)
+
+        XCTAssertFalse(asksDeload)
+        XCTAssertEqual(try fixture.log().rpe, 8)
+        XCTAssertEqual(try fixture.log().ratedFeel, 2)
+        XCTAssertEqual(try fixture.log().notes, "Headwind.")
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 7, feel: 3))
+        XCTAssertEqual(try fixture.log().rpe, 7, "Garmin's rating still counts")
+    }
+
+    func testChangingOnlyTheEffortKeepsTheFeel() throws {
+        let fixture = try garminRunFixture()
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 8, feel: 2))
+
+        try rateRun(try fixture.log(), rpe: 6, howFelt: nil, session: fixture.run, in: fixture.context)
+
+        XCTAssertEqual(try fixture.log().rpe, 6)
+        XCTAssertEqual(try fixture.log().ratedFeel, 2)
+    }
+
+    func testRepetitionLapsAreTheWorkLegsOfAStructuredRun() {
+        let repetitions = repetitionLaps(Self.laps, plannedKind: .intervals)
+        XCTAssertEqual(repetitions, [Self.laps[1], Self.laps[3]])
+        // 46.7 s over 200 m; the whole run averages far slower.
+        XCTAssertEqual(averagePaceSecPerKm(of: repetitions), 234)
+        XCTAssertEqual(averagePaceSecPerKm(of: [Self.laps[1]]), 226)
+        XCTAssertEqual(averagePaceSecPerKm(of: []), 0)
+
+        XCTAssertEqual(repetitionLaps([], plannedKind: .intervals), [])
+        XCTAssertEqual(
+            repetitionLaps([RunLap(kind: "work", meters: 8_000, seconds: 3_100, averageHr: 141)], plannedKind: .tempo), [],
+            "A run in one block has no repetitions"
+        )
+    }
+
+    /// The watch names the easy running and the strides of an easy run "work" too.
+    func testOnlyQualityRunsHaveRepetitions() {
+        for kind in RunKind.allCases {
+            let expected = [.tempo, .intervals, .hills].contains(kind) ? 2 : 0
+            XCTAssertEqual(repetitionLaps(Self.laps, plannedKind: kind).count, expected, kind.rawValue)
+        }
+        XCTAssertEqual(repetitionLaps(Self.laps, plannedKind: nil).count, 2, "The athlete's own workout, outside the plan")
+    }
 }
 
 // MARK: - Bug audit 2026-10 regressions

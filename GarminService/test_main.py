@@ -11,6 +11,7 @@ state), covering the subtle paths:
 - per-metric "no data" (404) vs "fetch failed" -> unavailableMetrics
 - idempotent /workouts/push via lockin:<sessionId> description tags
 - two-request MFA connect that resumes the pending login
+- /activities adds each run's rating and legs, without ever losing the list
 """
 
 import time
@@ -54,6 +55,7 @@ def _fresh_state(monkeypatch, tmp_path):
     main.last_errors.clear()
     main._login_failed_ats.clear()
     main._pending_mfa.clear()
+    main._run_details.clear()
     monkeypatch.setattr(main, "Garmin", _NoNetworkGarmin)
 
 
@@ -85,6 +87,15 @@ class FakeGarmin:
 
     def get_rhr_day(self, iso):
         return self._do("get_rhr_day", iso)
+
+    def get_activities_by_date(self, start, end):
+        return self._do("get_activities_by_date", start, end)
+
+    def get_activity(self, activity_id):
+        return self._do("get_activity", activity_id)
+
+    def get_activity_splits(self, activity_id):
+        return self._do("get_activity_splits", activity_id)
 
     def delete_workout(self, workout_id):
         return self._do("delete_workout", workout_id)
@@ -572,6 +583,15 @@ def test_wellness_single_failure_marks_only_that_metric_unavailable(monkeypatch)
     assert "unavailableMetrics" not in rows[1]
 
 
+def test_wellness_rejected_session_marks_the_metric_and_keeps_the_day(monkeypatch):
+    fake = FakeGarmin(get_sleep_data=_raise(GarminConnectAuthenticationError("Authentication failed")))
+    monkeypatch.setattr(main, "_client", fake)
+
+    rows = client.get("/wellness", params={"days": 1}).json()
+
+    assert [row["unavailableMetrics"] for row in rows] == [["sleepScore", "sleepSeconds", "restingHr"]]
+
+
 def test_wellness_unexpected_errors_and_range_failures_are_unavailable(monkeypatch):
     fake = FakeGarmin(
         get_body_battery=_raise(GarminConnectConnectionError("Connection error: read timed out")),
@@ -587,6 +607,176 @@ def test_wellness_unexpected_errors_and_range_failures_are_unavailable(monkeypat
     # RHR still comes through via the sleep payload, so it is not flagged.
     assert rows[0]["restingHr"] == 51
     assert rows[0]["unavailableMetrics"] == ["hrvStatus", "hrvMs", "bodyBattery"]
+
+
+# ---------------------------------------------------------------------------
+# /activities: the athlete's rating and the legs of each run
+# ---------------------------------------------------------------------------
+
+
+def _listed_run(activity_id, days_ago=0):
+    """One activity-list item. The list has no rating and no laps."""
+    day = date.today() - timedelta(days=days_ago)
+    return {
+        "activityId": activity_id,
+        "activityName": "Repetitions",
+        "startTimeLocal": f"{day.isoformat()} 07:00:00",
+        "activityType": {"typeId": 1, "typeKey": "running"},
+        "distance": 3500.0,
+        "movingDuration": 1400.0,
+    }
+
+
+def _rated(rpe, feel):
+    return {"summaryDTO": {"directWorkoutRpe": rpe, "directWorkoutFeel": feel}}
+
+
+_ONE_REPETITION = {
+    "lapDTOs": [
+        {"intensityType": "ACTIVE", "wktStepIndex": 1, "distance": 100.0, "duration": 22.0, "averageHR": 150.0}
+    ]
+}
+_ONE_LEG = [{"kind": "work", "meters": 100, "seconds": 22.0, "averageHr": 150}]
+
+
+def _garmin_with_runs(*runs, **behaviors):
+    return FakeGarmin(**{
+        "get_activities_by_date": lambda _start, _end: list(runs),
+        "get_activity": lambda _id: _rated(80, 50),
+        "get_activity_splits": lambda _id: _ONE_REPETITION,
+        **behaviors,
+    })
+
+
+def _detail_calls(fake):
+    return [call for call in fake.calls if call[0] != "get_activities_by_date"]
+
+
+def test_activities_carry_the_athletes_rating_and_the_legs(monkeypatch):
+    monkeypatch.setattr(main, "_client", _garmin_with_runs(_listed_run(1)))
+
+    runs = client.get("/activities").json()
+
+    assert [(run["rpe"], run["feel"], run["laps"]) for run in runs] == [(8, 3, _ONE_LEG)]
+
+
+def test_an_unrated_free_run_has_no_rating_and_no_laps_at_all(monkeypatch):
+    fake = _garmin_with_runs(_listed_run(1), get_activity=lambda _id: {"summaryDTO": {}}, get_activity_splits=lambda _id: {"lapDTOs": []})
+    monkeypatch.setattr(main, "_client", fake)
+
+    run = client.get("/activities").json()[0]
+
+    assert run["distanceKm"] == 3.5
+    assert not {"rpe", "feel", "laps"} & run.keys()
+
+
+def test_a_failed_detail_call_costs_only_that_detail(monkeypatch):
+    def splits(activity_id):
+        if activity_id == "2":
+            raise GarminConnectConnectionError("API Error 500 - broken activity")
+        return _ONE_REPETITION
+
+    monkeypatch.setattr(main, "_client", _garmin_with_runs(_listed_run(2), _listed_run(1, days_ago=1), get_activity_splits=splits))
+
+    runs = client.get("/activities").json()
+
+    assert [(run["garminActivityId"], run["rpe"], run.get("laps")) for run in runs] == [("2", 8, None), ("1", 8, _ONE_LEG)]
+
+
+def test_a_second_sync_only_asks_again_for_the_rating_of_recent_runs(monkeypatch):
+    # Laps never change; a rating is often added or corrected after the run.
+    rating = {"value": _rated(None, None)}
+    fake = _garmin_with_runs(_listed_run(2), _listed_run(1, days_ago=20), get_activity=lambda _id: rating["value"])
+    monkeypatch.setattr(main, "_client", fake)
+    client.get("/activities", params={"days": 90})
+    fake.calls.clear()
+    rating["value"] = _rated(80, 25)
+
+    runs = client.get("/activities", params={"days": 90}).json()
+
+    assert _detail_calls(fake) == [("get_activity", "2")]
+    assert [(run["garminActivityId"], run.get("rpe"), run.get("feel"), run["laps"]) for run in runs] == [
+        ("2", 8, 2, _ONE_LEG),
+        ("1", None, None, _ONE_LEG),
+    ]
+
+
+def test_a_failed_second_read_keeps_the_rating_we_had(monkeypatch):
+    fake = _garmin_with_runs(_listed_run(1))
+    monkeypatch.setattr(main, "_client", fake)
+    client.get("/activities")
+    fake.behaviors["get_activity"] = _raise(GarminConnectConnectionError("API Error 503 - Garmin is down"))
+
+    assert client.get("/activities").json()[0]["rpe"] == 8
+
+
+def test_throttling_stops_the_detail_calls_but_keeps_every_run(monkeypatch):
+    fake = _garmin_with_runs(
+        _listed_run(3), _listed_run(2, days_ago=1), _listed_run(1, days_ago=2),
+        get_activity=_raise(GarminConnectTooManyRequestsError("Rate limit exceeded: API Error 429")),
+    )
+    monkeypatch.setattr(main, "_client", fake)
+
+    runs = client.get("/activities").json()
+
+    assert [run["garminActivityId"] for run in runs] == ["3", "2", "1"]
+    assert fake.calls[-1] == ("get_activity", "3")
+
+
+def test_a_rejected_session_stops_the_detail_calls_but_keeps_every_run(monkeypatch):
+    # Every further call would fail too, and each one makes the library try a
+    # token refresh first.
+    fake = _garmin_with_runs(
+        _listed_run(2), _listed_run(1, days_ago=1),
+        get_activity=_raise(GarminConnectAuthenticationError("Authentication failed")),
+    )
+    monkeypatch.setattr(main, "_client", fake)
+
+    runs = client.get("/activities").json()
+
+    assert [run["garminActivityId"] for run in runs] == ["2", "1"]
+    assert _detail_calls(fake) == [("get_activity", "2")]
+
+
+def test_legs_garmin_did_not_have_yet_are_read_again_while_the_run_is_recent(monkeypatch):
+    splits = {"value": {"lapDTOs": []}}
+    fake = _garmin_with_runs(_listed_run(2), _listed_run(1, days_ago=20), get_activity_splits=lambda _id: splits["value"])
+    monkeypatch.setattr(main, "_client", fake)
+    client.get("/activities", params={"days": 90})
+    splits["value"] = _ONE_REPETITION
+
+    runs = client.get("/activities", params={"days": 90}).json()
+
+    assert [run.get("laps") for run in runs] == [_ONE_LEG, None]
+
+
+def test_old_runs_are_listed_without_asking_for_their_details(monkeypatch):
+    fake = _garmin_with_runs(_listed_run(2, days_ago=41), _listed_run(1, days_ago=60))
+    monkeypatch.setattr(main, "_client", fake)
+
+    runs = client.get("/activities", params={"days": 90}).json()
+
+    assert [("rpe" in run, "laps" in run) for run in runs] == [(True, True), (False, False)]
+    assert {call[1] for call in _detail_calls(fake)} == {"2"}
+
+
+def test_a_slow_garmin_keeps_the_list_and_the_next_sync_adds_the_rest(monkeypatch):
+    monkeypatch.setattr(main, "_client", _garmin_with_runs(_listed_run(1)))
+    with monkeypatch.context() as slow:
+        slow.setattr(main, "_RUN_DETAIL_SECONDS", -1.0)
+        assert "rpe" not in client.get("/activities").json()[0]
+
+    assert client.get("/activities").json()[0]["rpe"] == 8
+
+
+def test_disconnect_forgets_the_run_details(monkeypatch):
+    monkeypatch.setattr(main, "_client", _garmin_with_runs(_listed_run(1)))
+    client.get("/activities")
+    assert main._run_details
+
+    client.post("/disconnect", json={"userId": ""})
+
+    assert not main._run_details
 
 
 # ---------------------------------------------------------------------------

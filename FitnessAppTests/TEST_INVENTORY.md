@@ -168,6 +168,18 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testGarminSnapshotResponseDecodesTruncatedWellness`
   - Confirms a throttling-truncated wellness list still decodes; missing days stay missing.
 
+- `testGarminActivityDecodesTheRatingAndLaps`
+  - Verifies a run decodes with Garmin's effort, feel and laps, and that all three stay unknown when the keys are missing.
+
+- `testMakeCoachRequestSendsTheLapsOfAStructuredRunAndOnlyRealRatings`
+  - Verifies the coach request carries the laps of a structured run, and never an effort or feel the athlete did not give.
+
+- `testMakeCoachRequestSendsLapsOnlyForRunsWithRepetitions`
+  - Verifies each run is judged by the planned run it was matched to, also with several runs on one day: an easy run with strides sends no laps, repetitions go with their planned target, a workout outside the plan has none.
+
+- `testNewTrainingIsSentAfterTheRequestThatIsStillRunning`, `testNewTrainingIsNotSentForAProfileThatIsGone`, `testNewTrainingThatDidNotArriveIsSentAgainAtTheNextOpen`
+  - Verify new Garmin training reaches the coach server after a request that is still running, not when the athlete erased everything meanwhile, and again at the next app open when the server did not answer. `CoachServerStub` stands in for the server.
+
 - `testGarminPushWorkoutsBuildsSidecarPayloadFromPlannedRunningSessions`
   - Verifies planned running sessions convert to the sidecar push payload (title, date, kind, distance, duration, target, notes).
 
@@ -314,6 +326,15 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testMatchGarminActivitiesClaimsEachSessionOnceAndSkipsNonRunningTypes`
   - Confirms each session is claimed by at most one activity and non-running activity types are skipped.
 
+- Garmin rating and laps
+  - `testNewGarminRunBringsItsRatingAndLaps`, `testRunAlreadyInTheAppGetsItsGarminRatingAndLapsOnce`, `testStandaloneRunAlreadyInTheAppGetsItsGarminRating`: a new run brings them, a run that was already there gets them on the next sync, and only that counts as news.
+  - `testRatingCorrectedInGarminReplacesTheEarlierOne`, `testSyncWithoutRatingOrLapsKeepsWhatTheRunHas`: a correction in Garmin follows, a missing key changes nothing.
+  - `testRatingChangedInTheAppStaysAfterTheNextSync`, `testSavingARunWithTheSameRatingKeepsFollowingGarmin`, `testGarminRatingCountsOverTheManualLogItReplaces`: Garmin's rating counts until the athlete changes it in the app.
+  - `testSavingOnlyANoteKeepsARatingThatArrivedMeanwhile`, `testChangingOnlyTheEffortKeepsTheFeel`: saving the run screen only changes what the athlete touched.
+  - `testVeryWeakGarminFeelKeepsTheRunCompleted`, `testVeryWeakGarminFeelGivesACorrectedPartialRunItsFullCredit`: only "very weak" chosen in the app turns a session into a deload.
+  - `testSavingAnUnratedRunWithoutChoosingARatingKeepsItUnrated`, `testEffortWithoutAFeelLeavesTheFeelUnknown`, `testOlderUnratedRunCountsAsUnrated`, `testEffortAloneDoesNotMakeAnOlderUnratedRunFeelNormal`: the app never makes up a rating.
+  - `testRepetitionLapsAreTheWorkLegsOfAStructuredRun`, `testOnlyQualityRunsHaveRepetitions`: which laps count as repetitions.
+
 - `testZeroBaselineThreeWeekJourneyWithMissesAndCompletedDaysUpdatesRewards`
   - Creates a zero-baseline `ZeroPlan` profile.
   - Sets custom goals 3 weeks in advance.
@@ -399,6 +420,11 @@ This file is the durable human-readable test list for the lockin app. It records
   - Launches with the seeded two-week activity fixture.
   - Verifies the seeded Garmin run does not render a feedback button.
   - Verifies Log history, the future workout preview, Progress readiness and running volume (longest run), and the coach read headline plus last-updated timestamp.
+
+- `testFinishedRunShowsItsGarminRatingAndRepetitions`
+  - Launches with the seeded 5K goal and opens a finished interval run from Log.
+  - Verifies the repetitions with their time and pace, their average, and the effort and feel that came from Garmin.
+  - Opens a run nobody rated and verifies the screen suggests no rating.
 
 - `testCoachChatAnswersSixConnectedQuestionsWithSeededTrainingData`
   - Skipped unless a local proxy answers `/health` (set `TEST_RUNNER_COACH_PROXY_ENDPOINT` to point at another port).

@@ -307,6 +307,17 @@ test("summarizes the most recent run with computed pace", () => {
   assert.equal(signals.lastRun.paceSecPerKm, 360);
   assert.equal(signals.lastRun.averageHr, 148);
   assert.equal(signals.lastRun.feelScore, 4);
+  assert.equal(signals.lastRun.repetitions, null);
+});
+
+test("the last run brings its repetitions, which its average pace hides", () => {
+  const repetitions: RunSummary["repetitions"] = {
+    meters: [400, 400], seconds: [100, 96], paceSecPerKm: [250, 240], averagePaceSecPerKm: 245, averageHr: 162, averageRecovery: { meters: 200, seconds: 90 }, plannedTarget: null
+  };
+
+  const signals = computeTrainingSignals(baseContext({ recentRuns: [run("2026-06-10T07:00:00Z", { repetitions })] }), NOW);
+
+  assert.deepEqual(signals?.lastRun?.repetitions, repetitions);
 });
 
 function run(completedAt: string, overrides: Partial<RunSummary> = {}): RunSummary {

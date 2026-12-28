@@ -8,6 +8,7 @@ or outright garbage; mapping never raises and degrades to 0/"" defaults.
 
 import hashlib
 import json
+import math
 import re
 from typing import Any
 
@@ -82,17 +83,15 @@ def _dig(obj: Any, *path: Any) -> Any:
 
 
 def _num(value: Any) -> float | None:
-    """Numeric value or None. Bools and non-numeric strings are rejected."""
-    if isinstance(value, bool):
+    """Numeric value or None. Bools, non-numeric strings and numbers that are
+    not finite are rejected: JSON has no NaN, so one would break the answer."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
         return None
-    if isinstance(value, (int, float)):
-        return float(value)
-    if isinstance(value, str):
-        try:
-            return float(value)
-        except ValueError:
-            return None
-    return None
+    try:
+        number = float(value)
+    except (ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) else None
 
 
 def _int(value: Any, default: int = 0) -> int:
@@ -299,6 +298,63 @@ def running_activity(activity_json: Any) -> dict[str, Any] | None:
         "averagePaceSecPerKm": pace,
         "name": _str(activity_json.get("activityName")),
     }
+
+
+def run_rating(activity_detail_json: Any) -> dict[str, int]:
+    """How the athlete rated the run in Garmin: `rpe` 1-10 and `feel` 1 (very
+    weak) to 5 (very strong). Only get_activity has it, the activity list does
+    not. Garmin stores effort x 10 and feel as 0/25/50/75/100. What the athlete
+    did not rate is left out: feel 0 is a real answer (very weak), so a missing
+    value must never become one."""
+    rpe = _num(_dig(activity_detail_json, "summaryDTO", "directWorkoutRpe"))
+    feel = _num(_dig(activity_detail_json, "summaryDTO", "directWorkoutFeel"))
+    rating: dict[str, int] = {}
+    if rpe is not None and 1 <= round(rpe / 10) <= 10:
+        rating["rpe"] = round(rpe / 10)
+    if feel is not None and 0 <= feel <= 100:
+        rating["feel"] = round(feel / 25) + 1
+    return rating
+
+
+# Garmin's intensityType -> the step kinds Lockin uses (the proxy's RunStep).
+_LAP_KINDS = {
+    "WARMUP": "warmup",
+    "ACTIVE": "work",
+    "INTERVAL": "work",
+    "RECOVERY": "recover",
+    "REST": "recover",
+    "COOLDOWN": "cooldown",
+}
+
+
+def run_laps(splits_json: Any) -> list[dict[str, Any]]:
+    """The legs of a structured workout as the watch recorded them, in order
+    (get_activity_splits). Auto Lap cuts a long leg every kilometre: laps that
+    follow each other with the same workout step are one leg. A run without a
+    workout only has those kilometre splits (no step index), so it has no legs."""
+    laps = _dig(splits_json, "lapDTOs")
+    legs: list[dict[str, Any]] = []
+    previous_step = None
+    for lap in laps if isinstance(laps, list) else []:
+        step = _dig(lap, "wktStepIndex")
+        kind = _LAP_KINDS.get(_str(_dig(lap, "intensityType")).upper())
+        seconds = _num(_dig(lap, "duration")) or 0.0
+        if step is None or kind is None or seconds <= 0:
+            continue
+        meters = _num(_dig(lap, "distance")) or 0.0
+        hr = _num(_dig(lap, "averageHR")) or 0.0
+        if legs and step == previous_step:
+            leg = legs[-1]
+            leg["averageHr"] = (leg["averageHr"] * leg["seconds"] + hr * seconds) / (leg["seconds"] + seconds)
+            leg["meters"] += meters
+            leg["seconds"] += seconds
+        else:
+            legs.append({"kind": kind, "meters": meters, "seconds": seconds, "averageHr": hr})
+        previous_step = step
+    return [
+        {**leg, "meters": round(leg["meters"]), "seconds": round(leg["seconds"], 1), "averageHr": round(leg["averageHr"])}
+        for leg in legs
+    ]
 
 
 # ---------------------------------------------------------------------------
