@@ -1817,7 +1817,7 @@ private func runStepEffort(_ step: RunStep, in session: WorkoutSession) -> Strin
 /// The coach only gets the laps of a run that has some.
 func repetitionLaps(_ laps: [RunLap], plannedKind: RunKind?) -> [RunLap] {
     guard plannedKind?.isQuality ?? true else { return [] }
-    let work = laps.filter { $0.kind == "work" && $0.meters > 0 && $0.seconds > 0 }
+    let work = laps.filter(\.isRepetition)
     return work.count < laps.count ? work : []
 }
 

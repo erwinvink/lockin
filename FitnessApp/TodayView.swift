@@ -17,6 +17,7 @@ struct TodayView: View {
     var profile: UserProfile
     @State private var loggingSession: WorkoutSession?
     @State private var loggingRun: WorkoutSession?
+    @State private var openRun: RunLog?
     @State private var pendingLoggingSessionID: UUID?
     @State private var previewSession: WorkoutSession?
     @State private var workoutCardResetID = UUID()
@@ -127,6 +128,9 @@ struct TodayView: View {
             }
             .sheet(item: $loggingRun) { session in
                 LogRunView(mode: .log(session), profile: profile)
+            }
+            .sheet(item: $openRun) { log in
+                LogRunView(mode: .rate(log, sessions.first { $0.id == log.sessionId }), profile: profile)
             }
             .sheet(item: $previewSession) { session in
                 FutureWorkoutPreviewSheet(
@@ -251,12 +255,15 @@ struct TodayView: View {
                     .buttonStyle(PrimaryActionButtonStyle())
             }
         } else if futureSession != nil {
-            Text(finishedToday
-                ? "Today's session is logged. The coach updates its read from it."
-                : "Nothing to log today. Sessions open in Log on their day.")
-                .font(.lockinBody)
-                .foregroundStyle(AppTheme.bodyText)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 16) {
+                Text(finishedToday
+                    ? "Today's session is logged. The coach updates its read from it."
+                    : "Nothing to log today. Sessions open in Log on their day.")
+                    .font(.lockinBody)
+                    .foregroundStyle(AppTheme.bodyText)
+                    .fixedSize(horizontal: false, vertical: true)
+                finishedRepetitions
+            }
         } else {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
@@ -273,7 +280,20 @@ struct TodayView: View {
                     Button("See progress") { openTab(.progress) }
                         .buttonStyle(SecondaryActionButtonStyle())
                 }
+                finishedRepetitions
             }
+        }
+    }
+
+    /// The repetitions of the run that was finished today; the card opens the run.
+    @ViewBuilder
+    private var finishedRepetitions: some View {
+        if let run = finishedRepetitionRun(from: sessions, runLogs: runLogs, now: today) {
+            Button { openRun = run.log } label: {
+                RepetitionsCard(laps: run.log.laps, session: run.session, isSummary: true)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
     }
 

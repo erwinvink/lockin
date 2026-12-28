@@ -338,6 +338,17 @@ This file is the durable human-readable test list for the lockin app. It records
   - `testSavingAnUnratedRunWithoutChoosingARatingKeepsItUnrated`, `testEffortWithoutAFeelLeavesTheFeelUnknown`, `testOlderUnratedRunCountsAsUnrated`, `testEffortAloneDoesNotMakeAnOlderUnratedRunFeelNormal`: the app never makes up a rating.
   - `testRepetitionLapsAreTheWorkLegsOfAStructuredRun`, `testOnlyQualityRunsHaveRepetitions`: which laps count as repetitions.
 
+- The picture of a run with repetitions (`RunRidge`)
+  - `testRidgeRaisesAFasterRepetitionHigher`, `testRidgeKeepsASmallDifferenceSmall`: a summit is as high as the repetition was fast, and a few seconds never look like a cliff.
+  - `testRidgePutsTheJogBetweenTwoRepetitionsInTheValley`, `testRidgeKeepsAStandingRestInThePicture`, `testRidgeDrawsNoValleyWhereNoJogWasRecorded`: the valleys show what happened between two repetitions.
+  - `testRidgeDrawsThePlannedPaceBetweenTheRepetitionsThatMissedIt`, `testRidgeKeepsAPlannedPaceNobodyReachedInThePicture`: the planned pace runs at its own height, also when nobody reached it.
+  - `testRidgeOfOneBlockHasALevelTop`, `testRidgeNeedsARepetition`: one block is a plateau, and a run without repetitions has no picture.
+  - `testRepetitionsHeadlineNamesWhatTheRunWasAbout`, `testRepetitionsPlannedOnHeartRateShowTheHeartRateThatWasRun`: the average pace, the time for a 5K test, and the heart rate where the plan asked for one.
+  - `testRepetitionsAreComparedWithThePlannedPaceInWords`, `testAFewSecondsPerKilometreStillMeetThePlannedPace`: how many repetitions met the plan, were faster or slower.
+  - `testTheTimeOfAShortRepetitionHasTenths`: tenths below a minute, with the region's decimal sign.
+  - `testTodayShowsTheRepetitionsOfTheRunThatWasFinishedToday`: only a finished run of today with repetitions goes on Today.
+  - `testTheWatchGivesTheTimeOfAFiveKTest`: one timed block of 5 km fills in the test's time; other runs do not.
+
 - `testZeroBaselineThreeWeekJourneyWithMissesAndCompletedDaysUpdatesRewards`
   - Creates a zero-baseline `ZeroPlan` profile.
   - Sets custom goals 3 weeks in advance.
@@ -432,8 +443,12 @@ This file is the durable human-readable test list for the lockin app. It records
 
 - `testFinishedRunShowsItsGarminRatingAndRepetitions`
   - Launches with the seeded 5K goal and opens a finished interval run from Log.
-  - Verifies the repetitions with their time and pace, their average, and the effort and feel that came from Garmin.
+  - Verifies the repetitions with their time and pace, their average against the plan, and the effort and feel that came from Garmin.
   - Opens a run nobody rated and verifies the screen suggests no rating.
+
+- `testTodayShowsTheRepetitionsOfTheRunThatWasJustFinished`
+  - Launches with the sprints finished today.
+  - Verifies Today shows their picture with the average against the plan, and that a tap opens the run with every repetition.
 
 - `testCoachChatAnswersSixConnectedQuestionsWithSeededTrainingData`
   - Skipped unless a local proxy answers `/health` (set `TEST_RUNNER_COACH_PROXY_ENDPOINT` to point at another port).

@@ -351,10 +351,14 @@ struct LogRunView: View {
                 if case .rate(let log, let session) = mode {
                     RunSourceLine(log: log)
                     MatchedPlanSign(session: session)
-                    RunStatsGrid(log: log)
-                    let repetitions = repetitionLaps(log.laps, plannedKind: session?.runKind)
-                    if !repetitions.isEmpty {
-                        RepetitionsSection(laps: repetitions, session: session)
+                    if repetitionLaps(log.laps, plannedKind: session?.runKind).isEmpty {
+                        RunStatsGrid(log: log)
+                    } else {
+                        RepetitionsCard(laps: log.laps, session: session)
+                        VStack(alignment: .leading, spacing: 10) {
+                            ScaleHeading(title: "Whole run", valueText: "")
+                            RunStatsGrid(log: log)
+                        }
                     }
                 } else if let session {
                     LogSessionHeader(
@@ -431,14 +435,17 @@ struct LogRunView: View {
         .presentationBackground(AppTheme.background)
     }
 
-    /// Reopening a logged test shows the time saved for that day.
+    /// The time saved for that day, or else what the watch measured over the
+    /// timed 5 km. It only counts once it is saved.
     private func prefillTestTime() {
-        guard testTimeText.isEmpty, asksTestTime, case .rate(let log, _) = mode,
-              let goal = raceGoals.first, goal.distanceKm == 5, goal.currentSeconds > 0,
-              let measuredAt = goal.currentMeasuredAt,
-              Calendar.current.isDate(measuredAt, inSameDayAs: log.completedAt)
-        else { return }
-        testTimeText = format(seconds: goal.currentSeconds)
+        guard testTimeText.isEmpty, asksTestTime, case .rate(let log, _) = mode else { return }
+        if let goal = raceGoals.first, goal.distanceKm == 5, goal.currentSeconds > 0,
+           let measuredAt = goal.currentMeasuredAt,
+           Calendar.current.isDate(measuredAt, inSameDayAs: log.completedAt) {
+            testTimeText = format(seconds: goal.currentSeconds)
+        } else if let measured = timedFiveKSeconds(of: log.laps) {
+            testTimeText = format(seconds: measured)
+        }
     }
 
     private func runField(
@@ -657,75 +664,6 @@ private struct RunStatsGrid: View {
         return hours > 0
             ? "\(hours):" + String(format: "%02d:%02d", minutes, rest)
             : "\(minutes):" + String(format: "%02d", rest)
-    }
-}
-
-/// What the athlete ran per repetition. The run's own pace mixes in the
-/// warm-up, the jogs and the cool-down, so it says nothing about these.
-private struct RepetitionsSection: View {
-    var laps: [RunLap]
-    var session: WorkoutSession?
-
-    private var averageText: String {
-        "\(runPaceText(secondsPerKm: averagePaceSecPerKm(of: laps))) on average"
-    }
-
-    private var noteText: String? {
-        var parts: [String] = []
-        if let planned = session.flatMap(runTargetRangeText(session:)) {
-            parts.append("Planned: \(planned).")
-        }
-        if laps.reduce(0, { $0 + $1.meters }) < 300 * laps.count {
-            parts.append("GPS is less exact over short repetitions, so look at the average.")
-        }
-        return parts.isEmpty ? nil : parts.joined(separator: " ")
-    }
-
-    private func distanceText(_ lap: RunLap) -> String {
-        lap.meters >= 1_000 ? runDistanceText(km: Double(lap.meters) / 1_000) : "\(lap.meters) m"
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ScaleHeading(title: laps.count > 1 ? "Repetitions" : "Main block", valueText: laps.count > 1 ? averageText : "")
-
-            VStack(spacing: 0) {
-                ForEach(Array(laps.enumerated()), id: \.offset) { index, lap in
-                    let distance = distanceText(lap)
-                    let time = format(seconds: Int(lap.seconds.rounded()))
-                    let pace = runPaceText(secondsPerKm: averagePaceSecPerKm(of: [lap]))
-                    if index > 0 {
-                        Hairline()
-                    }
-                    HStack(spacing: 12) {
-                        if laps.count > 1 {
-                            Text("\(index + 1)")
-                                .foregroundStyle(AppTheme.muted)
-                                .frame(minWidth: 18, alignment: .leading)
-                        }
-                        Text(distance)
-                        Spacer(minLength: 8)
-                        Text(time)
-                            .fontWeight(.bold)
-                        Text(pace)
-                            .foregroundStyle(AppTheme.muted)
-                            .frame(minWidth: 76, alignment: .trailing)
-                    }
-                    .font(.trail(16, .medium, relativeTo: .body).monospacedDigit())
-                    .foregroundStyle(AppTheme.text)
-                    .frame(minHeight: 40)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityAddTraits(.isStaticText)
-                    .accessibilityLabel(laps.count > 1 ? "Repetition \(index + 1), \(distance), \(time), \(pace)" : "\(distance), \(time), \(pace)")
-                }
-            }
-            .padding(.horizontal, 14)
-            .card(padding: 0)
-
-            if let noteText {
-                NoteText(noteText)
-            }
-        }
     }
 }
 

@@ -451,4 +451,204 @@ extension TrainingEngineTests {
         XCTAssertEqual(plan.sessions.count, 1)
         XCTAssertEqual(plan.sessions.map { Calendar.current.component(.weekday, from: $0.date) }, [TrainingWeekday.wednesday.calendarWeekday])
     }
+
+    // MARK: The picture of a run with repetitions
+
+    private func lap(_ kind: String, _ meters: Int, _ seconds: Double) -> RunLap {
+        RunLap(kind: kind, meters: meters, seconds: seconds, averageHr: 0)
+    }
+
+    func testRidgeRaisesAFasterRepetitionHigher() throws {
+        let ridge = try XCTUnwrap(RunRidge(laps: [
+            lap("warmup", 1_500, 630),
+            lap("work", 100, 24), lap("recover", 150, 75),
+            lap("work", 100, 27), lap("recover", 150, 75),
+            lap("work", 100, 22),
+            lap("cooldown", 900, 400)
+        ]))
+
+        XCTAssertEqual(ridge.summits.count, 3)
+        XCTAssertEqual(ridge.fastest, 2)
+        XCTAssertEqual(ridge.summits[2].height, 1, accuracy: 0.001)
+        XCTAssertGreaterThan(ridge.summits[2].height, ridge.summits[0].height)
+        XCTAssertGreaterThan(ridge.summits[0].height, ridge.summits[1].height)
+        XCTAssertEqual(ridge.summits.map(\.x), ridge.summits.map(\.x).sorted())
+        XCTAssertTrue(ridge.line.allSatisfy { (0...1).contains($0.x) && (0...1).contains($0.height) })
+    }
+
+    func testRidgePutsTheJogBetweenTwoRepetitionsInTheValley() throws {
+        let ridge = try XCTUnwrap(RunRidge(laps: [
+            lap("work", 400, 100), lap("recover", 200, 80),
+            lap("work", 400, 100), lap("recover", 200, 110),
+            lap("work", 400, 100)
+        ]))
+        func valley(after index: Int) -> Double? {
+            ridge.line.first { ridge.summits[index].x < $0.x && $0.x < ridge.summits[index + 1].x }?.height
+        }
+        let quickJog = try XCTUnwrap(valley(after: 0))
+        let slowJog = try XCTUnwrap(valley(after: 1))
+
+        XCTAssertLessThan(quickJog, 1)
+        XCTAssertLessThan(slowJog, quickJog)
+    }
+
+    func testRidgeKeepsAStandingRestInThePicture() throws {
+        let ridge = try XCTUnwrap(RunRidge(laps: [
+            lap("warmup", 1_500, 600), lap("work", 400, 100), lap("recover", 0, 60), lap("work", 400, 100)
+        ]))
+        let valley = try XCTUnwrap(ridge.line.first { ridge.summits[0].x < $0.x && $0.x < ridge.summits[1].x })
+
+        XCTAssertGreaterThan(valley.height, 0)
+        XCTAssertLessThan(valley.height, ridge.line[0].height + 0.001)
+    }
+
+    func testRidgeDrawsNoValleyWhereNoJogWasRecorded() throws {
+        let ridge = try XCTUnwrap(RunRidge(laps: [
+            lap("warmup", 1_500, 600), lap("work", 1_000, 250), lap("work", 1_000, 245)
+        ]))
+
+        XCTAssertFalse(ridge.line.contains { ridge.summits[0].x < $0.x && $0.x < ridge.summits[1].x })
+    }
+
+    func testRidgeKeepsASmallDifferenceSmall() throws {
+        // 4:11 and 4:24 per km, with nothing slower to compare them with.
+        let ridge = try XCTUnwrap(RunRidge(laps: [lap("work", 1_000, 251), lap("work", 1_000, 264)]))
+
+        XCTAssertGreaterThan(ridge.summits[1].height, 0.85)
+        XCTAssertLessThan(ridge.summits[1].height, 1)
+    }
+
+    func testRidgeDrawsThePlannedPaceBetweenTheRepetitionsThatMissedIt() throws {
+        let ridge = try XCTUnwrap(RunRidge(
+            laps: [lap("work", 1_000, 240), lap("work", 1_000, 255), lap("work", 1_000, 280)],
+            plannedPace: 250...260
+        ))
+        let planned = try XCTUnwrap(ridge.planned)
+
+        XCTAssertGreaterThan(ridge.summits[0].height, planned.upperBound)
+        XCTAssertTrue(planned.contains(ridge.summits[1].height))
+        XCTAssertLessThan(ridge.summits[2].height, planned.lowerBound)
+    }
+
+    func testRidgeKeepsAPlannedPaceNobodyReachedInThePicture() throws {
+        let ridge = try XCTUnwrap(RunRidge(laps: [lap("warmup", 1_000, 400), lap("work", 1_000, 300)], plannedPace: 230...240))
+        let planned = try XCTUnwrap(ridge.planned)
+
+        XCTAssertEqual(planned.upperBound, 1, accuracy: 0.001)
+        XCTAssertLessThan(ridge.summits[0].height, planned.lowerBound)
+    }
+
+    func testRidgeOfOneBlockHasALevelTop() throws {
+        let ridge = try XCTUnwrap(RunRidge(laps: [lap("warmup", 2_000, 780), lap("work", 5_000, 1_690), lap("cooldown", 1_000, 400)]))
+        let top = ridge.line.filter { $0.height == ridge.summits[0].height }
+
+        XCTAssertEqual(ridge.summits.count, 1)
+        XCTAssertGreaterThan(try XCTUnwrap(top.last).x - (try XCTUnwrap(top.first).x), 0.3)
+    }
+
+    func testRidgeNeedsARepetition() {
+        XCTAssertNil(RunRidge(laps: []))
+        XCTAssertNil(RunRidge(laps: [lap("warmup", 1_500, 600), lap("cooldown", 1_000, 400)]))
+        XCTAssertNil(RunRidge(laps: [lap("warmup", 1_500, 600), lap("work", 0, 0)]))
+    }
+
+    func testRepetitionsHeadlineNamesWhatTheRunWasAbout() {
+        let sprints = [lap("work", 100, 22.6), lap("work", 104, 24.1)]
+        XCTAssertEqual(
+            repetitionsHeadline(sprints, isTest: false),
+            RepetitionsHeadline(value: "3:49", unit: "/km", caption: "Average of 2 repetitions")
+        )
+
+        let block = [lap("work", 4_100, 1_201)]
+        XCTAssertEqual(
+            repetitionsHeadline(block, isTest: false),
+            RepetitionsHeadline(value: "4:53", unit: "/km", caption: "\(runDistanceText(km: 4.1)) in 20:01")
+        )
+
+        // A test is about its time.
+        let test = [lap("work", 5_000, 1_690)]
+        XCTAssertEqual(
+            repetitionsHeadline(test, isTest: true),
+            RepetitionsHeadline(value: "28:10", unit: "", caption: "\(runDistanceText(km: 5)) at 5:38 /km")
+        )
+    }
+
+    func testRepetitionsAreComparedWithThePlannedPaceInWords() {
+        func verdict(_ paces: [Int], _ planned: ClosedRange<Int> = 240...260) -> String {
+            plannedPaceVerdict(paces: paces, planned: planned)
+        }
+        XCTAssertEqual(verdict([226, 231, 229, 235, 230, 232]), "All 6 faster than planned")
+        XCTAssertEqual(verdict([270, 281, 275]), "All 3 slower than planned")
+        XCTAssertEqual(verdict([240, 250, 260]), "All 3 at the planned pace")
+        XCTAssertEqual(verdict([230, 231]), "Both faster than planned")
+        XCTAssertEqual(verdict([245, 250, 252, 230]), "3 at the planned pace, 1 faster")
+        XCTAssertEqual(verdict([245, 230, 280, 281]), "1 at the planned pace, 1 faster, 2 slower")
+        XCTAssertEqual(verdict([230, 280, 281]), "1 faster and 2 slower than planned")
+        // One block.
+        XCTAssertEqual(verdict([230]), "Faster than planned")
+        XCTAssertEqual(verdict([250]), "At the planned pace")
+        XCTAssertEqual(verdict([280]), "Slower than planned")
+    }
+
+    func testAFewSecondsPerKilometreStillMeetThePlannedPace() {
+        XCTAssertEqual(plannedPaceVerdict(paces: [237, 263], planned: 240...260), "Both at the planned pace")
+        XCTAssertEqual(plannedPaceVerdict(paces: [236, 264], planned: 240...260), "1 faster and 1 slower than planned")
+        XCTAssertEqual(plannedPaceVerdict(paces: [243, 247], planned: 245...245), "Both at the planned pace")
+    }
+
+    func testTheTimeOfAShortRepetitionHasTenths() {
+        let american = Locale(identifier: "en_US")
+        XCTAssertEqual(repetitionTimeText(seconds: 22.64, locale: american), "22.6 sec")
+        XCTAssertEqual(repetitionTimeText(seconds: 23, locale: american), "23.0 sec")
+        XCTAssertEqual(repetitionTimeText(seconds: 22.64, locale: Locale(identifier: "nl_NL")), "22,6 sec")
+        XCTAssertEqual(repetitionTimeText(seconds: 59.94, locale: american), "59.9 sec")
+        XCTAssertEqual(repetitionTimeText(seconds: 59.96, locale: american), "1:00")
+        XCTAssertEqual(repetitionTimeText(seconds: 98.4, locale: american), "1:38")
+    }
+
+    func testRepetitionsPlannedOnHeartRateShowTheHeartRateThatWasRun() {
+        let hills = [
+            RunLap(kind: "work", meters: 300, seconds: 90, averageHr: 160),
+            RunLap(kind: "work", meters: 300, seconds: 90, averageHr: 0),
+            RunLap(kind: "work", meters: 600, seconds: 180, averageHr: 169)
+        ]
+        XCTAssertEqual(averageHeartRate(of: hills), 166)
+        XCTAssertEqual(averageHeartRate(of: [lap("work", 300, 90)]), 0)
+        XCTAssertEqual(repetitionsHeadline(hills, isTest: false, plannedOnHeartRate: true).caption, "Average of 3 repetitions, 166 bpm")
+        XCTAssertEqual(repetitionsHeadline(hills, isTest: false).caption, "Average of 3 repetitions")
+        XCTAssertEqual(repetitionsHeadline([lap("work", 300, 90)], isTest: false, plannedOnHeartRate: true).caption, "\(runDistanceText(km: 0.3)) in 1:30")
+    }
+
+    func testTheWatchGivesTheTimeOfAFiveKTest() {
+        let warmup = lap("warmup", 2_000, 800)
+        let cooldown = lap("cooldown", 1_000, 430)
+        XCTAssertEqual(timedFiveKSeconds(of: [warmup, lap("work", 5_000, 1_690.4), cooldown]), 1_690)
+        XCTAssertEqual(timedFiveKSeconds(of: [warmup, lap("work", 5_030, 1_690.4), cooldown]), 1_690)
+        XCTAssertNil(timedFiveKSeconds(of: []))
+        XCTAssertNil(timedFiveKSeconds(of: [warmup, lap("work", 3_000, 960), cooldown]), "a 3 km time trial")
+        XCTAssertNil(timedFiveKSeconds(of: [warmup, lap("work", 4_200, 1_500), cooldown]), "stopped early")
+        XCTAssertNil(timedFiveKSeconds(of: [warmup, lap("work", 5_000, 1_690), lap("work", 5_000, 1_700)]), "not one timed 5 km")
+    }
+
+    func testTodayShowsTheRepetitionsOfTheRunThatWasFinishedToday() {
+        let today = Date()
+        let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today) ?? today
+        let laps = [lap("warmup", 1_500, 600), lap("work", 400, 100), lap("work", 400, 98), lap("cooldown", 900, 380)]
+        func run(_ day: Date, status: SessionStatus = .completed, laps: [RunLap], kind: RunKind = .intervals) -> (WorkoutSession, RunLog) {
+            let session = WorkoutSession(
+                scheduledDate: day, title: "Run", weekIndex: 1, focus: .mixed, status: status, summary: "", discipline: .running, runKind: kind
+            )
+            return (session, RunLog(sessionId: session.id, completedAt: day, distanceKm: 3, laps: laps))
+        }
+        func shown(_ runs: [(WorkoutSession, RunLog)]) -> UUID? {
+            finishedRepetitionRun(from: runs.map(\.0), runLogs: runs.map(\.1), now: today)?.session.id
+        }
+        let sprints = run(today, laps: laps)
+        let earlier = run(yesterday, laps: laps)
+        let easy = run(today, laps: [], kind: .easy)
+
+        XCTAssertEqual(shown([earlier, easy, sprints]), sprints.0.id)
+        XCTAssertNil(shown([earlier, easy]))
+        XCTAssertNil(shown([run(today, status: .planned, laps: laps)]))
+    }
 }

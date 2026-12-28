@@ -51,7 +51,7 @@ struct RootView: View {
         didSeedPreviewData = true
         try? seedTwoWeekActivityPreview(in: modelContext)
         if arguments.contains("SeedSpeedGoal") {
-            try? seedSpeedGoalPreview(in: modelContext)
+            try? seedSpeedGoalPreview(in: modelContext, sprintsToday: arguments.contains("SeedSprintsToday"))
         }
     }
     #endif
@@ -61,8 +61,11 @@ struct RootView: View {
 /// On top of the two weeks: the 5K goal, repetitions today, an easy run with
 /// strides in two days, a 5K test yesterday that still needs its time, and
 /// sprints from three days ago as Garmin sends them, with the athlete's
-/// rating and the laps.
-func seedSpeedGoalPreview(in modelContext: ModelContext, now: Date = Date(), calendar: Calendar = .current) throws {
+/// rating and the laps. With `sprintsToday` they are the run that was just
+/// finished, and nothing else is left for today.
+func seedSpeedGoalPreview(
+    in modelContext: ModelContext, sprintsToday: Bool = false, now: Date = Date(), calendar: Calendar = .current
+) throws {
     if let goal = try modelContext.fetch(FetchDescriptor<RaceGoal>()).first {
         PlanInputs().apply(to: goal)
     }
@@ -74,9 +77,9 @@ func seedSpeedGoalPreview(in modelContext: ModelContext, now: Date = Date(), cal
     )
     modelContext.insert(test)
     modelContext.insert(RunLog(sessionId: test.id, completedAt: yesterday, distanceKm: 8.1, movingSeconds: 2_950, averageHr: 168, averagePaceSecPerKm: 364))
-    let threeDaysAgo = calendar.date(byAdding: .day, value: -3, to: now) ?? now
+    let sprintDay = sprintsToday ? now : calendar.date(byAdding: .day, value: -3, to: now) ?? now
     let sprints = WorkoutSession(
-        scheduledDate: threeDaysAgo, title: "6 × 100 m relaxed", weekIndex: 1, focus: .mixed, status: .completed,
+        scheduledDate: sprintDay, title: "6 × 100 m relaxed", weekIndex: 1, focus: .mixed, status: .completed,
         summary: "AI: Short and smooth, with full recovery.", estimatedDurationMinutes: 28, discipline: .running,
         runKind: .intervals, plannedDistanceKm: 3.4, runTargetType: .pace, runTargetLow: 240, runTargetHigh: 260
     )
@@ -86,11 +89,19 @@ func seedSpeedGoalPreview(in modelContext: ModelContext, now: Date = Date(), cal
         [RunLap(kind: "work", meters: meters, seconds: seconds, averageHr: 156), jog]
     }.dropLast()
     modelContext.insert(RunLog(
-        sessionId: sprints.id, completedAt: threeDaysAgo, distanceKm: 3.4, movingSeconds: 1_352, averageHr: 148,
+        sessionId: sprints.id, completedAt: sprintDay, distanceKm: 3.4, movingSeconds: 1_352, averageHr: 148,
         averagePaceSecPerKm: 398, rpe: 8, feelScore: 2, garminActivityId: "preview-sprints",
         laps: [RunLap(kind: "warmup", meters: 1_200, seconds: 470, averageHr: 134)] + sprintLaps
             + [RunLap(kind: "cooldown", meters: 1_060, seconds: 480, averageHr: 144)]
     ))
+    if sprintsToday {
+        for session in try modelContext.fetch(FetchDescriptor<WorkoutSession>())
+        where session.status == .planned && calendar.isDate(session.scheduledDate, inSameDayAs: now) {
+            session.status = .completed
+        }
+        try modelContext.save()
+        return
+    }
     let repetition = [RunStep(kind: "work", meters: 400), RunStep(kind: "recover", meters: 200)]
     let steps = [RunStep(kind: "warmup", meters: 1_500)]
         + Array(repeating: repetition, count: 6).flatMap { $0 }.dropLast()
