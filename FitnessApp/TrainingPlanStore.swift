@@ -745,7 +745,7 @@ struct GarminActivityIngest: Equatable {
     var partialRuns = 0
     /// New standalone Garmin logs (real runs that matched no session).
     var importedRuns = 0
-    /// Runs the app already had that got a new rating or laps.
+    /// Runs the app already had that got a new rating or repetitions.
     var updatedRuns = 0
 
     /// Something the coach does not know yet.
@@ -962,10 +962,10 @@ func matchGarminActivities(
     return ingest
 }
 
-/// The athlete's Garmin rating and the laps of a structured run. Garmin's
-/// rating counts until the athlete changes it in the app. What the proxy leaves
-/// out (not rated, not read, no structured workout) changes nothing. True when
-/// the log changed.
+/// The athlete's Garmin rating and the laps of the run. Garmin's rating counts
+/// until the athlete changes it in the app. What the proxy leaves out (not
+/// rated, not read) changes nothing. True when it is news for the coach: a
+/// rating or repetitions. Kilometres are only there for the picture.
 @discardableResult
 private func applyGarminDetails(of activity: GarminActivityResponse, to log: RunLog) -> Bool {
     var changed = false
@@ -980,7 +980,10 @@ private func applyGarminDetails(of activity: GarminActivityResponse, to log: Run
         update(\.rpe, to: activity.rpe)
         update(\.feelScore, to: activity.feel)
     }
-    update(\.laps, to: activity.laps)
+    if let laps = activity.laps, laps != log.laps {
+        changed = changed || repetitionLaps(laps, plannedKind: nil) != repetitionLaps(log.laps, plannedKind: nil)
+        log.laps = laps
+    }
     return changed
 }
 
@@ -1726,6 +1729,13 @@ func format(seconds: Int) -> String {
     return "\(minutes):" + String(format: "%02d", seconds)
 }
 
+/// "1:48:00" past an hour, "33:00" under one.
+func movingTimeText(seconds: Int) -> String {
+    seconds >= 3_600
+        ? "\(seconds / 3_600):" + String(format: "%02d:%02d", seconds % 3_600 / 60, seconds % 60)
+        : format(seconds: seconds)
+}
+
 func runDistanceText(km: Double, locale: Locale = .current) -> String {
     "\(km.formatted(.number.precision(.fractionLength(0...1)).locale(locale))) km"
 }
@@ -1737,6 +1747,8 @@ struct RunWorkoutLine: Equatable {
     var detail: String?
     /// The part the run is about: at target, or strides. The rest is easy.
     var isHard: Bool
+    /// The steps it stands for.
+    var steps: Range<Int>
 }
 
 /// The run's steps the way the watch walks through them, equal repetitions on
@@ -1775,7 +1787,8 @@ func runWorkoutLines(for session: WorkoutSession, locale: Locale = .current) -> 
             title: runStepTitle(step, in: session),
             amount: repeats > 1 ? "\(repeats) × \(length(step))" : length(step),
             detail: details.count > 1 ? details.joined(separator: ". ") + "." : details.first,
-            isHard: step.kind == "work" || step.kind == "stride"
+            isHard: step.kind == "work" || step.kind == "stride",
+            steps: index..<(index + 2 * repeats - 1)
         ))
         index += 2 * repeats - 1
     }
@@ -1818,7 +1831,8 @@ private func runStepEffort(_ step: RunStep, in session: WorkoutSession) -> Strin
 func repetitionLaps(_ laps: [RunLap], plannedKind: RunKind?) -> [RunLap] {
     guard plannedKind?.isQuality ?? true else { return [] }
     let work = laps.filter(\.isRepetition)
-    return work.count < laps.count ? work : []
+    // Running on after the last step ("run") is no leg of the workout.
+    return work.count < laps.count { $0.kind != "run" } ? work : []
 }
 
 func averagePaceSecPerKm(of laps: [RunLap]) -> Int {

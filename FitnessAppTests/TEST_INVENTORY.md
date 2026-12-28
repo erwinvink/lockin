@@ -331,6 +331,7 @@ This file is the durable human-readable test list for the lockin app. It records
 
 - Garmin rating and laps
   - `testNewGarminRunBringsItsRatingAndLaps`, `testRunAlreadyInTheAppGetsItsGarminRatingAndLapsOnce`, `testStandaloneRunAlreadyInTheAppGetsItsGarminRating`: a new run brings them, a run that was already there gets them on the next sync, and only that counts as news.
+  - `testKilometreLapsArriveWithoutBeingNewsForTheCoach`: the kilometres of a steady run are only a picture, no reason for a new plan.
   - `testRatingCorrectedInGarminReplacesTheEarlierOne`, `testSyncWithoutRatingOrLapsKeepsWhatTheRunHas`: a correction in Garmin follows, a missing key changes nothing.
   - `testRatingChangedInTheAppStaysAfterTheNextSync`, `testSavingARunWithTheSameRatingKeepsFollowingGarmin`, `testGarminRatingCountsOverTheManualLogItReplaces`: Garmin's rating counts until the athlete changes it in the app.
   - `testSavingOnlyANoteKeepsARatingThatArrivedMeanwhile`, `testChangingOnlyTheEffortKeepsTheFeel`: saving the run screen only changes what the athlete touched.
@@ -338,15 +339,20 @@ This file is the durable human-readable test list for the lockin app. It records
   - `testSavingAnUnratedRunWithoutChoosingARatingKeepsItUnrated`, `testEffortWithoutAFeelLeavesTheFeelUnknown`, `testOlderUnratedRunCountsAsUnrated`, `testEffortAloneDoesNotMakeAnOlderUnratedRunFeelNormal`: the app never makes up a rating.
   - `testRepetitionLapsAreTheWorkLegsOfAStructuredRun`, `testOnlyQualityRunsHaveRepetitions`: which laps count as repetitions.
 
-- The picture of a run with repetitions (`RunRidge`)
-  - `testRidgeRaisesAFasterRepetitionHigher`, `testRidgeKeepsASmallDifferenceSmall`: a summit is as high as the repetition was fast, and a few seconds never look like a cliff.
-  - `testRidgePutsTheJogBetweenTwoRepetitionsInTheValley`, `testRidgeKeepsAStandingRestInThePicture`, `testRidgeDrawsNoValleyWhereNoJogWasRecorded`: the valleys show what happened between two repetitions.
-  - `testRidgeDrawsThePlannedPaceBetweenTheRepetitionsThatMissedIt`, `testRidgeKeepsAPlannedPaceNobodyReachedInThePicture`: the planned pace runs at its own height, also when nobody reached it.
-  - `testRidgeOfOneBlockHasALevelTop`, `testRidgeNeedsARepetition`: one block is a plateau, and a run without repetitions has no picture.
-  - `testRepetitionsHeadlineNamesWhatTheRunWasAbout`, `testRepetitionsPlannedOnHeartRateShowTheHeartRateThatWasRun`: the average pace, the time for a 5K test, and the heart rate where the plan asked for one.
-  - `testRepetitionsAreComparedWithThePlannedPaceInWords`, `testAFewSecondsPerKilometreStillMeetThePlannedPace`: how many repetitions met the plan, were faster or slower.
+- The blocks of a run (`RunBlocks`)
+  - `testAPlannedRunHasABlockForEveryStep`, `testAPlannedSteadyRunHasABlockPerKilometre`, `testPlannedStridesStandOutInAnEasyRun`, `testEveryKilometreOfARaceIsHard`: a planned run is drawn from its steps, a steady one per kilometre.
+  - `testAPlannedRunWithoutAPaceTakesItsPlannedTime`, `testAPlannedTimeThatCannotBeRightStillGivesEasyPartsThatLookEasy`: the easy parts fill the planned time and always look easier than the hard part.
+  - `testAFinishedRunHasABlockForEveryLeg`, `testAFinishedSteadyRunHasABlockPerKilometre`, `testOnlyTheStridesOfAFinishedEasyRunStandOut`: a finished run is drawn from its laps.
+  - `testAFinishedRunWithoutLapsHasItsAverageInEveryKilometre`: with only an average, the picture says so and does not call the hard part of a quality run easy.
+  - `testABlockIsAsWideAsItLasts`, `testAShortSprintStaysVisibleInALongRun`, `testMoreBlocksThanFitShareTheWidth`, `testAPictureWithoutAWidthStillHasAPlaceForEveryBlock`: the width is the time, and a sprint never disappears.
+  - `testAFasterBlockIsHigherOnAScaleThatIsTheSameForEveryRun`: the height is the pace; an easy run is as low on its own as next to a fast one.
+  - `testThePartsOfAPlannedRunHaveTheirNameAboveTheirBlocks`, `testAPartOfAFinishedRunHasItsPlannedNameWhenAllOfItWasRun`, `testLabelsOnOneLineNeverTouch`: the names above the blocks.
+  - `testTheTimeScaleFollowsTheBlocks`, `testTheKilometresOfASteadyRunAreCounted`: the minutes or kilometres under them.
+  - `testThePlannedPaceStandsOverThePartItWasMeantFor`, `testARunIsOnlyHeldAgainstATargetThatWasMeantForIt`: the planned pace belongs to the repetitions of a quality run or to the whole of an easy one.
+  - `testTheHeadlineNamesWhatTheRunWasAbout`, `testRepetitionsPlannedOnHeartRateShowTheHeartRateThatWasRun`: the average pace, the time for a 5K test, and the heart rate where the plan asked for one.
+  - `testRepetitionsAreComparedWithThePlannedPaceInWords`, `testAFewSecondsPerKilometreStillMeetThePlannedPace`: how many repetitions met the plan, were faster or slower. For a steady run the whole kilometres are counted.
   - `testTheTimeOfAShortRepetitionHasTenths`: tenths below a minute, with the region's decimal sign.
-  - `testTodayShowsTheRepetitionsOfTheRunThatWasFinishedToday`: only a finished run of today with repetitions goes on Today.
+  - `testTodayShowsTheRunThatWasFinishedToday`: the last finished run of today goes on Today, steady runs too.
   - `testTheWatchGivesTheTimeOfAFiveKTest`: one timed block of 5 km fills in the test's time; other runs do not.
 
 - `testZeroBaselineThreeWeekJourneyWithMissesAndCompletedDaysUpdatesRewards`
@@ -445,6 +451,10 @@ This file is the durable human-readable test list for the lockin app. It records
   - Launches with the seeded 5K goal and opens a finished interval run from Log.
   - Verifies the repetitions with their time and pace, their average against the plan, and the effort and feel that came from Garmin.
   - Opens a run nobody rated and verifies the screen suggests no rating.
+
+- `testEveryRunIsDrawnInBlocks`
+  - Uses launch arguments `UITesting`, `SeedTwoWeeksActivity` and `SeedSpeedGoal`.
+  - Verifies the run of today, a run that is still to come and a finished steady run each show their blocks, the steady one with the pace of every kilometre.
 
 - `testTodayShowsTheRepetitionsOfTheRunThatWasJustFinished`
   - Launches with the sprints finished today.

@@ -100,9 +100,10 @@ checked to stay inside `users/` before anything is read, written or removed.
   "averagePaceSecPerKm","name","rpe"?,"feel"?,
   "laps"?:[{"kind","meters","seconds","averageHr"}]}`.
   `rpe` (1-10) and `feel` (1 very weak to 5 very strong) are the athlete's own
-  rating in Garmin. `laps` are the legs of a structured workout as the watch
-  recorded them, with the step kinds of a push (`warmup`, `work`, `recover`,
-  `cooldown`); `averageHr` 0 means none was measured. A missing key means
+  rating in Garmin. `laps` are the blocks of the run as the watch recorded
+  them: the legs of a structured workout, with the step kinds of a push
+  (`warmup`, `work`, `recover`, `cooldown`), or the kilometres of a steady run
+  (`run`); `averageHr` 0 means none was measured. A missing key means
   Garmin has nothing or could not be asked, never 0. Garmin's activity list has
   none of this, so it takes two more calls per run: only runs of the last 42
   days get them, the answers are kept in memory, and runs of the last 7 days

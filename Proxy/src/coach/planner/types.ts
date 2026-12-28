@@ -596,8 +596,8 @@ export type RunWorkoutLine = {
  */
 export type RunStep = { kind: "warmup" | "run" | "work" | "stride" | "recover" | "cooldown"; meters: number; seconds?: number };
 
-/** One leg as the watch recorded it; averageHr is 0 when it had none. */
-export type RunLap = { kind: "warmup" | "work" | "recover" | "cooldown"; meters: number; seconds: number; averageHr: number };
+/** One leg of a structured run, or one kilometre ("run") of a steady one, as the watch recorded it; averageHr is 0 when it had none. */
+export type RunLap = { kind: "warmup" | "run" | "work" | "recover" | "cooldown"; meters: number; seconds: number; averageHr: number };
 
 /** What the athlete ran in the work legs, computed from the laps (run-repetitions.ts). */
 export type RunRepetitions = {

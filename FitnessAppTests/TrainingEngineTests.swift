@@ -452,125 +452,374 @@ extension TrainingEngineTests {
         XCTAssertEqual(plan.sessions.map { Calendar.current.component(.weekday, from: $0.date) }, [TrainingWeekday.wednesday.calendarWeekday])
     }
 
-    // MARK: The picture of a run with repetitions
+    // MARK: The blocks of a run
 
     private func lap(_ kind: String, _ meters: Int, _ seconds: Double) -> RunLap {
         RunLap(kind: kind, meters: meters, seconds: seconds, averageHr: 0)
     }
 
-    func testRidgeRaisesAFasterRepetitionHigher() throws {
-        let ridge = try XCTUnwrap(RunRidge(laps: [
-            lap("warmup", 1_500, 630),
-            lap("work", 100, 24), lap("recover", 150, 75),
-            lap("work", 100, 27), lap("recover", 150, 75),
-            lap("work", 100, 22),
-            lap("cooldown", 900, 400)
-        ]))
-
-        XCTAssertEqual(ridge.summits.count, 3)
-        XCTAssertEqual(ridge.fastest, 2)
-        XCTAssertEqual(ridge.summits[2].height, 1, accuracy: 0.001)
-        XCTAssertGreaterThan(ridge.summits[2].height, ridge.summits[0].height)
-        XCTAssertGreaterThan(ridge.summits[0].height, ridge.summits[1].height)
-        XCTAssertEqual(ridge.summits.map(\.x), ridge.summits.map(\.x).sorted())
-        XCTAssertTrue(ridge.line.allSatisfy { (0...1).contains($0.x) && (0...1).contains($0.height) })
+    private func plannedRun(
+        _ kind: RunKind, km: Double, minutes: Int, pace: ClosedRange<Int>? = nil, steps: [RunStep] = []
+    ) -> WorkoutSession {
+        WorkoutSession(
+            scheduledDate: Date(), title: "Run", weekIndex: 1, focus: .mixed, summary: "", estimatedDurationMinutes: minutes,
+            discipline: .running, runKind: kind, plannedDistanceKm: km, runTargetType: pace == nil ? nil : .pace,
+            runTargetLow: pace?.lowerBound ?? 0, runTargetHigh: pace?.upperBound ?? 0, runSteps: steps
+        )
     }
 
-    func testRidgePutsTheJogBetweenTwoRepetitionsInTheValley() throws {
-        let ridge = try XCTUnwrap(RunRidge(laps: [
-            lap("work", 400, 100), lap("recover", 200, 80),
-            lap("work", 400, 100), lap("recover", 200, 110),
-            lap("work", 400, 100)
-        ]))
-        func valley(after index: Int) -> Double? {
-            ridge.line.first { ridge.summits[index].x < $0.x && $0.x < ridge.summits[index + 1].x }?.height
+    private func repeated(_ count: Int, _ steps: RunStep...) -> [RunStep] {
+        Array(Array(repeating: steps, count: count).flatMap { $0 }.dropLast())
+    }
+
+    func testAPlannedRunHasABlockForEveryStep() throws {
+        let intervals = plannedRun(.intervals, km: 6, minutes: 40, pace: 325...335, steps:
+            [RunStep(kind: "warmup", meters: 1_500)]
+                + repeated(6, RunStep(kind: "work", meters: 400), RunStep(kind: "recover", meters: 200))
+                + [RunStep(kind: "cooldown", meters: 1_100)]
+        )
+        let blocks = plannedRunBlocks(for: intervals)
+
+        XCTAssertEqual(blocks.map(\.kind), intervals.runSteps.map(\.kind))
+        XCTAssertEqual(blocks.filter { $0.isHard == true }.count, 6)
+        // 400 m at the middle of the target, 5:30 /km.
+        XCTAssertEqual(blocks[1].seconds, 132, accuracy: 0.01)
+        XCTAssertEqual(blocks[1].speed, 1_000 / 330, accuracy: 0.001)
+        // The easy parts fill the rest of the planned time, a jog slower than the warm-up.
+        XCTAssertEqual(blocks.reduce(0) { $0 + $1.seconds }, 2_400, accuracy: 1)
+        XCTAssertLessThan(blocks[0].speed, blocks[1].speed)
+        XCTAssertLessThan(blocks[2].speed, blocks[0].speed)
+        XCTAssertEqual(try XCTUnwrap(blocks.last).speed, blocks[0].speed, accuracy: 0.001)
+    }
+
+    func testAPlannedSteadyRunHasABlockPerKilometre() {
+        for steps in [[], [RunStep(kind: "run", meters: 8_500)]] {
+            let blocks = plannedRunBlocks(for: plannedRun(.easy, km: 8.5, minutes: 53, pace: 360...390, steps: steps))
+
+            XCTAssertEqual(blocks.count, 9)
+            XCTAssertTrue(blocks.allSatisfy { $0.kind == "run" && $0.isHard == false && $0.speed == blocks[0].speed })
+            XCTAssertEqual(blocks[0].seconds, 375, accuracy: 0.01, "The middle of the target")
+            XCTAssertEqual(blocks[8].seconds, blocks[0].seconds / 2, accuracy: 0.01, "The last half kilometre")
         }
-        let quickJog = try XCTUnwrap(valley(after: 0))
-        let slowJog = try XCTUnwrap(valley(after: 1))
-
-        XCTAssertLessThan(quickJog, 1)
-        XCTAssertLessThan(slowJog, quickJog)
+        let withoutPace = plannedRunBlocks(for: plannedRun(.long, km: 12, minutes: 80))
+        XCTAssertEqual(withoutPace.count, 12)
+        XCTAssertEqual(withoutPace.reduce(0) { $0 + $1.seconds }, 80 * 60, accuracy: 0.01)
+        // Some metres more than 5 km are no block of their own.
+        XCTAssertEqual(plannedRunBlocks(for: plannedRun(.easy, km: 5.05, minutes: 30)).count, 5)
+        XCTAssertEqual(plannedRunBlocks(for: plannedRun(.easy, km: 0.6, minutes: 4)).count, 1)
+        XCTAssertEqual(plannedRunBlocks(for: plannedRun(.easy, km: 0, minutes: 30)).count, 1, "Only a time")
+        XCTAssertEqual(plannedRunBlocks(for: plannedRun(.easy, km: 0, minutes: 0)), [])
+        // The hard part of a quality run is one block, whatever its length.
+        XCTAssertEqual(plannedRunBlocks(for: plannedRun(.tempo, km: 8, minutes: 40)).map(\.isHard), [true])
     }
 
-    func testRidgeKeepsAStandingRestInThePicture() throws {
-        let ridge = try XCTUnwrap(RunRidge(laps: [
-            lap("warmup", 1_500, 600), lap("work", 400, 100), lap("recover", 0, 60), lap("work", 400, 100)
-        ]))
-        let valley = try XCTUnwrap(ridge.line.first { ridge.summits[0].x < $0.x && $0.x < ridge.summits[1].x })
+    func testEveryKilometreOfARaceIsHard() {
+        let race = plannedRun(.race, km: 10, minutes: 50, pace: 290...300)
+        let laps = (1...10).map { lap("run", 1_000, $0 < 9 ? 295 : 280) }
+        let log = RunLog(distanceKm: 10, movingSeconds: 2_920, laps: laps)
 
-        XCTAssertGreaterThan(valley.height, 0)
-        XCTAssertLessThan(valley.height, ridge.line[0].height + 0.001)
+        XCTAssertEqual(plannedRunBlocks(for: race).map(\.isHard), Array(repeating: true, count: 10))
+        XCTAssertEqual(finishedRunBlocks(of: log, plannedKind: .race).map(\.isHard), Array(repeating: true, count: 10))
+        XCTAssertEqual(finishedRunBlocks(of: RunLog(distanceKm: 10, movingSeconds: 2_920), plannedKind: .race).map(\.isHard), Array(repeating: true, count: 10))
+        XCTAssertEqual(runVerdict(of: log, session: race), "8 km at the planned pace, 2 faster")
     }
 
-    func testRidgeDrawsNoValleyWhereNoJogWasRecorded() throws {
-        let ridge = try XCTUnwrap(RunRidge(laps: [
-            lap("warmup", 1_500, 600), lap("work", 1_000, 250), lap("work", 1_000, 245)
-        ]))
-
-        XCTAssertFalse(ridge.line.contains { ridge.summits[0].x < $0.x && $0.x < ridge.summits[1].x })
-    }
-
-    func testRidgeKeepsASmallDifferenceSmall() throws {
-        // 4:11 and 4:24 per km, with nothing slower to compare them with.
-        let ridge = try XCTUnwrap(RunRidge(laps: [lap("work", 1_000, 251), lap("work", 1_000, 264)]))
-
-        XCTAssertGreaterThan(ridge.summits[1].height, 0.85)
-        XCTAssertLessThan(ridge.summits[1].height, 1)
-    }
-
-    func testRidgeDrawsThePlannedPaceBetweenTheRepetitionsThatMissedIt() throws {
-        let ridge = try XCTUnwrap(RunRidge(
-            laps: [lap("work", 1_000, 240), lap("work", 1_000, 255), lap("work", 1_000, 280)],
-            plannedPace: 250...260
+    func testPlannedStridesStandOutInAnEasyRun() {
+        // The metres of a timed step are an estimate: they do not count.
+        let blocks = plannedRunBlocks(for: plannedRun(.easy, km: 3.5, minutes: 24, pace: 390...430, steps:
+            [RunStep(kind: "run", meters: 2_000)]
+                + repeated(4, RunStep(kind: "stride", meters: 50, seconds: 20), RunStep(kind: "recover", meters: 260, seconds: 80))
+                + [RunStep(kind: "run", meters: 700)]
         ))
-        let planned = try XCTUnwrap(ridge.planned)
 
-        XCTAssertGreaterThan(ridge.summits[0].height, planned.upperBound)
-        XCTAssertTrue(planned.contains(ridge.summits[1].height))
-        XCTAssertLessThan(ridge.summits[2].height, planned.lowerBound)
+        XCTAssertEqual(blocks.filter { $0.isHard == true }.map(\.seconds), [20, 20, 20, 20])
+        XCTAssertEqual(blocks[0].speed, 1_000 / 410, accuracy: 0.001)
+        XCTAssertGreaterThan(blocks[1].speed, blocks[0].speed * 1.4)
+        XCTAssertLessThan(blocks[2].speed, blocks[0].speed)
     }
 
-    func testRidgeKeepsAPlannedPaceNobodyReachedInThePicture() throws {
-        let ridge = try XCTUnwrap(RunRidge(laps: [lap("warmup", 1_000, 400), lap("work", 1_000, 300)], plannedPace: 230...240))
-        let planned = try XCTUnwrap(ridge.planned)
+    func testAPlannedRunWithoutAPaceTakesItsPlannedTime() {
+        let test = plannedRun(.tempo, km: 8, minutes: 50, steps: [
+            RunStep(kind: "warmup", meters: 2_000), RunStep(kind: "work", meters: 5_000), RunStep(kind: "cooldown", meters: 1_000)
+        ])
+        let blocks = plannedRunBlocks(for: test)
 
-        XCTAssertEqual(planned.upperBound, 1, accuracy: 0.001)
-        XCTAssertLessThan(ridge.summits[0].height, planned.lowerBound)
+        XCTAssertEqual(blocks.map(\.isHard), [false, true, false])
+        XCTAssertEqual(blocks.reduce(0) { $0 + $1.seconds }, 3_000, accuracy: 1)
+        XCTAssertGreaterThan(blocks[1].speed, blocks[0].speed * 1.15)
     }
 
-    func testRidgeOfOneBlockHasALevelTop() throws {
-        let ridge = try XCTUnwrap(RunRidge(laps: [lap("warmup", 2_000, 780), lap("work", 5_000, 1_690), lap("cooldown", 1_000, 400)]))
-        let top = ridge.line.filter { $0.height == ridge.summits[0].height }
+    func testAPlannedTimeThatCannotBeRightStillGivesEasyPartsThatLookEasy() {
+        for minutes in [0, 15, 200] {
+            let blocks = plannedRunBlocks(for: plannedRun(.intervals, km: 6, minutes: minutes, pace: 325...335, steps: [
+                RunStep(kind: "warmup", meters: 1_500), RunStep(kind: "work", meters: 3_000), RunStep(kind: "cooldown", meters: 1_500)
+            ]))
 
-        XCTAssertEqual(ridge.summits.count, 1)
-        XCTAssertGreaterThan(try XCTUnwrap(top.last).x - (try XCTUnwrap(top.first).x), 0.3)
+            XCTAssertLessThan(blocks[0].speed, blocks[1].speed * 0.96, "\(minutes) min")
+            XCTAssertGreaterThan(blocks[0].speed, blocks[1].speed * 0.49, "\(minutes) min")
+        }
     }
 
-    func testRidgeNeedsARepetition() {
-        XCTAssertNil(RunRidge(laps: []))
-        XCTAssertNil(RunRidge(laps: [lap("warmup", 1_500, 600), lap("cooldown", 1_000, 400)]))
-        XCTAssertNil(RunRidge(laps: [lap("warmup", 1_500, 600), lap("work", 0, 0)]))
+    func testAFinishedRunHasABlockForEveryLeg() {
+        let laps = [lap("warmup", 2_000, 780), lap("work", 5_000, 1_690), lap("recover", 0, 60), lap("cooldown", 1_000, 400), lap("cooldown", 0, 0)]
+        let blocks = finishedRunBlocks(of: RunLog(distanceKm: 8, movingSeconds: 2_930, laps: laps), plannedKind: .tempo)
+
+        XCTAssertEqual(blocks.map(\.kind), ["warmup", "work", "recover", "cooldown"])
+        XCTAssertEqual(blocks.map(\.seconds), [780, 1_690, 60, 400])
+        XCTAssertEqual(blocks[1].speed, 5_000 / 1_690, accuracy: 0.001)
+        XCTAssertEqual(blocks[2].speed, 0, "Standing still")
+        XCTAssertEqual(blocks.map(\.isHard), [false, true, false, false])
     }
 
-    func testRepetitionsHeadlineNamesWhatTheRunWasAbout() {
-        let sprints = [lap("work", 100, 22.6), lap("work", 104, 24.1)]
-        XCTAssertEqual(
-            repetitionsHeadline(sprints, isTest: false),
-            RepetitionsHeadline(value: "3:49", unit: "/km", caption: "Average of 2 repetitions")
+    func testAFinishedSteadyRunHasABlockPerKilometre() {
+        let laps = [lap("run", 1_000, 405), lap("run", 1_000, 398), lap("run", 1_000, 410)]
+        func blocks(_ kind: RunKind, _ laps: [RunLap]) -> [RunBlock] {
+            finishedRunBlocks(of: RunLog(distanceKm: 3, movingSeconds: 1_213, laps: laps), plannedKind: kind)
+        }
+        XCTAssertEqual(blocks(.easy, laps).map(\.seconds), [405, 398, 410])
+        XCTAssertEqual(blocks(.easy, laps).map(\.isHard), [false, false, false])
+        // Run without its steps on the watch: which kilometres were the hard ones is not known.
+        XCTAssertEqual(blocks(.tempo, laps).map(\.isHard), [nil, nil, nil])
+        XCTAssertEqual(blocks(.tempo, [lap("work", 5_000, 1_690), lap("run", 1_300, 560)]).map(\.isHard), [true, false], "Ran on after the last step")
+        XCTAssertEqual(blocks(.tempo, [lap("warmup", 1_800, 720)]).map(\.isHard), [false], "Stopped in the warm-up")
+    }
+
+    func testAFinishedRunWithoutLapsHasItsAverageInEveryKilometre() {
+        func blocks(_ kind: RunKind?) -> [RunBlock] {
+            finishedRunBlocks(of: RunLog(distanceKm: 8, movingSeconds: 3_000), plannedKind: kind)
+        }
+        XCTAssertEqual(blocks(.easy), Array(repeating: RunBlock(kind: "run", seconds: 375, speed: 1_000 / 375), count: 8))
+        XCTAssertEqual(finishedRunNames(of: RunLog(distanceKm: 8, movingSeconds: 3_000), session: nil).map(\.text), ["Average only"])
+        // Nobody knows where the hard part of a quality run was: it must not look easy.
+        XCTAssertEqual(blocks(.tempo).map(\.isHard), Array(repeating: nil, count: 8))
+        XCTAssertEqual(finishedRunBlocks(of: RunLog(distanceKm: 8), plannedKind: .easy), [])
+        // As high as the pace above it says: Garmin's, with the time spent standing still.
+        let paused = finishedRunBlocks(of: RunLog(distanceKm: 5, movingSeconds: 1_800, averagePaceSecPerKm: 400), plannedKind: .easy)
+        XCTAssertEqual(paused.map(\.pace), Array(repeating: 400, count: 5))
+    }
+
+    /// The watch names the easy running of an easy run "work" too.
+    func testOnlyTheStridesOfAFinishedEasyRunStandOut() {
+        let stride = [lap("work", 82, 20), lap("recover", 190, 80)]
+        let laps = [lap("work", 5_000, 2_050)] + stride + stride + [lap("work", 700, 290)]
+        func hard(_ kind: RunKind?) -> [Bool] {
+            finishedRunBlocks(of: RunLog(distanceKm: 6.2, movingSeconds: 2_540, laps: laps), plannedKind: kind).map { $0.isHard == true }
+        }
+        XCTAssertEqual(hard(.easy), [false, true, false, true, false, false])
+        XCTAssertEqual(hard(.long), hard(.easy))
+        XCTAssertEqual(hard(.intervals), [true, true, false, true, false, true])
+    }
+
+    func testABlockIsAsWideAsItLasts() {
+        let layout = RunBlocksLayout(seconds: [600, 300, 300], width: 124, gap: 2, narrowest: 3)
+
+        XCTAssertEqual(layout.spans.map(\.lowerBound), [0, 62, 94])
+        XCTAssertEqual(layout.spans.map(\.upperBound), [60, 92, 124])
+    }
+
+    func testAShortSprintStaysVisibleInALongRun() {
+        let seconds = [3_000.0, 10, 60, 10, 1_200]
+        let layout = RunBlocksLayout(seconds: seconds, width: 300, gap: 2, narrowest: 3)
+        let widths = layout.spans.map { $0.upperBound - $0.lowerBound }
+
+        XCTAssertEqual(widths[1], 3, accuracy: 0.001)
+        XCTAssertEqual(widths[3], 3, accuracy: 0.001)
+        XCTAssertGreaterThan(widths[2], 3)
+        XCTAssertEqual(widths[0] / widths[4], 2.5, accuracy: 0.001)
+        XCTAssertEqual(widths.reduce(0, +), 292, accuracy: 0.001)
+        XCTAssertEqual(layout.spans.last?.upperBound ?? 0, 300, accuracy: 0.001)
+    }
+
+    func testMoreBlocksThanFitShareTheWidth() {
+        let layout = RunBlocksLayout(seconds: Array(repeating: 300, count: 100), width: 200, gap: 2, narrowest: 3)
+
+        XCTAssertEqual(layout.spans.count, 100)
+        XCTAssertEqual(layout.spans.last?.upperBound ?? 0, 200, accuracy: 0.001)
+        XCTAssertTrue(layout.spans.allSatisfy { $0.upperBound - $0.lowerBound > 1 })
+    }
+
+    /// A screen that is still opening can ask for a picture of no width.
+    func testAPictureWithoutAWidthStillHasAPlaceForEveryBlock() {
+        XCTAssertEqual(RunBlocksLayout(seconds: [600, 300], width: 0, gap: 1.5, narrowest: 3).spans, [0...0, 0...0])
+        XCTAssertEqual(RunBlocksLayout(seconds: [], width: 0, gap: 1.5, narrowest: 3).spans, [])
+    }
+
+    func testTheTimeScaleFollowsTheBlocks() {
+        let layout = RunBlocksLayout(seconds: [600, 10, 600], width: 246, gap: 2, narrowest: 12)
+
+        XCTAssertEqual(layout.x(at: 0), 0, accuracy: 0.001)
+        XCTAssertEqual(layout.x(at: 300), 57.5, accuracy: 0.001)
+        // Halfway through the sprint, that is drawn wider than it lasted.
+        XCTAssertEqual(layout.x(at: 605), 123, accuracy: 0.001)
+        XCTAssertEqual(layout.x(at: 1_210), 246, accuracy: 0.001)
+        XCTAssertEqual(runTimeMarks(totalSeconds: 22 * 60), [0, 5, 10, 15, 20])
+        XCTAssertEqual(runTimeMarks(totalSeconds: 40 * 60), [0, 10, 20, 30, 40])
+        XCTAssertEqual(runTimeMarks(totalSeconds: 95 * 60), [0, 20, 40, 60, 80])
+        XCTAssertEqual(runTimeMarks(totalSeconds: 6 * 3_600), [0, 60, 120, 180, 240, 300, 360])
+    }
+
+    func testAFasterBlockIsHigherOnAScaleThatIsTheSameForEveryRun() {
+        let easy = RunBlock(kind: "run", seconds: 400, speed: 2.5)
+        let tempo = RunBlock(kind: "work", seconds: 400, speed: 3.2, isHard: true)
+        let sprint = RunBlock(kind: "work", seconds: 20, speed: 5, isHard: true)
+
+        // Alone, an easy run stays as low as it is next to a faster one.
+        XCTAssertEqual(RunBlocksScale([easy]).tallest, RunBlocksScale([easy, tempo]).height(of: easy.speed), accuracy: 0.001)
+        XCTAssertLessThan(RunBlocksScale([easy]).tallest, RunBlocksScale([easy, tempo]).tallest * 0.75)
+        XCTAssertLessThan(RunBlocksScale([easy, tempo]).tallest, 1)
+        // Only something faster than 4:00 /km raises the top, a planned pace too.
+        XCTAssertEqual(RunBlocksScale([easy, sprint]).tallest, 1, accuracy: 0.001)
+        XCTAssertEqual(RunBlocksScale([easy], plannedPace: 180...200).tallest, 1, accuracy: 0.001)
+        XCTAssertGreaterThan(RunBlocksScale([easy]).height(of: 0), 0, "Standing still is a low block, not a hole")
+    }
+
+    private var american: Locale { Locale(identifier: "en_US") }
+
+    private var fourHundreds: WorkoutSession {
+        plannedRun(.intervals, km: 4.5, minutes: 30, pace: 325...335, steps:
+            [RunStep(kind: "warmup", meters: 1_500)]
+                + repeated(3, RunStep(kind: "work", meters: 400), RunStep(kind: "recover", meters: 200))
+                + [RunStep(kind: "cooldown", meters: 1_400)]
         )
+    }
 
-        let block = [lap("work", 4_100, 1_201)]
-        XCTAssertEqual(
-            repetitionsHeadline(block, isTest: false),
-            RepetitionsHeadline(value: "4:53", unit: "/km", caption: "\(runDistanceText(km: 4.1)) in 20:01")
+    func testThePartsOfAPlannedRunHaveTheirNameAboveTheirBlocks() {
+        XCTAssertEqual(plannedRunNames(for: fourHundreds, locale: american), [
+            RunBlocksName(blocks: 0..<1, text: "Warm-up"),
+            RunBlocksName(blocks: 1..<6, text: "3 × 400 m", isHard: true),
+            RunBlocksName(blocks: 6..<7, text: "Cool-down")
+        ])
+        let strides = plannedRun(.easy, km: 3, minutes: 20, steps:
+            [RunStep(kind: "run", meters: 2_000)]
+                + repeated(2, RunStep(kind: "stride", meters: 80, seconds: 20), RunStep(kind: "recover", meters: 140, seconds: 80))
+                + [RunStep(kind: "recover", meters: 140, seconds: 80), RunStep(kind: "run", meters: 700)]
         )
+        XCTAssertEqual(plannedRunNames(for: strides, locale: american).map(\.text), ["Easy 2 km", "2 × 20 sec", "Easy 700 m"])
+        XCTAssertEqual(plannedRunNames(for: strides, locale: american).map(\.blocks), [0..<1, 1..<4, 5..<6], "A jog has no name")
+        XCTAssertEqual(plannedRunNames(for: plannedRun(.easy, km: 8, minutes: 50), locale: american), [], "A run in one part needs no names")
+    }
 
+    func testAPartOfAFinishedRunHasItsPlannedNameWhenAllOfItWasRun() {
+        let work = [lap("work", 401, 131), lap("recover", 205, 90)]
+        let complete = [lap("warmup", 1_502, 640)] + work + work + [lap("work", 400, 129), lap("cooldown", 1_380, 590)]
+        let cutShort = [lap("warmup", 1_502, 640)] + work + [lap("cooldown", 900, 380)]
+        func names(_ laps: [RunLap], _ session: WorkoutSession?) -> [String] {
+            finishedRunNames(of: RunLog(laps: laps), session: session, locale: american).map(\.text)
+        }
+        XCTAssertEqual(finishedRunNames(of: RunLog(laps: complete), session: fourHundreds, locale: american), plannedRunNames(for: fourHundreds, locale: american))
+        XCTAssertEqual(names(complete + [lap("run", 1_300, 560)], fourHundreds), ["Warm-up", "3 × 400 m", "Cool-down"], "Ran on after the last step")
+        XCTAssertEqual(names(cutShort, fourHundreds), ["Warm-up", "Cool-down"])
+        let lastOneStopped = [lap("warmup", 1_502, 640)] + work + work + [lap("work", 80, 26), lap("cooldown", 1_380, 590)]
+        XCTAssertEqual(names(lastOneStopped, fourHundreds), ["Warm-up", "Cool-down"], "Not 3 × 400 m")
+        XCTAssertEqual(names(complete.dropLast(), fourHundreds), ["Warm-up", "3 × 400 m"], "Stopped before the cool-down")
+        let early = finishedRunNames(of: RunLog(laps: [lap("run", 500, 210)] + complete), session: fourHundreds, locale: american)
+        XCTAssertEqual(early.map(\.blocks), [1..<2, 7..<8], "Above their own blocks, also after a lap before the first step")
+        XCTAssertEqual(names(complete, nil), ["Warm-up", "Cool-down"])
+
+        // The watch calls easy running and strides "work" too.
+        let strides = plannedRun(.easy, km: 3, minutes: 20, steps: [
+            RunStep(kind: "run", meters: 2_000), RunStep(kind: "stride", meters: 80, seconds: 20), RunStep(kind: "recover", meters: 200, seconds: 80),
+            RunStep(kind: "stride", meters: 80, seconds: 20), RunStep(kind: "run", meters: 700)
+        ])
+        let run = [lap("work", 2_000, 820), lap("work", 84, 20), lap("recover", 190, 80), lap("work", 88, 20), lap("work", 700, 290)]
+        XCTAssertEqual(names(run, strides), ["Easy 2 km", "2 × 20 sec", "Easy 700 m"])
+        XCTAssertEqual(names(run.dropLast() + [lap("work", 300, 125)], strides), ["Easy 2 km", "2 × 20 sec"], "Home before the end")
+        XCTAssertEqual(names(run.dropLast(), strides), ["Easy 2 km", "2 × 20 sec"])
+        XCTAssertEqual(names(run.dropLast(2) + [lap("work", 700, 290)], strides), ["Easy 2 km"], "The easy end is not the stride that was skipped")
+        XCTAssertEqual(names([lap("run", 1_000, 400), lap("run", 1_000, 410)], plannedRun(.easy, km: 2, minutes: 14)), [])
+    }
+
+    func testLabelsOnOneLineNeverTouch() {
+        func positions(_ labels: [(span: ClosedRange<CGFloat>, width: CGFloat, isMain: Bool)]) -> [CGFloat?] {
+            runLabelPositions(labels, in: 300, spacing: 8)
+        }
+        // Each in the middle of its span, and never outside the picture.
+        XCTAssertEqual(positions([(0...100, 40, false), (100...200, 40, true), (200...300, 40, false)]), [30, 130, 230])
+        XCTAssertEqual(positions([(0...20, 40, false), (22...278, 40, true), (280...300, 40, false)]), [0, 130, 260])
+        // Where two would touch, the main one stays: the hard part, or the number with the unit.
+        XCTAssertEqual(positions([(0...60, 50, false), (60...100, 60, true), (100...300, 60, false)]), [nil, 50, 170])
+        XCTAssertEqual(positions([(200...200, 60, false), (300...300, 80, true)]), [nil, 220])
+        XCTAssertEqual(positions([(0...300, 340, true)]), [nil])
+    }
+
+    func testTheKilometresOfASteadyRunAreCounted() {
+        func marks(_ meters: [Double], kind: String = "run", width: CGFloat = 320) -> [String]? {
+            let blocks = meters.map { RunBlock(kind: kind, seconds: $0 / 2.5, speed: 2.5) }
+            let layout = RunBlocksLayout(seconds: blocks.map(\.seconds), width: width, gap: 1.5, narrowest: 3)
+            return runKilometreMarks(blocks, layout: layout)?.map(\.text)
+        }
+        XCTAssertEqual(marks([1_000, 1_000, 1_000, 240]), ["1", "2", "3 km"], "The rest is no kilometre")
+        XCTAssertEqual(marks([1_000, 1_000, 960]), ["1", "2", "3 km"])
+        XCTAssertEqual(marks(Array(repeating: 1_000, count: 21)), ["2", "4", "6", "8", "10", "12", "14", "16", "18", "20 km"])
+        XCTAssertEqual(marks([1_000, 1_000, 1_090]), ["1", "2", "3 km"], "With the last metres in it")
+        XCTAssertNil(marks([1_600, 1_600, 900]), "Laps of another length")
+        XCTAssertNil(marks([1_000, 2_000]), "The lap button only once")
+        XCTAssertNil(marks([5_000]))
+        XCTAssertNil(marks([1_000, 1_000], kind: "work"))
+    }
+
+    func testTheHeadlineNamesWhatTheRunWasAbout() {
+        func headline(_ laps: [RunLap], _ kind: RunKind = .intervals, title: String = "Run", target: RunTargetType? = nil) -> RunHeadline {
+            let session = WorkoutSession(
+                scheduledDate: Date(), title: title, weekIndex: 1, focus: .mixed, summary: "", discipline: .running, runKind: kind, runTargetType: target
+            )
+            return runHeadline(of: RunLog(distanceKm: 8.2, movingSeconds: 3_120, averageHr: 141, averagePaceSecPerKm: 380, laps: laps), session: session)
+        }
+        let warmup = lap("warmup", 1_500, 600)
+        XCTAssertEqual(
+            headline([warmup, lap("work", 100, 22.6), lap("work", 104, 24.1)]),
+            RunHeadline(value: "3:49", unit: "/km", caption: "Average of 2 repetitions")
+        )
+        XCTAssertEqual(
+            headline([warmup, lap("work", 4_100, 1_201)], .tempo),
+            RunHeadline(value: "4:53", unit: "/km", caption: "\(runDistanceText(km: 4.1)) in 20:01")
+        )
         // A test is about its time.
-        let test = [lap("work", 5_000, 1_690)]
         XCTAssertEqual(
-            repetitionsHeadline(test, isTest: true),
-            RepetitionsHeadline(value: "28:10", unit: "", caption: "\(runDistanceText(km: 5)) at 5:38 /km")
+            headline([warmup, lap("work", 5_000, 1_690)], .tempo, title: "5K test"),
+            RunHeadline(value: "28:10", unit: "", caption: "\(runDistanceText(km: 5)) at 5:38 /km")
         )
+        // A steady run is about the whole run, with or without its kilometres.
+        let steady = RunHeadline(value: "6:20", unit: "/km", caption: "\(runDistanceText(km: 8.2)) in 52:00")
+        XCTAssertEqual(headline([], .easy), steady)
+        XCTAssertEqual(headline([lap("run", 1_000, 380), lap("run", 1_000, 380)], .long), steady)
+        XCTAssertEqual(headline([], .easy, target: .hr).caption, steady.caption + ", 141 bpm")
+    }
+
+    func testARunIsOnlyHeldAgainstATargetThatWasMeantForIt() {
+        func verdict(_ kind: RunKind, _ laps: [RunLap], pace: Int = 370) -> String? {
+            runVerdict(
+                of: RunLog(distanceKm: 8, movingSeconds: pace * 8, averagePaceSecPerKm: pace, laps: laps),
+                session: plannedRun(kind, km: 8, minutes: 50, pace: 360...390)
+            )
+        }
+        XCTAssertEqual(verdict(.easy, []), "At the planned pace")
+        // Every whole kilometre counts, as in the picture.
+        let kilometres = [350.0, 362, 371, 380, 389].map { lap("run", 1_000, $0) } + [lap("run", 300, 90)]
+        XCTAssertEqual(verdict(.long, kilometres), "4 km at the planned pace, 1 faster")
+        XCTAssertEqual(verdict(.easy, Array(kilometres[1...4])), "All 4 km at the planned pace")
+        XCTAssertEqual(verdict(.easy, [lap("run", 1_000, 380), lap("run", 300, 90)]), "At the planned pace")
+        XCTAssertEqual(verdict(.intervals, [lap("warmup", 1_500, 700), lap("work", 400, 148), lap("work", 400, 150)]), "Both at the planned pace")
+        XCTAssertNil(verdict(.intervals, []), "The pace of the whole run says nothing about its repetitions")
+        let strides = [lap("work", 5_000, 1_850), lap("work", 82, 20), lap("recover", 190, 80), lap("work", 82, 20), lap("work", 700, 260)]
+        XCTAssertNil(verdict(.easy, strides, pace: 400), "Strides and jogs are in that average")
+        XCTAssertNil(runVerdict(of: RunLog(distanceKm: 8, movingSeconds: 2_960), session: nil))
+    }
+
+    func testThePlannedPaceStandsOverThePartItWasMeantFor() throws {
+        func target(_ kind: RunKind, _ laps: [RunLap]) -> (pace: ClosedRange<Int>, blocks: ClosedRange<Int>)? {
+            runTarget(
+                of: RunLog(distanceKm: 6, movingSeconds: 2_300, laps: laps), session: plannedRun(kind, km: 6, minutes: 40, pace: 360...390)
+            )
+        }
+        let repetitions = [lap("warmup", 1_500, 700), lap("work", 400, 148), lap("recover", 200, 90), lap("work", 400, 150), lap("cooldown", 900, 400)]
+        XCTAssertEqual(try XCTUnwrap(target(.intervals, repetitions)).blocks, 1...3)
+        XCTAssertNil(target(.intervals, []), "Without its repetitions a quality run has nothing to hold against it")
+        // An easy run: the easy running around the strides, not the strides.
+        let strides = [lap("work", 5_000, 1_900), lap("work", 82, 20), lap("recover", 190, 80), lap("work", 82, 20), lap("work", 700, 270)]
+        XCTAssertEqual(try XCTUnwrap(target(.easy, strides)).blocks, 0...4)
+        XCTAssertEqual(try XCTUnwrap(target(.easy, [])).blocks, 0...5)
+        XCTAssertEqual(try XCTUnwrap(target(.easy, [])).pace, 360...390)
     }
 
     func testRepetitionsAreComparedWithThePlannedPaceInWords() {
@@ -597,7 +846,6 @@ extension TrainingEngineTests {
     }
 
     func testTheTimeOfAShortRepetitionHasTenths() {
-        let american = Locale(identifier: "en_US")
         XCTAssertEqual(repetitionTimeText(seconds: 22.64, locale: american), "22.6 sec")
         XCTAssertEqual(repetitionTimeText(seconds: 23, locale: american), "23.0 sec")
         XCTAssertEqual(repetitionTimeText(seconds: 22.64, locale: Locale(identifier: "nl_NL")), "22,6 sec")
@@ -614,9 +862,15 @@ extension TrainingEngineTests {
         ]
         XCTAssertEqual(averageHeartRate(of: hills), 166)
         XCTAssertEqual(averageHeartRate(of: [lap("work", 300, 90)]), 0)
-        XCTAssertEqual(repetitionsHeadline(hills, isTest: false, plannedOnHeartRate: true).caption, "Average of 3 repetitions, 166 bpm")
-        XCTAssertEqual(repetitionsHeadline(hills, isTest: false).caption, "Average of 3 repetitions")
-        XCTAssertEqual(repetitionsHeadline([lap("work", 300, 90)], isTest: false, plannedOnHeartRate: true).caption, "\(runDistanceText(km: 0.3)) in 1:30")
+        func caption(_ repetitions: [RunLap], target: RunTargetType?) -> String {
+            let session = WorkoutSession(
+                scheduledDate: Date(), title: "Hills", weekIndex: 1, focus: .mixed, summary: "", discipline: .running, runKind: .hills, runTargetType: target
+            )
+            return runHeadline(of: RunLog(averageHr: 140, laps: [lap("warmup", 1_500, 600)] + repetitions), session: session).caption
+        }
+        XCTAssertEqual(caption(hills, target: .hr), "Average of 3 repetitions, 166 bpm")
+        XCTAssertEqual(caption(hills, target: nil), "Average of 3 repetitions")
+        XCTAssertEqual(caption([lap("work", 300, 90)], target: .hr), "\(runDistanceText(km: 0.3)) in 1:30")
     }
 
     func testTheWatchGivesTheTimeOfAFiveKTest() {
@@ -625,30 +879,34 @@ extension TrainingEngineTests {
         XCTAssertEqual(timedFiveKSeconds(of: [warmup, lap("work", 5_000, 1_690.4), cooldown]), 1_690)
         XCTAssertEqual(timedFiveKSeconds(of: [warmup, lap("work", 5_030, 1_690.4), cooldown]), 1_690)
         XCTAssertNil(timedFiveKSeconds(of: []))
+        let kilometres = [335.0, 338, 341, 339, 336.6].map { lap("run", 1_000, $0) }
+        XCTAssertNil(timedFiveKSeconds(of: kilometres), "5 km without the steps of the test")
         XCTAssertNil(timedFiveKSeconds(of: [warmup, lap("work", 3_000, 960), cooldown]), "a 3 km time trial")
         XCTAssertNil(timedFiveKSeconds(of: [warmup, lap("work", 4_200, 1_500), cooldown]), "stopped early")
         XCTAssertNil(timedFiveKSeconds(of: [warmup, lap("work", 5_000, 1_690), lap("work", 5_000, 1_700)]), "not one timed 5 km")
     }
 
-    func testTodayShowsTheRepetitionsOfTheRunThatWasFinishedToday() {
+    func testTodayShowsTheRunThatWasFinishedToday() {
         let today = Date()
         let yesterday = Calendar.current.date(byAdding: .day, value: -1, to: today) ?? today
         let laps = [lap("warmup", 1_500, 600), lap("work", 400, 100), lap("work", 400, 98), lap("cooldown", 900, 380)]
-        func run(_ day: Date, status: SessionStatus = .completed, laps: [RunLap], kind: RunKind = .intervals) -> (WorkoutSession, RunLog) {
+        func run(_ day: Date, status: SessionStatus = .completed, laps: [RunLap]?, kind: RunKind = .intervals) -> (WorkoutSession, RunLog) {
             let session = WorkoutSession(
                 scheduledDate: day, title: "Run", weekIndex: 1, focus: .mixed, status: status, summary: "", discipline: .running, runKind: kind
             )
-            return (session, RunLog(sessionId: session.id, completedAt: day, distanceKm: 3, laps: laps))
+            return (session, RunLog(sessionId: session.id, completedAt: day, distanceKm: 3, movingSeconds: laps == nil ? 0 : 1_200, laps: laps ?? []))
         }
         func shown(_ runs: [(WorkoutSession, RunLog)]) -> UUID? {
-            finishedRepetitionRun(from: runs.map(\.0), runLogs: runs.map(\.1), now: today)?.session.id
+            finishedRun(from: runs.map(\.0), runLogs: runs.map(\.1), now: today)?.session.id
         }
         let sprints = run(today, laps: laps)
         let earlier = run(yesterday, laps: laps)
         let easy = run(today, laps: [], kind: .easy)
 
-        XCTAssertEqual(shown([earlier, easy, sprints]), sprints.0.id)
-        XCTAssertNil(shown([earlier, easy]))
+        XCTAssertEqual(shown([earlier, sprints]), sprints.0.id)
+        XCTAssertEqual(shown([earlier, easy]), easy.0.id, "A steady run too")
+        XCTAssertNil(shown([earlier]))
         XCTAssertNil(shown([run(today, status: .planned, laps: laps)]))
+        XCTAssertNil(shown([run(today, laps: nil, kind: .easy)]), "Logged by hand without a time: nothing to show")
     }
 }

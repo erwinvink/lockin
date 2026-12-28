@@ -8,7 +8,8 @@ import type { RunLap, RunRepetitions, RunSummary } from "./types";
  * names its easy running and its strides "work" too.
  */
 export function runRepetitions(run: RunSummary): RunRepetitions | null {
-  const laps = (run.laps ?? []).filter((lap) => lap.seconds > 0);
+  // Running on after the last step ("run") is no leg of the workout.
+  const laps = (run.laps ?? []).filter((lap) => lap.seconds > 0 && lap.kind !== "run");
   const work = laps.filter((lap) => lap.kind === "work" && lap.meters > 0);
   if (work.length === 0 || work.length === laps.length) return null;
 

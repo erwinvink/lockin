@@ -486,9 +486,58 @@ class TestRunLaps:
         assert out == [{"kind": "recover", "meters": 0, "seconds": 40.0, "averageHr": 0}]
         assert run_rating({"summaryDTO": {"directWorkoutRpe": "NaN", "directWorkoutFeel": float("nan")}}) == {}
 
-    def test_a_free_run_has_no_legs_only_kilometre_splits(self):
-        # Auto Lap on a run without a workout: "INTERVAL" with no step index.
-        assert run_laps(make_splits(make_lap("INTERVAL", None, 1000.0, 360.0), make_lap("INTERVAL", None, 1000.0, 355.0))) == []
+    @pytest.mark.parametrize("kind, step", [("INTERVAL", None), ("ACTIVE", 0)], ids=["without a workout", "a workout of one step"])
+    def test_a_steady_run_has_a_block_for_every_kilometre(self, kind, step):
+        # Auto Lap cuts both every kilometre; there is nothing to join them for.
+        out = run_laps(
+            make_splits(
+                make_lap(kind, step, 1000.0, 360.04, 141.0),
+                make_lap(kind, step, 1000.0, 355.0, 144.6),
+                make_lap(kind, step, 420.0, 150.0, 146.0),
+            )
+        )
+        assert out == [
+            {"kind": "run", "meters": 1000, "seconds": 360.0, "averageHr": 141},
+            {"kind": "run", "meters": 1000, "seconds": 355.0, "averageHr": 145},
+            {"kind": "run", "meters": 420, "seconds": 150.0, "averageHr": 146},
+        ]
+
+    @pytest.mark.parametrize("kind, step, leg", [("WARMUP", 0, "warmup"), ("ACTIVE", 1, "work")], ids=["stopped in the warm-up", "a 5K test without its warm-up"])
+    def test_one_leg_of_a_longer_workout_is_no_steady_run(self, kind, step, leg):
+        out = run_laps(make_splits(make_lap(kind, step, 1000.0, 300.0), make_lap(kind, step, 1000.0, 302.0)))
+        assert [(lap["kind"], lap["meters"], lap["seconds"]) for lap in out] == [(leg, 2000, 602.0)]
+
+    def test_the_last_metres_of_a_steady_run_belong_to_its_last_kilometre(self):
+        # Over 40 m a pace is only GPS noise.
+        out = run_laps(
+            make_splits(
+                make_lap("INTERVAL", None, 1000.0, 360.0, 140.0),
+                make_lap("INTERVAL", None, 1000.0, 350.0, 150.0),
+                make_lap("INTERVAL", None, 40.0, 10.0, 114.0),
+            )
+        )
+        assert out == [
+            {"kind": "run", "meters": 1000, "seconds": 360.0, "averageHr": 140},
+            {"kind": "run", "meters": 1040, "seconds": 360.0, "averageHr": 149},
+        ]
+        assert run_laps(make_splits(make_lap("INTERVAL", None, 40.0, 10.0))) == [
+            {"kind": "run", "meters": 40, "seconds": 10.0, "averageHr": 140}
+        ]
+
+    def test_running_on_after_the_last_step_is_one_more_block(self):
+        # The workout is over, the watch keeps recording: laps without a step index.
+        out = run_laps(
+            make_splits(
+                make_lap("WARMUP", 0, 1000.0, 400.0),
+                make_lap("ACTIVE", 1, 400.0, 100.0),
+                make_lap("COOLDOWN", 2, 500.0, 220.0),
+                make_lap("INTERVAL", None, 1000.0, 420.0),
+                make_lap("INTERVAL", None, 300.0, 130.0),
+            )
+        )
+        assert [(lap["kind"], lap["meters"], lap["seconds"]) for lap in out] == [
+            ("warmup", 1000, 400.0), ("work", 400, 100.0), ("cooldown", 500, 220.0), ("run", 1300, 550.0),
+        ]
 
     def test_a_leg_without_a_time_is_dropped_and_a_missing_heart_rate_is_zero(self):
         out = run_laps(

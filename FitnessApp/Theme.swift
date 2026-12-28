@@ -22,6 +22,9 @@ enum AppTheme {
     static let markerRed = Color(trailHex: 0xD3262E)
     static let markerRedText = Color(trailHex: 0xB81F27)
     static let markerBlue = Color(trailHex: 0x1F5FA8)
+    static let runHard = markerBlue                    // The blocks of a run
+    static let runEasy = Color(trailHex: 0x8FB2DA)
+    static let runUnknown = Color(trailHex: 0xC5CCD0)
 
     /// The primary action is granite, not yellow: yellow belongs to signs.
     static let accent = text

@@ -33,7 +33,7 @@
 		AA000000000000000000011C /* CoachView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000238 /* CoachView.swift */; };
 		AA000000000000000000011D /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000239 /* SettingsView.swift */; };
 		AA000000000000000000011E /* LogWorkoutView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000023A /* LogWorkoutView.swift */; };
-		AA00000000000000000001A3 /* RunRidge.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A3 /* RunRidge.swift */; };
+		AA00000000000000000001A3 /* RunBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A3 /* RunBlocks.swift */; };
 		AA000000000000000000011F /* CoachChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000023B /* CoachChatView.swift */; };
 /* End PBXBuildFile section */
 
@@ -85,7 +85,7 @@
 		AA0000000000000000000238 /* CoachView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachView.swift; sourceTree = "<group>"; };
 		AA0000000000000000000239 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		AA000000000000000000023A /* LogWorkoutView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogWorkoutView.swift; sourceTree = "<group>"; };
-		AA00000000000000000002A3 /* RunRidge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunRidge.swift; sourceTree = "<group>"; };
+		AA00000000000000000002A3 /* RunBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunBlocks.swift; sourceTree = "<group>"; };
 		AA000000000000000000023B /* CoachChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachChatView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -148,7 +148,7 @@
 				AA000000000000000000023B /* CoachChatView.swift */,
 				AA0000000000000000000239 /* SettingsView.swift */,
 				AA000000000000000000023A /* LogWorkoutView.swift */,
-				AA00000000000000000002A3 /* RunRidge.swift */,
+				AA00000000000000000002A3 /* RunBlocks.swift */,
 				AA0000000000000000000209 /* Assets.xcassets */,
 				AA0000000000000000000213 /* FitnessApp.entitlements */,
 			);
@@ -334,7 +334,7 @@
 				AA000000000000000000011F /* CoachChatView.swift in Sources */,
 				AA000000000000000000011D /* SettingsView.swift in Sources */,
 				AA000000000000000000011E /* LogWorkoutView.swift in Sources */,
-				AA00000000000000000001A3 /* RunRidge.swift in Sources */,
+				AA00000000000000000001A3 /* RunBlocks.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

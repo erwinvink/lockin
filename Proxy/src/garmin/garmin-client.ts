@@ -31,7 +31,7 @@ export type GarminActivity = {
   /** Effort 1-10 and feel 1 (very weak) to 5 (very strong), only when the athlete rated the run in Garmin. */
   rpe?: number;
   feel?: number;
-  /** The legs of a structured workout. */
+  /** The legs of a structured workout, or the kilometres of a steady run. */
   laps?: RunLap[];
 };
 

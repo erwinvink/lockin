@@ -217,6 +217,7 @@ struct CalendarView: View {
 
 /// "Thu" over "11 Jun": the date column every Log row starts with.
 private struct DayColumn: View {
+    static let width: CGFloat = 46
     var date: Date
 
     var body: some View {
@@ -228,7 +229,25 @@ private struct DayColumn: View {
                 .font(.trail(12, .regular, relativeTo: .caption1).monospacedDigit())
                 .foregroundStyle(AppTheme.muted)
         }
-        .frame(width: 46, alignment: .leading)
+        .frame(width: Self.width, alignment: .leading)
+    }
+}
+
+/// A row of the plan or the history, with its run in blocks from the title to the edge.
+private struct RunBlocksRow<Content: View>: View {
+    var blocks: [RunBlock]
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 12) {
+                content
+            }
+            if !blocks.isEmpty {
+                RunBlocksStrip(blocks: blocks)
+                    .padding(.leading, DayColumn.width + 12)
+            }
+        }
     }
 }
 
@@ -260,7 +279,7 @@ private struct ComingUpRow: View {
 
     var body: some View {
         Button(action: onSelect) {
-            HStack(alignment: .center, spacing: 12) {
+            RunBlocksRow(blocks: session.isRun ? plannedRunBlocks(for: session) : []) {
                 DayColumn(date: session.scheduledDate)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 8) {
@@ -309,7 +328,6 @@ private struct ComingUpRow: View {
 /// A past session: how it went against the plan, and its outcome. A run opens
 /// what the watch recorded and its rating.
 private struct HistoryRow: View {
-    @Environment(\.dynamicTypeSize) private var textSize
     var session: WorkoutSession
     var log: PerformanceLog?
     var runLog: RunLog?
@@ -337,7 +355,7 @@ private struct HistoryRow: View {
     }
 
     private var row: some View {
-        HStack(alignment: .center, spacing: 12) {
+        RunBlocksRow(blocks: runLog.map { finishedRunBlocks(of: $0, plannedKind: session.runKind) } ?? []) {
             DayColumn(date: session.scheduledDate)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -356,10 +374,6 @@ private struct HistoryRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            // Large text needs the room itself; the run's own screen has the picture.
-            if let runLog, !repetitions.isEmpty, !textSize.isAccessibilitySize {
-                RunRidgeThumbnail(laps: runLog.laps)
-            }
             if needsRating {
                 Text("Rate")
                     .font(.trail(14, .semibold, relativeTo: .subheadline))
@@ -641,6 +655,7 @@ private struct RunPreviewDetails: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            PlannedRunBlocks(session: session)
             PreviewInfoRow(title: "Target", value: runTargetText(session: session))
             Hairline()
             PreviewInfoRow(title: "Distance", value: runDistanceText(km: session.plannedDistanceKm))
