@@ -394,6 +394,61 @@ def steps_of(workout):
     return workout["workoutSegments"][0]["workoutSteps"]
 
 
+def all_steps(steps):
+    """Every step, including the ones inside repeat blocks."""
+    for step in steps:
+        yield step
+        yield from all_steps(step.get("workoutSteps", []))
+
+
+def legs_of(steps):
+    """The legs in the order the watch runs them: repeat blocks written out,
+    without the last recovery when the block skips it."""
+    out = []
+    for step in steps:
+        if step["type"] == "RepeatGroupDTO":
+            out += legs_of(step["workoutSteps"]) * step["numberOfIterations"]
+            if step["skipLastRestStep"]:
+                out.pop()
+        else:
+            out.append((step["stepType"]["stepTypeKey"], step["endConditionValue"]))
+    return out
+
+
+def legs(*parts):
+    return [{"kind": kind, "meters": meters} for kind, meters in parts]
+
+
+SIX_TIMES_100 = legs(("warmup", 1200), *[("work", 100), ("recover", 200)] * 5, ("work", 100), ("cooldown", 1000))
+
+# Garmin's own ids, read from GET /workout-service/workout/types on 2026-12-28.
+# Garmin goes by the id and ignores the key next to it: id 1 with key "distance"
+# is stored as lap.button, and the watch then waits for a button press.
+GARMIN_STEP_TYPES = {1: "warmup", 2: "cooldown", 3: "interval", 4: "recovery", 6: "repeat"}
+GARMIN_CONDITIONS = {1: "lap.button", 2: "time", 3: "distance", 7: "iterations"}
+GARMIN_TARGETS = {1: "no.target", 4: "heart.rate.zone", 5: "speed.zone", 6: "pace.zone"}
+
+
+class TestStepsEndByThemselves:
+    @pytest.mark.parametrize("payload", [
+        pytest.param({"kind": "easy", "distanceKm": 3.6}, id="easy by distance"),
+        pytest.param({"kind": "easy", "distanceKm": 0, "durationMinutes": 40}, id="easy by time"),
+        pytest.param({"kind": "long", "distanceKm": 7}, id="long by distance"),
+        pytest.param({"kind": "tempo", "distanceKm": 0, "durationMinutes": 45}, id="tempo by time"),
+        pytest.param({"kind": "tempo", "distanceKm": 8, "target": {"type": "hr", "low": 150, "high": 162}}, id="tempo on heart rate"),
+        pytest.param({"kind": "intervals", "distanceKm": 3.8, "steps": SIX_TIMES_100}, id="repetitions"),
+    ])
+    def test_no_step_waits_for_the_lap_button(self, payload):
+        for step in all_steps(steps_of(build_workout(make_payload(**payload)))):
+            condition, step_type = step["endCondition"], step["stepType"]
+            assert GARMIN_CONDITIONS[condition["conditionTypeId"]] == condition["conditionTypeKey"]
+            assert condition["conditionTypeKey"] != "lap.button"
+            assert step["endConditionValue"] > 0
+            assert GARMIN_STEP_TYPES[step_type["stepTypeId"]] == step_type["stepTypeKey"]
+            if target := step.get("targetType"):
+                assert GARMIN_TARGETS[target["workoutTargetTypeId"]] == target["workoutTargetTypeKey"]
+
+
 class TestBuildWorkout:
     def test_top_level_structure(self):
         w = build_workout(make_payload())
@@ -413,16 +468,10 @@ class TestBuildWorkout:
     def test_hard_kinds_get_warmup_main_cooldown(self, kind):
         w = build_workout(make_payload(kind=kind))
         steps = steps_of(w)
-        assert len(steps) == 3
-        warmup, main, cooldown = steps
-        assert warmup["stepType"]["stepTypeKey"] == "warmup"
-        assert warmup["endCondition"]["conditionTypeKey"] == "time"
-        assert warmup["endConditionValue"] == 600.0
+        assert legs_of(steps) == [("warmup", 1500.0), ("interval", 7500.0), ("cooldown", 1000.0)]
+        warmup, _, cooldown = steps
         assert warmup["targetType"]["workoutTargetTypeKey"] == "no.target"
-        assert main["stepType"]["stepTypeKey"] == "interval"
-        assert cooldown["stepType"]["stepTypeKey"] == "cooldown"
-        assert cooldown["endCondition"]["conditionTypeKey"] == "time"
-        assert cooldown["endConditionValue"] == 300.0
+        assert cooldown["targetType"]["workoutTargetTypeKey"] == "no.target"
         assert [s["stepOrder"] for s in steps] == [1, 2, 3]
         assert all(s["type"] == "ExecutableStepDTO" for s in steps)
 
@@ -441,20 +490,22 @@ class TestBuildWorkout:
         w = build_workout(make_payload(distanceKm=21.1))
         main = steps_of(w)[1]
         assert main["endCondition"] == {
-            "conditionTypeId": 1,
+            "conditionTypeId": 3,
             "conditionTypeKey": "distance",
-            "displayOrder": 1,
+            "displayOrder": 3,
             "displayable": True,
         }
-        # distanceKm is the whole session: the 10 min warm-up and 5 min
-        # cool-down (~2.5 km at an easy 6:00/km) come out of the main step.
+        # distanceKm is the whole session: 1.5 km warm-up and 1 km cool-down
+        # come out of the main step.
         assert main["endConditionValue"] == 18600.0
 
-    def test_hard_distance_session_total_matches_planned_distance(self):
-        w = build_workout(make_payload(kind="tempo", distanceKm=10.0))
-        warmup, main, cooldown = steps_of(w)
-        jog_m = (warmup["endConditionValue"] + cooldown["endConditionValue"]) / 360.0 * 1000.0
-        assert main["endConditionValue"] + jog_m == pytest.approx(10000.0, abs=1.0)
+    @pytest.mark.parametrize("km", [0.8, 1.5, 3.0, 4.2, 7.0, 21.1, 42.195])
+    def test_hard_distance_session_ends_at_the_planned_distance(self, km):
+        # The watch ends the run after the last leg, so the legs must add up.
+        steps = steps_of(build_workout(make_payload(kind="long", distanceKm=km)))
+        assert all(s["endCondition"]["conditionTypeKey"] == "distance" for s in steps)
+        assert all(s["endConditionValue"] > 0 for s in steps)
+        assert sum(s["endConditionValue"] for s in steps) == pytest.approx(km * 1000, abs=0.5)
 
     def test_short_hard_distance_session_keeps_a_real_main_step(self):
         w = build_workout(make_payload(kind="intervals", distanceKm=3.0))
@@ -472,7 +523,7 @@ class TestBuildWorkout:
     def test_pace_target_converted_to_speed_bounds(self):
         """PINNED: pace low/high are sec-per-km with low = FASTER.
 
-        Garmin speed.zone wants m/s with targetValueOne = LOW speed and
+        Garmin pace.zone wants m/s with targetValueOne = LOW speed and
         targetValueTwo = HIGH speed. The faster pace bound (330 s/km) becomes
         the HIGHER speed bound (1000/330 ~= 3.0303 m/s); the slower pace bound
         (360 s/km) becomes the LOWER speed bound (1000/360 ~= 2.7778 m/s).
@@ -482,9 +533,9 @@ class TestBuildWorkout:
         )
         main = steps_of(w)[1]
         assert main["targetType"] == {
-            "workoutTargetTypeId": 5,
-            "workoutTargetTypeKey": "speed.zone",
-            "displayOrder": 5,
+            "workoutTargetTypeId": 6,
+            "workoutTargetTypeKey": "pace.zone",
+            "displayOrder": 6,
         }
         assert main["targetValueOne"] == pytest.approx(1000 / 360, abs=1e-4)
         assert main["targetValueTwo"] == pytest.approx(1000 / 330, abs=1e-4)
@@ -563,6 +614,10 @@ class TestWorkoutTags:
         # The app's existing id is bookkeeping, not content.
         assert workout_fingerprint(base) == workout_fingerprint(make_payload(existingGarminWorkoutId="5"))
 
+    def test_a_workout_from_an_older_builder_is_not_reused(self):
+        # What the builder that waited for the lap button tagged this run with.
+        assert workout_fingerprint(make_payload()) != "eb3e3df23261"
+
     def test_tag_is_appended_to_the_description(self):
         w = tag_workout(build_workout(make_payload()), "sess-123", "abc123abc123")
         assert w["description"] == "Rustig insturen, laatste 2k vlot\n\nlockin:sess-123:abc123abc123"
@@ -583,16 +638,52 @@ class TestWorkoutTags:
         ]
 
 
-def test_repetitions_match_distance_and_only_work_has_target():
-    parts = [{"kind": "warmup", "meters": 1500}, {"kind": "work", "meters": 800},
-             {"kind": "recover", "meters": 300}, {"kind": "work", "meters": 800},
-             {"kind": "cooldown", "meters": 600}]
-    payload = {"kind": "intervals", "distanceKm": 4, "steps": parts,
-               "target": {"type": "pace", "low": 230, "high": 240}}
-    steps = build_workout(payload)["workoutSegments"][0]["workoutSteps"]
-    assert [s["endConditionValue"] for s in steps] == [1500, 800, 300, 800, 600]
-    assert [s["stepType"]["stepTypeKey"] for s in steps] == ["warmup", "interval", "recovery", "interval", "cooldown"]
-    assert [s["stepOrder"] for s in steps if "targetValueOne" in s] == [2, 4]
-    assert workout_fingerprint(payload) != workout_fingerprint(dict(payload, steps=parts[::-1]))
-    for malformed in [[], [{}], [{"kind": [], "meters": -1}], parts[:-1]]:
-        assert len(build_workout(dict(payload, steps=malformed))["workoutSegments"][0]["workoutSteps"]) == 3
+class TestRepetitions:
+    @staticmethod
+    def steps_for(parts, **overrides):
+        km = sum(part["meters"] for part in parts) / 1000
+        return steps_of(build_workout(make_payload(kind="intervals", distanceKm=km, steps=parts, **overrides)))
+
+    def test_equal_repetitions_become_one_repeat_block(self):
+        warmup, block, cooldown = self.steps_for(SIX_TIMES_100)
+        assert legs_of([warmup, cooldown]) == [("warmup", 1200.0), ("cooldown", 1000.0)]
+        assert block["type"] == "RepeatGroupDTO"
+        assert block["numberOfIterations"] == 6
+        assert block["endConditionValue"] == 6.0
+        assert legs_of(block["workoutSteps"]) == [("interval", 100.0), ("recovery", 200.0)]
+        # The plan has no jog after the last repetition: straight to the cool-down.
+        assert block["skipLastRestStep"] is True
+
+    def test_steps_are_numbered_through_the_block(self):
+        steps = self.steps_for(SIX_TIMES_100)
+        assert [s["stepOrder"] for s in all_steps(steps)] == [1, 2, 3, 4, 5]
+
+    def test_only_the_repetitions_have_the_target(self):
+        steps = self.steps_for(SIX_TIMES_100, target={"type": "pace", "low": 230, "high": 240})
+        assert [s["stepType"]["stepTypeKey"] for s in all_steps(steps) if "targetValueOne" in s] == ["interval"]
+
+    @pytest.mark.parametrize("parts", [
+        pytest.param(SIX_TIMES_100, id="equal repetitions"),
+        pytest.param(legs(("warmup", 1500), ("work", 5000), ("cooldown", 1000)), id="one block"),
+        pytest.param(legs(("warmup", 1500), ("work", 400), ("recover", 200), ("work", 800), ("recover", 200),
+                          ("work", 400), ("cooldown", 1000)), id="a ladder"),
+        pytest.param(legs(("warmup", 1500), ("work", 400), ("recover", 200), ("work", 400), ("recover", 300),
+                          ("work", 400), ("cooldown", 1000)), id="different recoveries"),
+        pytest.param(legs(("warmup", 1500), ("work", 400), ("recover", 200), ("work", 400), ("recover", 200),
+                          ("cooldown", 1000)), id="a jog after the last one"),
+        pytest.param(legs(("work", 400), ("recover", 200), ("work", 400)), id="no warm-up or cool-down"),
+    ])
+    def test_the_watch_runs_exactly_the_planned_legs(self, parts):
+        names = {"warmup": "warmup", "work": "interval", "recover": "recovery", "cooldown": "cooldown"}
+        assert legs_of(self.steps_for(parts)) == [(names[p["kind"]], float(p["meters"])) for p in parts]
+
+    @pytest.mark.parametrize("malformed", [
+        [], [{}], [{"kind": [], "meters": -1}], SIX_TIMES_100[:-1],
+    ])
+    def test_legs_that_do_not_add_up_fall_back_to_warmup_main_cooldown(self, malformed):
+        steps = steps_of(build_workout(make_payload(kind="intervals", distanceKm=3.8, steps=malformed)))
+        assert [name for name, _ in legs_of(steps)] == ["warmup", "interval", "cooldown"]
+
+    def test_fingerprint_covers_the_legs(self):
+        payload = make_payload(kind="intervals", distanceKm=3.8, steps=SIX_TIMES_100)
+        assert workout_fingerprint(payload) != workout_fingerprint(dict(payload, steps=SIX_TIMES_100[::-1]))

@@ -98,12 +98,19 @@ checked to stay inside `users/` before anything is read, written or removed.
   `{"garminActivityId","startTime","activityType","distanceKm",
   "movingSeconds","elevationGainM","averageHr","averagePaceSecPerKm","name"}`.
 - `POST /workouts/push` body `{"userId","workouts":[{"sessionId","title","date","kind",
-  "distanceKm","durationMinutes","target":{"type","low","high"},"notes"}]}` →
+  "distanceKm","durationMinutes","target":{"type","low","high"},"notes",
+  "steps"?:[{"kind","meters"}]}]}` →
   per item `{"sessionId","garminWorkoutId","scheduled","error"}`. Creates a
-  structured workout (hard kinds get warmup/main/cooldown carved out of the
-  planned distance or duration, which is the whole session; easy/recovery one
-  steady step) and schedules it on `date`. Pace targets are sec/km in, m/s
-  speed zones out. One failure never aborts the batch. Pushes are idempotent:
+  structured workout and schedules it on `date`. Every step ends by itself, so
+  the watch goes on without a button press: a run with a distance becomes
+  distance legs that add up to it (its own `steps`, with equal repetitions as
+  one repeat block; otherwise hard kinds get warmup/main/cooldown and
+  easy/recovery one steady step), a run with only a duration gets the same
+  shape in time. Pace targets are sec/km in, m/s pace zones out. When a change
+  to `build_workout` makes a different workout from the same run, raise
+  `_BUILDER_VERSION` here and `WATCH_WORKOUT_VERSION` in the proxy and deploy
+  the sidecar first; `POST /garmin/retry-sync` on the proxy then replaces the
+  runs already on the watch. One failure never aborts the batch. Pushes are idempotent:
   each created workout's description ends with `lockin:<sessionId>:<content
   fingerprint>`; before creating, the sidecar lists the user's workouts and
   reuses one with the same tag (scheduling it only if it is not on the
@@ -151,11 +158,16 @@ Garmin.resume_login(state, code)       # finishes that login; tokens via Garmin.
 #             GarminConnectTooManyRequestsError, HTTPError
 ```
 
-Structured-workout JSON constants follow `garminconnect.workout`:
-sport running=1; steps warmup=1/cooldown=2/interval=3; end conditions
-distance=1/time=2; targets no.target=1, heart.rate.zone=4, speed.zone=5
+Structured-workout JSON constants come from Garmin's own table, `GET
+/workout-service/workout/types`: sport running=1; steps warmup=1/cooldown=2/
+interval=3/recovery=4/repeat=6; end conditions lap.button=1/time=2/distance=3/
+iterations=7; targets no.target=1, heart.rate.zone=4, pace.zone=6
 (`targetValueOne` = low bound, `targetValueTwo` = high bound — for pace the
-faster sec/km bound becomes the *higher* m/s speed bound).
+faster sec/km bound becomes the *higher* m/s speed bound). Garmin goes by the
+id and ignores a key that does not match it. Do not copy ids from
+`garminconnect.workout`: in 0.3.5 it has distance as 1, which made every step
+wait for the lap button. `Garmin.download_workout(id)` returns the FIT file the
+watch gets; use it to check a change.
 
 ## Tests
 
