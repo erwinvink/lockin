@@ -4,10 +4,10 @@ import { join } from "node:path";
 import test from "node:test";
 import { coachReferencePointsFor } from "./compute-training-signals";
 import { clampRunningWeek, runningGuardrails } from "./running-guardrails";
-import { contextWith, recoveryContext, run, runningWeek, runSummary } from "./running.fixtures";
+import { contextWith, recoveryContext, run, runningWeek, runSummary, todayPlanned } from "./running.fixtures";
 import { computeSeason, hybridCoachReadLens } from "./season";
 import { computeSpeedBlock, SPEED_GOAL, speedFocusAt, TEST_TITLE, timeGoalOf } from "./speed-goal";
-import type { PlannedSession, RunningWeek, WeeklyPlan, CoachContext } from "./types";
+import type { PlannedSession, RunningRequest, RunningWeek, WeeklyPlan, CoachContext } from "./types";
 import { withoutLegsBeforeHardRuns } from "./validate-combined-week";
 import { validateRunningWeek } from "./validate-running-week";
 
@@ -37,13 +37,69 @@ test("the 12-week block runs base, threshold, speed, test and then starts again"
 test("a finished 5K test is not planned twice in its test week", () => {
   const weekStart = day(11 * 7 + 3);
   const session = (offset: number, status: string): PlannedSession => ({ id: "t", scheduledDate: day(11 * 7 + 3 + offset), title: TEST_TITLE, focus: "mixed", status });
-  const due = (plannedSessions: PlannedSession[]) => computeSpeedBlock({ planBlockStartedAt: START, weekStart, plannedSessions })?.testDue;
+  const due = (plannedSessions: PlannedSession[]) => computeSpeedBlock({ planBlockStartedAt: START, weekStart, plannedSessions, running: { raceGoal: race } })?.testDue;
   assert.equal(due([]), true);
   assert.equal(due([session(-1, "completed")]), false);
   assert.equal(due([session(0, "planned")]), false);
   assert.equal(due([session(-1, "missed")]), true);
   assert.equal(due([session(-40, "completed")]), true);
   assert.equal(due([session(2, "planned")]), true, "a test planned for later this week is still due");
+});
+
+const goalTime = { ...race, goalSeconds: 1050, currentSeconds: 1725 };
+const speedBlock = (weekStart: string, raceGoal: RunningRequest["raceGoal"], plannedSessions: PlannedSession[] = [], longRunDayOffset?: number) =>
+  computeSpeedBlock({ planBlockStartedAt: START, weekStart, plannedSessions, running: { raceGoal, longRunDayOffset } });
+
+test("while the 5K time is an estimate, the base weeks end with a timed 5K, with one spare week", () => {
+  const testWeeks = (raceGoal: RunningRequest["raceGoal"]) =>
+    Array.from({ length: 12 }, (_, index) => index + 1).filter((week) => speedBlock(day((week - 1) * 7), raceGoal)?.testDue);
+  assert.deepEqual(testWeeks(goalTime), [4, 5, 12]);
+  assert.deepEqual(testWeeks({ ...goalTime, currentMeasuredAt: day(20) }), [12], "a measured time needs no extra test");
+  assert.deepEqual(testWeeks({ ...goalTime, currentSeconds: undefined }), [4, 5, 12], "no time at all needs one too");
+});
+
+test("a timed 5K is planned once the long-run day of its week is in reach, so the days before it stay easy", () => {
+  // The long run is on day 2 of every block week (days 2, 9, 16, 23, ...).
+  const due = (today: number) => {
+    const longRunDayOffset = [1, 2, 3, 4, 5, 6].find((offset) => (today + offset) % 7 === 2);
+    const block = speedBlock(day(today), goalTime, [], longRunDayOffset);
+    return block?.testDue ? block.testFromDayOffset : null;
+  };
+  assert.equal(due(16), null, "only the first days of the test week are in reach, not its long-run day");
+  assert.deepEqual([17, 18, 20, 21, 22].map(due), [4, 3, 1, 1, 1]);
+  assert.equal(due(34), null, "the spare week is over tomorrow");
+  assert.equal(due(72), null);
+  assert.deepEqual([73, 77].map(due), [4, 1], "week 12 works the same way");
+  assert.equal(due(83), null, "week 12 is over tomorrow");
+  assert.match(speedBlock(day(17), goalTime, [], 6)?.reason ?? "", /The next timed 5K comes in week 4, which starts in 4 days\./);
+});
+
+test("the first timed 5K is run once, and its week stays easy afterwards", () => {
+  const ran = (at: number, title = TEST_TITLE): PlannedSession => ({ id: "t", scheduledDate: day(at), title, focus: "mixed", status: "completed" });
+  // Run on day 3 of week 4; the athlete has not saved the time yet.
+  const after = speedBlock(day(25), goalTime, [ran(23)]);
+  assert.equal(after?.testDue, false);
+  assert.equal(after?.testedThisWeek, true);
+  assert.equal(speedBlock(day(23), goalTime, [{ ...ran(23), status: "planned" }])?.testedThisWeek, true, "set for today");
+  assert.equal(speedBlock(day(22), goalTime)?.testedThisWeek, false);
+  assert.match(after?.reason ?? "", /The timed 5K is done or set for today, so the rest of the week is easy\./);
+  assert.match(speedBlock(day(25), { ...goalTime, currentMeasuredAt: day(23) }, [ran(23)])?.reason ?? "", /the rest of the week is easy/);
+  // The spare week is a normal threshold week again.
+  const spare = speedBlock(day(29), goalTime, [ran(23)]);
+  assert.equal(spare?.testDue, false);
+  assert.equal(spare?.testedThisWeek, false);
+  assert.doesNotMatch(spare?.reason ?? "", /rest of the week is easy/);
+  assert.equal(speedBlock(day(25), goalTime, [ran(23, "3K time trial")])?.testDue, false, "a 3K time trial takes the test's place");
+});
+
+test("the block says when the next timed 5K comes and why the first one is early", () => {
+  assert.match(speedBlock(day(4), goalTime)?.reason ?? "", /The next timed 5K comes in week 4, which starts in 17 days\./);
+  assert.match(speedBlock(day(4), { ...goalTime, currentMeasuredAt: day(0) })?.reason ?? "", /comes in week 12, which starts in 73 days\./);
+  const due = speedBlock(day(22), goalTime)?.reason ?? "";
+  assert.match(due, /The current 5K time is an estimate, so this week has a timed 5K\./);
+  assert.doesNotMatch(due, /next timed 5K/);
+  assert.match(speedBlock(day(36), goalTime)?.reason ?? "", /comes in week 12, which starts in 41 days\./);
+  assert.doesNotMatch(speedBlock(day(11 * 7), goalTime)?.reason ?? "", /next timed 5K|estimate/);
 });
 
 test("the time goal is given in paces, and an estimate never reads as measured", () => {
@@ -94,6 +150,39 @@ test("a timed 5K keeps its length in a recovery week and may be the longest run 
   assert.doesNotMatch(messages(15), /longest run must land/);
   assert.doesNotMatch(messages(8), /warm-up and a cool-down/);
   assert.match(messages(5.4), /warm-up and a cool-down/);
+});
+
+test("a timed 5K has no pace to hold, so the watch never calls the athlete too fast", () => {
+  const context = contextWith({ recentRuns: [runSummary(2, 8, "easy"), runSummary(5, 8, "easy"), runSummary(9, 8, "easy")] });
+  const paced = (title: string, dayOffset: number) => ({ ...run(title, dayOffset, "intervals", 8), target: { type: "pace" as const, low: 330, high: 350 }, zone: "Zone 4" });
+  const { sessions } = clampRunningWeek(runningWeek([paced("5 x 800 m", 2), paced(TEST_TITLE, 5)]), context, runningGuardrails(context)).week;
+  assert.deepEqual(sessions.map((session) => [session.target.type, session.target.low, session.target.high, session.zone]), [
+    ["pace", 330, 350, "Zone 4"],
+    ["none", 0, 0, "Best effort"]
+  ]);
+});
+
+test("the least number of runs leaves the timed 5K its length", () => {
+  const minRuns = (testDue: boolean, todayKm = 0) => {
+    const context = recoveryContext();
+    context.periodization!.recoveryWeek = { ...context.periodization!.recoveryWeek!, weeklyKmCap: 17 };
+    context.season = { ...computeSeason(race, START), speedBlock: { ...speedBlock(day(21), goalTime)!, testDue } };
+    if (todayKm > 0) context.todayPlannedRuns = todayPlanned("easy", todayKm);
+    return runningGuardrails(context).frequency;
+  };
+  assert.equal(minRuns(true)?.minRuns, 4, "8 km for the test and three easy runs of 3 km");
+  assert.equal(minRuns(true, 4.5)?.minRuns, 2, "12.5 km left: the test and one easy run");
+  assert.match(minRuns(true, 4.5)?.basis ?? "", /timed 5K/);
+  assert.equal(minRuns(true, 9.5)?.minRuns, 1, "7.5 km left: only a shorter test fits");
+  assert.equal(minRuns(false, 4.5)?.minRuns, 4);
+});
+
+test("with one hard run too many in a recovery week the timed 5K stays", () => {
+  const context = recoveryContext();
+  const week = runningWeek([run("Easy", 1, "easy", 5), run("Short hills", 2, "hills", 6), run(TEST_TITLE, 5, "intervals", 8)]);
+  const { sessions } = clampRunningWeek(week, context, runningGuardrails(context)).week;
+  assert.deepEqual(sessions.map((session) => session.kind), ["easy", "easy", "intervals"]);
+  assert.equal(sessions[2].title, TEST_TITLE);
 });
 
 test("after a quiet spell the week restarts from the runs the athlete handles, inside the cap", () => {

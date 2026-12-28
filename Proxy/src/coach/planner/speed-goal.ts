@@ -4,14 +4,18 @@ import type { CoachRequest, PlannedSession, RunningRequest, SpeedBlock, SpeedFoc
  * Races of 10 km or shorter. An ultra season gives running the lead only in
  * the last weeks; a fast 5K is won over many months, so running leads the
  * whole way and general preparation is split into 12-week blocks, each ending
- * with a timed 5K. The blocks count from the plan block start, so "Start a
- * new plan" begins with the aerobic base again.
+ * with a timed 5K. While the athlete's 5K time is an estimate, the base weeks
+ * end with one too: threshold and speed work need a measured pace. The blocks
+ * count from the plan block start, so "Start a new plan" begins with the
+ * aerobic base again.
  */
 export const SPEED_GOAL = {
   maxDistanceKm: 10,
   weeksInBlock: 12,
   /** Last week of the block with each focus. */
   focusUntilWeek: { aerobic_base: 4, threshold: 8, speed: 11, test: 12 },
+  /** The early test of an athlete without a measured time; the second week is spare. */
+  firstTestWeeks: [4, 5] as readonly number[],
   /** A test this recent is this block's test. */
   testRepeatDays: 21,
   /** A timed result sets interval pace for 12 weeks. */
@@ -20,12 +24,21 @@ export const SPEED_GOAL = {
 
 /** The title every timed 5K carries: the app asks for the elapsed time on it. */
 export const TEST_TITLE = "5K test";
+/** What the app shows as its target. */
+export const TEST_EFFORT = "Best effort";
 
 /** The shortest test run: 5 km timed, with a real warm-up and cool-down. */
 export const TEST_MIN_KM = 7;
+/** The usual one: 2 km of warm-up and 1 km of cool-down. */
+export const TEST_KM = 8;
 
 export function isTestRun(session: { title?: string }): boolean {
   return session.title?.toLowerCase().includes(TEST_TITLE.toLowerCase()) ?? false;
+}
+
+/** A timed 5K, or the shorter time trial in its place while 5 km is too far. */
+export function isTimedRun(session: { title?: string }): boolean {
+  return isTestRun(session) || (session.title?.toLowerCase().includes("time trial") ?? false);
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -41,46 +54,76 @@ export function isSpeedGoal(distanceKm: number): boolean {
   return Number.isFinite(distanceKm) && distanceKm > 0 && distanceKm <= SPEED_GOAL.maxDistanceKm;
 }
 
-/** The block week of `day`; null without a readable plan block start. */
-export function speedFocusAt(blockStartedAt: string | undefined, day: string): Pick<SpeedBlock, "focus" | "block" | "weekOfBlock"> | null {
+/** The block week of `day`, and which day of that week it is (0-6); null without a readable plan block start. */
+export function speedFocusAt(
+  blockStartedAt: string | undefined,
+  day: string
+): (Pick<SpeedBlock, "focus" | "block" | "weekOfBlock"> & { dayOfWeek: number }) | null {
   const start = Date.parse(blockStartedAt ?? "");
   const at = Date.parse(day);
   if (!Number.isFinite(start) || !Number.isFinite(at)) return null;
-  const week = Math.floor(Math.max(0, Math.round((at - start) / DAY_MS)) / 7);
+  const days = Math.max(0, Math.round((at - start) / DAY_MS));
+  const week = Math.floor(days / 7);
   const weekOfBlock = (week % SPEED_GOAL.weeksInBlock) + 1;
   const until = SPEED_GOAL.focusUntilWeek;
   const focus: SpeedFocus = weekOfBlock <= until.aerobic_base ? "aerobic_base"
     : weekOfBlock <= until.threshold ? "threshold"
       : weekOfBlock <= until.speed ? "speed" : "test";
-  return { focus, block: Math.floor(week / SPEED_GOAL.weeksInBlock) + 1, weekOfBlock };
+  return { focus, block: Math.floor(week / SPEED_GOAL.weeksInBlock) + 1, weekOfBlock, dayOfWeek: days % 7 };
 }
 
 export function computeSpeedBlock(
-  request: Pick<CoachRequest, "planBlockStartedAt" | "weekStart" | "plannedSessions">
+  request: Pick<CoachRequest, "planBlockStartedAt" | "weekStart" | "plannedSessions"> & { running?: Pick<RunningRequest, "raceGoal" | "longRunDayOffset"> }
 ): SpeedBlock | null {
   const at = speedFocusAt(request.planBlockStartedAt, request.weekStart);
   if (!at) return null;
-  const testDue = at.focus === "test" && !testedRecently(request.plannedSessions, request.weekStart);
+  const { dayOfWeek, ...week } = at;
+  const { weeksInBlock, firstTestWeeks, focusUntilWeek } = SPEED_GOAL;
+  const testedDaysAgo = daysSinceTest(request.plannedSessions, request.weekStart);
+  const measured = request.running !== undefined && timeGoalOf(request.running.raceGoal, request.weekStart)?.currentIsMeasured === true;
+  const testWeeks = [...(measured || testedDaysAgo !== null ? [] : firstTestWeeks), focusUntilWeek.test];
+  const inTestWeek = testWeeks.includes(week.weekOfBlock);
+  // The plan covers offsets 1-6. The test is due from the night its long-run
+  // day comes into reach: known that early, the days before it stay easy.
+  const testOffsets = testedDaysAgo !== null ? [] : [1, 2, 3, 4, 5, 6].filter((offset) =>
+    testWeeks.includes(((week.weekOfBlock - 1 + Math.floor((dayOfWeek + offset) / 7)) % weeksInBlock) + 1));
+  const testDue = testOffsets.length > 0 && (inTestWeek || testOffsets.includes(request.running?.longRunDayOffset ?? 0));
+  const testedThisWeek = testedDaysAgo !== null && (week.focus === "test" || testedDaysAgo <= dayOfWeek);
+  const nextTestWeek = testDue && inTestWeek ? undefined : testWeeks.find((candidate) => candidate > week.weekOfBlock);
   return {
-    ...at,
-    weeksInBlock: SPEED_GOAL.weeksInBlock,
+    ...week,
+    weeksInBlock,
     testDue,
-    reason: `Week ${at.weekOfBlock} of ${SPEED_GOAL.weeksInBlock} in training block ${at.block}, ${FOCUS_TEXT[at.focus]}.${at.focus === "test" && !testDue ? " The timed 5K is done or set for today, so the rest of the week is easy." : ""}`
+    ...(testDue ? { testFromDayOffset: testOffsets[0] } : {}),
+    testedThisWeek,
+    reason: [
+      `Week ${week.weekOfBlock} of ${weeksInBlock} in training block ${week.block}, ${FOCUS_TEXT[week.focus]}.`,
+      testDue && inTestWeek && week.focus !== "test" ? "The current 5K time is an estimate, so this week has a timed 5K." : "",
+      testedThisWeek ? "The timed 5K is done or set for today, so the rest of the week is easy." : "",
+      nextTestWeek ? `The next timed 5K comes in week ${nextTestWeek}, which starts ${inDays((nextTestWeek - week.weekOfBlock) * 7 - dayOfWeek)}.` : ""
+    ].filter(Boolean).join(" ")
   };
+}
+
+function inDays(days: number): string {
+  return days === 1 ? "tomorrow" : `in ${days} days`;
 }
 
 export function speedFocusText(focus: SpeedFocus): string {
   return FOCUS_TEXT[focus].split(":")[0];
 }
 
-function testedRecently(sessions: PlannedSession[], weekStart: string): boolean {
+/** Days since this block's test, 0 when it is set for today; null when it was not run in the last weeks. */
+export function daysSinceTest(sessions: PlannedSession[], weekStart: string): number | null {
   const today = Date.parse(weekStart);
-  return sessions.some((session) => {
-    if (!isTestRun(session)) return false;
-    const days = Math.round((today - Date.parse(session.scheduledDate)) / DAY_MS);
-    if (days === 0) return session.status !== "missed" && session.status !== "deload";
-    return days > 0 && days <= SPEED_GOAL.testRepeatDays && (session.status === "completed" || session.status === "partial");
+  const days = sessions.filter(isTimedRun).flatMap((session) => {
+    const ago = Math.round((today - Date.parse(session.scheduledDate)) / DAY_MS);
+    const counts = ago === 0
+      ? session.status !== "missed" && session.status !== "deload"
+      : ago > 0 && ago <= SPEED_GOAL.testRepeatDays && (session.status === "completed" || session.status === "partial");
+    return counts ? [ago] : [];
   });
+  return days.length > 0 ? Math.min(...days) : null;
 }
 
 /** The time goal in paces; undefined without a goal time. Unreadable client values count as absent. */

@@ -25,7 +25,8 @@ import type { CoachContext, RunSummary } from "./types";
  *   and 70% from day 8.
  * - Recovery week: weekly km at most 75% of the four block weeks before
  *   (aim 60-75%), long run at most 70% of the recent longest, one quality
- *   session at most.
+ *   session at most. A week with a timed 5K always has room for it
+ *   (periodization.ts), and the test is the quality session that stays.
  */
 export const TAPER_LIMITS = {
   weeklyRatio: {
@@ -75,6 +76,8 @@ export type RecoveryWeekRunLimits = {
   reason: string;
   weeklyKmCap: number | null;
   targetWeeklyKm: { low: number; high: number } | null;
+  /** The cap is above 75% because the timed 5K of this week needs the room. */
+  roomForTest: boolean;
   longRunCapKm: number | null;
   maxQualityRuns: number;
 };
@@ -137,6 +140,7 @@ function recoveryWeekLimits(context: CoachContext, recentLongestKm: number | nul
     reason: periodization.recoveryWeekReason,
     weeklyKmCap: week?.weeklyKmCap ?? (reference && reference > 0 ? round1(reference * RECOVERY_RUN_LIMITS.weeklyKmRatio) : null),
     targetWeeklyKm: week?.targetWeeklyKm ?? (reference && reference > 0 ? { low: round1(reference * 0.6), high: round1(reference * 0.75) } : null),
+    roomForTest: week?.roomForTest === true,
     longRunCapKm: week?.longRunCapKm ?? (recentLongestKm && recentLongestKm > 0 ? round1(recentLongestKm * RECOVERY_RUN_LIMITS.longRunRatio) : null),
     maxQualityRuns: week?.maxQualityRuns ?? RECOVERY_RUN_LIMITS.maxQualityRuns
   };
@@ -339,7 +343,8 @@ export function phaseWeeklyCap(limits: RunningPhaseLimits): { capKm: number; bas
   const candidates: Array<{ capKm: number; basis: string }> = [];
   const recovery = limits.recoveryWeek;
   if (recovery?.weeklyKmCap !== null && recovery?.weeklyKmCap !== undefined) {
-    candidates.push({ capKm: recovery.weeklyKmCap, basis: `planned recovery week: at most 75% of the recent average (aim ${recovery.targetWeeklyKm?.low ?? "60%"}-${recovery.targetWeeklyKm?.high ?? "75%"} km)` });
+    const most = recovery.roomForTest ? "room for the timed 5K and easy runs, nothing else" : "at most 75% of the recent average";
+    candidates.push({ capKm: recovery.weeklyKmCap, basis: `planned recovery week: ${most} (aim ${recovery.targetWeeklyKm?.low ?? "60%"}-${recovery.targetWeeklyKm?.high ?? "75%"} km)` });
   }
   const race = limits.race;
   if (race?.weeklyKmCap !== null && race?.weeklyKmCap !== undefined) {

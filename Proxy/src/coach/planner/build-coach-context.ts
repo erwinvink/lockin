@@ -124,7 +124,7 @@ function buildBaseContext(request: CoachRequest, now: Date): CoachContext {
     },
     adherence,
     ...planBlockContext(request),
-    periodization: computePeriodization({ request, readinessState: state, now }),
+    periodization: computePeriodization({ request, readinessState: state, now, holdsTest: speedBlock?.testDue || speedBlock?.testedThisWeek }),
     plannedWork: summarizePlannedWork(blockSessions, blockLogs, request.weekStart, today, request.plannedSessions, blockStartMs),
     readiness: {
       state,

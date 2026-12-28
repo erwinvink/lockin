@@ -2,6 +2,7 @@ import { isRaceRun } from "./compute-training-signals";
 import { highEffortOffPlan } from "./effort-flags";
 import { plural, round1 } from "./numbers";
 import { daysBetween, POST_RACE_STRENGTH_TEXT, postRaceDaysFor, SEASON_LIMITS } from "./season";
+import { isTimedRun } from "./speed-goal";
 import type {
   BlockWeekClassification,
   BlockWeekSummary,
@@ -60,6 +61,12 @@ export const RECOVERY_CYCLE = {
   running: {
     weeklyKmCapRatio: 0.75,
     weeklyKmTargetRatio: { low: 0.6, high: 0.75 },
+    /**
+     * A timed 5K keeps its length (8 km with warm-up and cool-down) in a
+     * recovery week. At a low volume 75% would not hold it, so that week has
+     * room for the test and two to three easy runs of 3 km.
+     */
+    testWeekKm: { low: 14, high: 17 },
     longRunRatio: 0.7,
     maxQualityRuns: 1
   },
@@ -95,6 +102,8 @@ type WeekData = {
   plannedHardSets: number;
   executedHardSets: number;
   executedStrengthSessions: number;
+  /** A timed 5K was run in this week. */
+  tested: boolean;
   /** Pain >= 4 or very weak feedback: a reactive offload for every athlete. */
   wholeBodyReason: string | null;
   /** A deloaded session or three off-plan RPE 9+ sessions: a reactive offload for a strength-only athlete. */
@@ -106,9 +115,11 @@ export type PeriodizationInput = {
   request: CoachRequest;
   readinessState: ContextState;
   now: Date;
+  /** This week has a timed 5K, still to come or already run (speed-goal.ts). */
+  holdsTest?: boolean;
 };
 
-export function computePeriodization({ request, readinessState }: PeriodizationInput): PeriodizationContext {
+export function computePeriodization({ request, readinessState, holdsTest = false }: PeriodizationInput): PeriodizationContext {
   const blockStart = typeof request.planBlockStartedAt === "string" ? Date.parse(request.planBlockStartedAt) : Number.NaN;
   const weekStart = Date.parse(request.weekStart);
   const base = { cycle: "3:1" as const, recoveryWeek: null };
@@ -200,7 +211,7 @@ export function computePeriodization({ request, readinessState }: PeriodizationI
     recoveryWeekDue: due,
     recoveryWeekReason: reason,
     lastLoadingWeekHardSets,
-    recoveryWeek: due ? recoveryLimits(weekStartIso, weekEndIso, reference, dataFor, lastLoadingWeekHardSets) : null,
+    recoveryWeek: due ? recoveryLimits(weekStartIso, weekEndIso, reference, dataFor, lastLoadingWeekHardSets, holdsTest) : null,
     recentWeeks: summaries.slice(-6)
   };
 }
@@ -288,6 +299,7 @@ function collectWeek(
     plannedHardSets: hardSets(strengthSessions),
     executedHardSets: hardSets(executed),
     executedStrengthSessions: executed.length,
+    tested: sessions.some((session) => within(session.scheduledDate) && isTimedRun(session) && (session.status === "completed" || session.status === "partial")),
     wholeBodyReason,
     strengthReason,
     raceReason
@@ -338,8 +350,9 @@ function classifyWeek(
   const strengthRef = reference.hardSets !== null && reference.hardSets >= RECOVERY_CYCLE.minReferenceHardSets ? reference.hardSets : null;
 
   if (plannedRecovery) {
+    const { executedRecoveryRatio, running } = RECOVERY_CYCLE;
     const done = runningRef !== null
-      ? data.runningKmAfterDayOne <= RECOVERY_CYCLE.executedRecoveryRatio * (6 / 7) * runningRef
+      ? data.runningKmAfterDayOne <= (executedRecoveryRatio / running.weeklyKmCapRatio) * (6 / 7) * recoveryKm(runningRef, data.tested)
       : strengthRef !== null
         ? data.executedHardSets <= 0.8 * strengthRef
         : true;
@@ -384,25 +397,36 @@ function lastLoadingHardSets(dataFor: (index: number) => WeekData, summaries: Bl
   return hardSets !== null && hardSets >= RECOVERY_CYCLE.minReferenceHardSets ? hardSets : null;
 }
 
+/** The most km of a recovery week: 75% of the reference, or the room a timed 5K needs. */
+function recoveryKm(referenceKm: number, holdsTest: boolean): number {
+  const { weeklyKmCapRatio, testWeekKm } = RECOVERY_CYCLE.running;
+  return Math.max(referenceKm * weeklyKmCapRatio, holdsTest ? testWeekKm.high : 0);
+}
+
 function recoveryLimits(
   startsAt: string,
   endsAt: string,
   reference: Reference,
   dataFor: (index: number) => WeekData,
-  referenceHardSets: number | null
+  referenceHardSets: number | null,
+  holdsTest: boolean
 ): NonNullable<PeriodizationContext["recoveryWeek"]> {
   const { running, strength } = RECOVERY_CYCLE;
   const referenceKm = reference.runningKm !== null && reference.runningKm > 0 ? reference.runningKm : null;
+  const roomForTest = referenceKm !== null && recoveryKm(referenceKm, holdsTest) > recoveryKm(referenceKm, false);
   const longest = Math.max(0, ...reference.weeks.map((index) => dataFor(index).longestRunKm));
   return {
     startsAt,
     endsAt,
     referenceWeeklyKm: referenceKm,
-    weeklyKmCap: referenceKm === null ? null : round1(referenceKm * running.weeklyKmCapRatio),
+    weeklyKmCap: referenceKm === null ? null : round1(recoveryKm(referenceKm, holdsTest)),
     targetWeeklyKm:
       referenceKm === null
         ? null
-        : { low: round1(referenceKm * running.weeklyKmTargetRatio.low), high: round1(referenceKm * running.weeklyKmTargetRatio.high) },
+        : roomForTest
+          ? { ...running.testWeekKm }
+          : { low: round1(referenceKm * running.weeklyKmTargetRatio.low), high: round1(referenceKm * running.weeklyKmTargetRatio.high) },
+    ...(roomForTest ? { roomForTest: true as const } : {}),
     longRunCapKm: longest > 0 ? round1(longest * running.longRunRatio) : null,
     maxQualityRuns: running.maxQualityRuns,
     referenceHardStrengthSets: referenceHardSets,

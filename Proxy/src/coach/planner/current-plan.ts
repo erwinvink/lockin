@@ -5,7 +5,7 @@ import { plural, round1 } from "./numbers";
 import { feltWorseThanUsual } from "./run-feel";
 import { NORMAL_READINESS_STATES, readinessStateAt } from "./readiness-state";
 import { describeSteps } from "./run-steps";
-import { isSpeedGoal, speedFocusAt, speedFocusText } from "./speed-goal";
+import { computeSpeedBlock, daysSinceTest, isSpeedGoal, isTimedRun, speedFocusAt, speedFocusText } from "./speed-goal";
 import { computeSeason, daysBetween, postRaceDaysFor, seasonPhaseText } from "./season";
 import type {
   CoachContext,
@@ -344,6 +344,13 @@ export function planChangeSignals(
       const focusNow = speedFocusAt(request.planBlockStartedAt, request.weekStart);
       if (isSpeedGoal(raceGoal.distanceKm) && current === "general_preparation" && focusThen && focusNow && focusThen.focus !== focusNow.focus) {
         signals.push(`The 5K training block moved from ${speedFocusText(focusThen.focus)} to ${speedFocusText(focusNow.focus)} since the plan was made.`);
+      }
+      // The first timed 5K comes inside the base weeks, so no change of focus announces it.
+      if (isSpeedGoal(raceGoal.distanceKm) && current === "general_preparation") {
+        const planned = plan.runs.some(isTimedRun);
+        if (!planned && computeSpeedBlock(request)?.testDue) signals.push("A timed 5K is due and the plan has none.");
+        // The app reports a finished run once it is opened; the night before that may have planned the test again.
+        if (planned && daysSinceTest(request.plannedSessions, request.weekStart) !== null) signals.push("The timed 5K is done or set for today, and the plan has another one.");
       }
     }
   }
