@@ -6,7 +6,7 @@ import { coachReferencePointsFor } from "./compute-training-signals";
 import { clampRunningWeek, runningGuardrails } from "./running-guardrails";
 import { contextWith, recoveryContext, run, runningWeek, runSummary, todayPlanned } from "./running.fixtures";
 import { computeSeason, hybridCoachReadLens } from "./season";
-import { computeSpeedBlock, isTimedRun, SPEED_GOAL, speedFocusAt, TEST_TITLE, timeGoalOf } from "./speed-goal";
+import { computeSpeedBlock, isTimedRun, SPEED_GOAL, speedFocusAt, TEST_EFFORT, TEST_TITLE, timeGoalOf } from "./speed-goal";
 import type { PlannedSession, RunningRequest, RunningWeek, WeeklyPlan, CoachContext } from "./types";
 import { withoutLegsBeforeHardRuns } from "./validate-combined-week";
 import { validateRunningWeek } from "./validate-running-week";
@@ -158,6 +158,7 @@ test("the 5K reference states the computed block weeks and the exact test title"
   const text = readFileSync(join(process.cwd(), "src", "coach", "skills", "running-coach-planner", "references", "5k-speed.md"), "utf8");
   const until = SPEED_GOAL.focusUntilWeek;
   assert.ok(text.includes(`"${TEST_TITLE}"`));
+  assert.ok(text.includes(`"${TEST_EFFORT}"`), "the coach knows the test shows no pace, so its notes do not point at one");
   assert.ok(text.includes(`| \`aerobic_base\` | 1-${until.aerobic_base} |`));
   assert.ok(text.includes(`| \`threshold\` | ${until.aerobic_base + 1}-${until.threshold} |`));
   assert.ok(text.includes(`| \`speed\` | ${until.threshold + 1}-${until.speed} |`));
