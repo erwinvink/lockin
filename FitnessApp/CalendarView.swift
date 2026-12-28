@@ -309,6 +309,7 @@ private struct ComingUpRow: View {
 /// A past session: how it went against the plan, and its outcome. A run opens
 /// what the watch recorded and its rating.
 private struct HistoryRow: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     var session: WorkoutSession
     var log: PerformanceLog?
     var runLog: RunLog?
@@ -316,6 +317,11 @@ private struct HistoryRow: View {
     var needsRating: Bool
     /// Set for a run that was logged.
     var onOpen: (() -> Void)?
+
+    /// What the athlete ran per repetition; empty for a run in one block.
+    private var repetitions: [RunLap] {
+        runLog.map { repetitionLaps($0.laps, plannedKind: session.runKind) } ?? []
+    }
 
     var body: some View {
         if let onOpen {
@@ -350,6 +356,10 @@ private struct HistoryRow: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            // Large text needs the room itself; the run's own screen has the picture.
+            if let runLog, !repetitions.isEmpty, !textSize.isAccessibilitySize {
+                RunRidgeThumbnail(laps: runLog.laps)
+            }
             if needsRating {
                 Text("Rate")
                     .font(.trail(14, .semibold, relativeTo: .subheadline))
@@ -400,6 +410,18 @@ private struct HistoryRow: View {
             return planned > 0 ? "\(runDistanceText(km: planned)) planned" : "Run"
         }
         var parts: [String] = []
+        // Over the warm-up, the jogs and the cool-down the run's own pace and
+        // heart rate say little; the pace of the repetitions does.
+        if repetitions.count > 1 {
+            parts = [
+                runDistanceText(km: runLog.distanceKm),
+                "reps \(runPaceText(secondsPerKm: averagePaceSecPerKm(of: repetitions)))"
+            ]
+            if runLog.rpe > 0 {
+                parts.append("RPE \(runLog.rpe)")
+            }
+            return parts.joined(separator: ", ")
+        }
         if planned > 0 {
             let plannedNumber = planned.formatted(.number.precision(.fractionLength(0...1)))
             parts.append("\(runLog.distanceKm.formatted(.number.precision(.fractionLength(0...1)))) of \(plannedNumber) km")

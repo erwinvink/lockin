@@ -205,7 +205,7 @@ final class DesignScreenshotTour: XCTestCase {
         }
         snap(app, "speed-3b-history", in: directory)
         sprints.tap()
-        XCTAssertTrue(app.staticTexts["Repetitions"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Average of 6 repetitions")).firstMatch.waitForExistence(timeout: 5))
         snap(app, "speed-3c-run", in: directory)
         app.swipeUp()
         snap(app, "speed-3d-run-scrolled", in: directory)
@@ -241,6 +241,13 @@ final class DesignScreenshotTour: XCTestCase {
             attempts += 1
         }
         snap(app, "speed-6-profile", in: directory)
+
+        // Today, right after the sprints.
+        app.terminate()
+        app.launchArguments.append("SeedSprintsToday")
+        app.launch()
+        XCTAssertTrue(app.staticTexts["This week"].waitForExistence(timeout: 8))
+        snap(app, "speed-7-today-sprints", in: directory)
     }
 
     /// Needs a proxy (or a stub) answering POST /coach-chat; set
@@ -496,14 +503,15 @@ final class FitnessAppUITests: XCTestCase {
         XCTAssertTrue(sprints.waitForExistence(timeout: 5), "A finished run opens from the history")
         scrollToHittable(sprints, in: app)
         XCTAssertTrue((sprints.value as? String)?.contains("RPE 8") == true, "The history shows the rating")
+        XCTAssertTrue((sprints.value as? String)?.contains("reps 3:51 /km") == true, "The history shows the pace that counted")
         sprints.tap()
 
-        XCTAssertTrue(app.staticTexts["8, Very hard"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["3:51 /km, Average of 6 repetitions. Planned: 4:00\u{2013}4:20 /km. All 6 faster than planned"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Fastest: repetition 1, 3:46 /km"].exists)
+        XCTAssertTrue(repetitionRow(app, "Repetition 1, 100 m, 22.6 sec, 3:46 /km").exists)
+        XCTAssertTrue(repetitionRow(app, "Repetition 6, 103 m, 23.9 sec, 3:52 /km").exists)
+        XCTAssertTrue(app.staticTexts["8, Very hard"].exists)
         XCTAssertTrue(app.buttons["Weak"].isSelected)
-        XCTAssertTrue(app.staticTexts["Repetitions"].exists)
-        XCTAssertTrue(app.staticTexts["3:51 /km on average"].exists)
-        XCTAssertTrue(app.staticTexts["Repetition 1, 100 m, 0:23, 3:46 /km"].exists)
-        XCTAssertTrue(app.staticTexts["Repetition 6, 103 m, 0:24, 3:52 /km"].exists)
         XCTAssertFalse(elementContaining(app, "reps left").exists, "Reps left is for strength work")
         app.buttons["Cancel"].tap()
 
@@ -516,7 +524,28 @@ final class FitnessAppUITests: XCTestCase {
             XCTAssertFalse(app.buttons["RPE \(value)"].isSelected, "RPE \(value)")
         }
         XCTAssertFalse(app.buttons["Normal"].isSelected)
-        XCTAssertFalse(app.staticTexts["Repetitions"].exists)
+        XCTAssertFalse(elementContaining(app, "Average of").exists, "A run without laps has no repetitions to show")
+    }
+
+    func testTodayShowsTheRepetitionsOfTheRunThatWasJustFinished() {
+        let app = XCUIApplication()
+        app.launchArguments = ["UITesting", "SeedTwoWeeksActivity", "SeedSpeedGoal", "SeedSprintsToday"]
+        app.launch()
+
+        let card = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Average of 6 repetitions")).firstMatch
+        XCTAssertTrue(card.waitForExistence(timeout: 8))
+        XCTAssertTrue(card.label.contains("All 6 faster than planned"))
+        XCTAssertFalse(repetitionRow(app, "Repetition 1, 100 m, 22.6 sec, 3:46 /km").exists, "The rows are on the run's own screen")
+
+        scrollToHittable(card, in: app)
+        card.tap()
+        XCTAssertTrue(repetitionRow(app, "Repetition 1, 100 m, 22.6 sec, 3:46 /km").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["8, Very hard"].exists)
+    }
+
+    /// A match by pattern: the tenths have a comma or a point, by region.
+    private func repetitionRow(_ app: XCUIApplication, _ pattern: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", pattern)).firstMatch
     }
 
     func testTwoWeekSeedPreviewDataSurfaces() {
