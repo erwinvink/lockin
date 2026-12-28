@@ -522,7 +522,7 @@ struct RunBlocksChart: View {
             let kilometres = runKilometreMarks(blocks, layout: layout)
             drawScale(kilometres ?? runTimeMarks(blocks, layout: layout), in: context, y: ground + 4, width: size.width)
             if hasPaces {
-                drawPaces(in: context, frames: frames, kilometres: kilometres)
+                drawPaces(in: context, frames: frames, kilometres: kilometres, top: sky)
             }
         }
         .frame(height: ground + 4 + textLine)
@@ -580,40 +580,62 @@ struct RunBlocksChart: View {
         }
     }
 
-    /// The pace in the blocks that have room for it; the jogs go without. The
-    /// kilometres of a steady run all have theirs, upright when they are narrow,
-    /// or none has; in a very long run only those with a number under them.
-    private func drawPaces(in context: GraphicsContext, frames: [CGRect], kilometres: [RunScaleMark]?) {
+    /// The pace of every block that has room for it; the jogs go without. In a very
+    /// long run only the kilometres with a number under them have one.
+    private func drawPaces(in context: GraphicsContext, frames: [CGRect], kilometres: [RunScaleMark]?, top: CGFloat) {
         let isSteady = blocks.allSatisfy { $0.kind == "run" }
         let isCrowded = (frames.last?.maxX ?? 0) / CGFloat(max(1, frames.count)) < 20
         let paces = zip(blocks, frames).filter { block, frame in
             guard block.kind != "recover", block.speed > 0 else { return false }
             return !isCrowded || (kilometres?.contains { frame.minX...frame.maxX ~= $0.x } ?? true)
         }.map { block, frame in
-            let label = context.resolve(block.isHard == true
-                ? text(format(seconds: block.pace), .semibold, .white)
-                : text(format(seconds: block.pace), isSteady ? .semibold : .medium, isSteady ? AppTheme.text : AppTheme.bodyText))
-            return (label: label, size: label.measure(in: CGSize(width: CGFloat.infinity, height: .infinity)), frame: frame)
+            let isMain = isSteady || block.isHard == true
+            func label(_ color: Color) -> Text { text(format(seconds: block.pace), isMain ? .semibold : .medium, color) }
+            return (
+                inside: label(block.isHard == true ? .white : isMain ? AppTheme.text : AppTheme.bodyText),
+                above: label(isMain ? AppTheme.text : AppTheme.bodyText), frame: frame
+            )
         }
-        func fits(_ size: CGSize, _ frame: CGRect, upright: Bool) -> Bool {
-            // Digits are lower than their line.
-            upright
-                ? size.height * 0.75 <= frame.width && size.width + 8 <= frame.height
-                : size.width + 7 <= frame.width && size.height + 6 <= frame.height
-        }
-        // The last kilometre is often a short one: it does not decide for the others.
-        let isUpright = isSteady && !paces.dropLast().allSatisfy { fits($0.size, $0.frame, upright: false) }
-        guard !isUpright || paces.dropLast().allSatisfy({ fits($0.size, $0.frame, upright: true) }) else { return }
-
-        for (label, size, frame) in paces where fits(size, frame, upright: isUpright) {
+        let sizes = paces.map { context.resolve($0.inside).measure(in: CGSize(width: CGFloat.infinity, height: .infinity)) }
+        for (pace, spot) in zip(paces, runPaceSpots(sizes: sizes, frames: paces.map(\.frame), isSteady: isSteady, top: top)) {
+            guard let spot else { continue }
             var context = context
-            context.translateBy(x: frame.midX, y: frame.maxY - (isUpright ? 5 : 3))
-            if isUpright {
+            context.translateBy(x: pace.frame.midX, y: spot.y)
+            if spot.isUpright {
                 context.rotate(by: .degrees(-90))
             }
-            context.draw(label, at: .zero, anchor: isUpright ? .leading : .bottom)
+            context.draw(spot.isInside ? pace.inside : pace.above, at: .zero, anchor: spot.isUpright ? .leading : .bottom)
         }
     }
+}
+
+/// Where the pace of a block stands.
+struct RunPaceSpot: Equatable {
+    var y: CGFloat
+    var isInside: Bool
+    var isUpright: Bool
+}
+
+/// On the foot of its block, or just above a block that is too low for it, like a
+/// kilometre with a stop in it. Nil for a block without room. The kilometres of a
+/// steady run all have theirs, upright when they are narrow, or none has.
+func runPaceSpots(sizes: [CGSize], frames: [CGRect], isSteady: Bool, top: CGFloat) -> [RunPaceSpot?] {
+    let labels = Array(zip(sizes, frames))
+    // The last kilometre is often a short one: it does not decide for the others.
+    let isUpright = isSteady && !labels.dropLast().allSatisfy { size, frame in size.width + 7 <= frame.width }
+    let spots = labels.map { size, frame -> RunPaceSpot? in
+        // Digits are lower than their line.
+        let (width, height) = isUpright ? (size.height * 0.75, size.width + 8) : (size.width + 7, size.height + 6)
+        guard width <= frame.width else { return nil }
+        if height <= frame.height {
+            return RunPaceSpot(y: frame.maxY - (isUpright ? 5 : 3), isInside: true, isUpright: isUpright)
+        }
+        let foot = frame.minY - (isUpright ? 4 : 1)
+        return foot - (isUpright ? size.width : size.height) >= top
+            ? RunPaceSpot(y: foot, isInside: false, isUpright: isUpright)
+            : nil
+    }
+    return isSteady && spots.dropLast().contains(nil) ? spots.map { _ in nil } : spots
 }
 
 /// The planned run on top of the card with its numbers.
