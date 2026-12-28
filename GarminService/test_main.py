@@ -646,7 +646,7 @@ def test_push_tags_each_created_workout_with_its_session(monkeypatch):
 
     (result,) = client.post("/workouts/push", json={"workouts": [PUSH_WORKOUT]}).json()
 
-    assert result == {"sessionId": "sess-1", "garminWorkoutId": "501", "scheduled": True, "error": None}
+    assert result == {"sessionId": "sess-1", "garminWorkoutId": "501", "scheduled": True, "error": None, "connected": True}
     uploaded = next(call[1] for call in fake.calls if call[0] == "upload_workout")
     assert "lockin:sess-1:" in uploaded["description"]
     assert uploaded["description"].startswith("Z3")
@@ -664,7 +664,7 @@ def test_push_reuses_a_scheduled_workout_left_by_a_timed_out_push(monkeypatch):
 
     (result,) = client.post("/workouts/push", json={"workouts": [PUSH_WORKOUT]}).json()
 
-    assert result == {"sessionId": "sess-1", "garminWorkoutId": "77", "scheduled": True, "error": None}
+    assert result == {"sessionId": "sess-1", "garminWorkoutId": "77", "scheduled": True, "error": None, "connected": True}
     assert not any(call[0] in ("upload_workout", "schedule_workout") for call in fake.calls)
     assert ("get_scheduled_workouts", 2026, 6) in fake.calls
 
@@ -710,6 +710,62 @@ def test_push_still_creates_when_the_workout_list_fails(monkeypatch):
 
     assert result["garminWorkoutId"] == "503"
     assert result["scheduled"] is True
+
+
+def test_push_tells_whether_garmin_was_connected(monkeypatch):
+    (result,) = client.post("/workouts/push", json={"workouts": [PUSH_WORKOUT]}).json()
+    assert result["connected"] is False and result["scheduled"] is False
+
+    monkeypatch.setattr(main, "_client", FakeGarmin(upload_workout=_raise(GarminConnectConnectionError("Read timed out"))))
+    (result,) = client.post("/workouts/push", json={"workouts": [PUSH_WORKOUT]}).json()
+    assert result["connected"] is True and result["garminWorkoutId"] is None
+
+
+# ---------------------------------------------------------------------------
+# /workouts/delete by session: what an unanswered push left behind
+# ---------------------------------------------------------------------------
+
+
+def _delete_session(fake, monkeypatch):
+    monkeypatch.setattr(main, "_client", fake)
+    (result,) = client.post("/workouts/delete", json={"workoutIds": ["session:sess-1"]}).json()
+    return result, [call[1] for call in fake.calls if call[0] == "delete_workout"]
+
+
+def test_delete_by_session_removes_every_workout_of_that_run_and_no_other(monkeypatch):
+    outdated = dict(PUSH_WORKOUT, distanceKm=12)
+    fake = FakeGarmin(get_workouts=lambda _start, _limit: [
+        _tagged(66, payload=outdated),
+        _tagged(70, session_id="sess-10"),
+        {"workoutId": 9, "workoutName": "Made by hand", "description": None},
+        _tagged(77),
+    ])
+    result, deleted = _delete_session(fake, monkeypatch)
+    assert result == {"workoutId": "session:sess-1", "deleted": True, "error": None}
+    assert deleted == ["66", "77"]
+
+
+def test_delete_by_session_is_done_when_garmin_has_nothing_for_it(monkeypatch):
+    result, deleted = _delete_session(FakeGarmin(get_workouts=lambda _start, _limit: []), monkeypatch)
+    assert result == {"workoutId": "session:sess-1", "deleted": True, "error": None}
+    assert deleted == []
+
+
+def test_delete_by_session_is_not_done_while_garmin_cannot_be_read(monkeypatch):
+    fake = FakeGarmin(get_workouts=_raise(GarminConnectConnectionError("API Error 503")))
+    result, deleted = _delete_session(fake, monkeypatch)
+    assert result["deleted"] is False and result["error"]
+    assert deleted == []
+
+
+def test_delete_by_session_is_not_done_until_every_workout_is_gone(monkeypatch):
+    def delete_workout(workout_id):
+        raise GarminConnectConnectionError("API Error 404" if workout_id == "66" else "API Error 500")
+
+    fake = FakeGarmin(get_workouts=lambda _start, _limit: [_tagged(66), _tagged(77)], delete_workout=delete_workout)
+    result, deleted = _delete_session(fake, monkeypatch)
+    assert deleted == ["66", "77"]
+    assert result["deleted"] is False and "API Error 500" in result["error"]
 
 
 # ---------------------------------------------------------------------------

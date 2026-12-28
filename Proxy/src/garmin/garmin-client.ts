@@ -35,6 +35,8 @@ export type GarminPushResult = {
   garminWorkoutId: string | null;
   scheduled: boolean;
   error: string | null;
+  /** False when there was no Garmin login, so this push cannot have made anything. */
+  connected?: boolean;
 };
 
 export type GarminDeleteResult = {

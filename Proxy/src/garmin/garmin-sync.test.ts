@@ -377,6 +377,70 @@ test("a second retry finishes a replacement that failed halfway, with every run 
   assert.deepEqual(calls, ["delete old-run-wed,old-run-fri", "delete old-run-fri", "push run-wed,run-fri"]);
 });
 
+test("after a night without an answer from Garmin the next plan leaves one run per day", async (t) => {
+  const store = await tempStore(t);
+  const calls: string[] = [];
+  const submit = (today: string, sessionIds: string[], overrides: object = {}) => submitGarminSyncPlan(store, {
+    userId: "user-1",
+    planRevisionId: `plan-${today}`,
+    lockedThroughDate: today,
+    workouts: sessionIds.map((sessionId, index) => runOn(sessionId, ["2026-12-30", "2027-01-01"][index]))
+  }, { ...replacingDeps(calls), now: () => new Date(`${today}T07:00:00Z`), ...overrides });
+
+  // The push may have made the workouts: the proxy never got their ids.
+  await submit("2026-12-28", ["mon-wed", "mon-fri"], { pushWorkouts: async () => ({ results: [], error: "Garmin service timed out." }) });
+  const response = await submit("2026-12-29", ["tue-wed", "tue-fri"]);
+
+  assert.deepEqual(calls, ["delete session:mon-wed,session:mon-fri", "push tue-wed,tue-fri"]);
+  assert.deepEqual(response.workouts.map((workout) => workout.sessionId), ["tue-wed", "tue-fri"]);
+  assert.equal(response.status, "synced");
+
+  await submit("2026-12-29", ["tue-wed", "tue-fri"]);
+  assert.equal(calls.length, 2, "nothing is left to clean up");
+});
+
+test("a run that comes back and is dropped again is removed again", async (t) => {
+  const store = await tempStore(t);
+  const calls: string[] = [];
+  const failing = { ...replacingDeps(calls), now: () => new Date("2026-12-28T22:00:00Z"), pushWorkouts: async () => ({ results: [], error: "Garmin service timed out." }) };
+  const submit = (workouts: object[]) => submitGarminSyncPlan(store, { userId: "user-1", planRevisionId: "plan", lockedThroughDate: "2026-12-28", workouts }, failing);
+
+  for (let round = 0; round < 2; round += 1) {
+    await submit([runOn("run-wed", "2026-12-30")]);
+    await submit([]);
+  }
+
+  assert.deepEqual(calls, ["delete session:run-wed", "delete session:run-wed"]);
+});
+
+test("a dropped run is only looked up on Garmin when a push may have made it", async (t) => {
+  const notMade = { garminWorkoutId: null, scheduled: false };
+  const cases = [
+    { pushes: [{ ...notMade, error: "not logged in", connected: false }], cleanUp: [] },
+    { pushes: [{ ...notMade, error: "ReadTimeout", connected: true }], cleanUp: ["delete session:mon-wed"] },
+    { pushes: [{ ...notMade, error: "ReadTimeout", connected: true }, { ...notMade, error: "not logged in", connected: false }], cleanUp: ["delete session:mon-wed"] }
+  ];
+  for (const { pushes, cleanUp } of cases) {
+    const store = await tempStore(t);
+    const calls: string[] = [];
+    const submit = (hour: number, sessionId: string, push: (typeof pushes)[number]) => submitGarminSyncPlan(store, {
+      userId: "user-1", planRevisionId: "plan", lockedThroughDate: "2026-12-28", workouts: [runOn(sessionId, "2026-12-30")]
+    }, {
+      ...replacingDeps(calls),
+      now: () => new Date(`2026-12-28T${hour}:00:00Z`),
+      pushWorkouts: async () => ({ results: [{ sessionId, ...push }] })
+    });
+
+    for (const [index, push] of pushes.entries()) await submit(10 + index, "mon-wed", push);
+    const last = pushes[pushes.length - 1];
+    const response = await submit(20, "tue-wed", last);
+
+    assert.deepEqual(calls, cleanUp, last.error);
+    assert.equal(response.lastError, last.error, "the real reason stays visible");
+    assert.equal(response.pendingDeleteCount, 0);
+  }
+});
+
 test("a plan sync replaces an unchanged run that an older workout builder pushed", async (t) => {
   const store = await tempStore(t);
   await seedFromOlderBuilder(store, [runOn("run-wed", "2026-12-30")]);

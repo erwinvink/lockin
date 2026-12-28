@@ -32,6 +32,8 @@ export type GarminWorkoutSyncRecord = {
   payload: GarminSyncWorkoutPayload;
   status: GarminSyncOperationStatus;
   garminWorkoutId: string | null;
+  /** A push got no clear answer: this run may be on Garmin under an id nobody here knows. */
+  maybeOnGarmin?: boolean;
   attempts: number;
   lastError: string | null;
   nextRetryAt: string | null;

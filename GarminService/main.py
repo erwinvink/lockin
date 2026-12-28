@@ -761,6 +761,7 @@ def push_workouts(body: PushBody) -> list[dict[str, Any]]:
                 "garminWorkoutId": None,
                 "scheduled": False,
                 "error": None,
+                "connected": client is not None,  # False: Garmin surely made nothing
             }
             if client is None:
                 result["error"] = _last_error(user_id) or "not logged in"
@@ -819,37 +820,55 @@ def push_workouts(body: PushBody) -> list[dict[str, Any]]:
     return results
 
 
+# In place of a workout id: every workout a push made for this Lockin session.
+# For a push that never answered, so nobody knows the ids.
+_SESSION_REF = "session:"
+
+
+def _delete_workout(client: Garmin, user_id: str, workout_id: str) -> str | None:
+    """Deletes one workout. The error text, or None when it is gone."""
+    try:
+        with _io_lock:
+            client.delete_workout(workout_id)
+    except Exception as exc:  # noqa: BLE001
+        # delete_workout bypasses the library's error-translation decorator,
+        # so a missing workout surfaces as the raw "API Error 404[ - detail]"
+        # message. Anchor the match: a 404 mentioned elsewhere (e.g. "API
+        # Error 500 - upstream 404") must not count as already-deleted.
+        text = str(exc)
+        if text.startswith("API Error 404") or "not found" in text.lower():
+            return None  # already gone — that's the goal state
+        _drop_client_on_auth_error(exc, user_id)
+        return f"{type(exc).__name__}: {exc}"
+    return None
+
+
 @app.post("/workouts/delete")
 def delete_workouts(body: DeleteBody) -> list[dict[str, Any]]:
-    """Per-id delete; ids that are already gone count as deleted. One failing
-    id never aborts the batch."""
+    """Per-id delete; ids that are already gone count as deleted. An id may
+    also be "session:<sessionId>". One failing id never aborts the batch."""
     user_id = _clean_user_id(body.userId)
     client = _get_client(user_id)
+    library: list[Any] | None = None
+    if client is not None and any(str(raw_id).startswith(_SESSION_REF) for raw_id in body.workoutIds):
+        # A push that timed out may still be running: wait for it, then look.
+        with _push_lock(user_id):
+            library = _list_workouts(client, user_id)
     results: list[dict[str, Any]] = []
     for raw_id in body.workoutIds:
         workout_id = str(raw_id)
-        result: dict[str, Any] = {"workoutId": workout_id, "deleted": False, "error": None}
+        error: str | None = None
         if client is None:
-            result["error"] = _last_error(user_id) or "not logged in"
-            results.append(result)
-            continue
-        try:
-            with _io_lock:
-                client.delete_workout(workout_id)
-            result["deleted"] = True
-        except Exception as exc:  # noqa: BLE001
-            # delete_workout bypasses the library's error-translation
-            # decorator, so a missing workout surfaces as the raw
-            # "API Error 404[ - detail]" message. Anchor the match: a 404
-            # mentioned elsewhere (e.g. "API Error 500 - upstream 404")
-            # must not count as already-deleted.
-            text = str(exc)
-            if text.startswith("API Error 404") or "not found" in text.lower():
-                result["deleted"] = True  # already gone — that's the goal state
-            else:
-                _drop_client_on_auth_error(exc, user_id)
-                result["error"] = f"{type(exc).__name__}: {exc}"
-        results.append(result)
+            error = _last_error(user_id) or "not logged in"
+        elif not workout_id.startswith(_SESSION_REF):
+            error = _delete_workout(client, user_id, workout_id)
+        elif library is None:
+            error = "the workouts on Garmin could not be read"
+        else:
+            tagged = tagged_session_fingerprints(library, workout_id.removeprefix(_SESSION_REF))
+            errors = [_delete_workout(client, user_id, tagged_id) for tagged_id, _ in tagged]
+            error = next((text for text in errors if text), None)
+        results.append({"workoutId": workout_id, "deleted": error is None, "error": error})
     return results
 
 

@@ -100,7 +100,8 @@ checked to stay inside `users/` before anything is read, written or removed.
 - `POST /workouts/push` body `{"userId","workouts":[{"sessionId","title","date","kind",
   "distanceKm","durationMinutes","target":{"type","low","high"},"notes",
   "steps"?:[{"kind","meters"}]}]}` →
-  per item `{"sessionId","garminWorkoutId","scheduled","error"}`. Creates a
+  per item `{"sessionId","garminWorkoutId","scheduled","error","connected"}`
+  (`connected` false: no Garmin login, so nothing was made). Creates a
   structured workout and schedules it on `date`. Every step ends by itself, so
   the watch goes on without a button press: a run with a distance becomes
   distance legs that add up to it (its own `steps`, with equal repetitions as
@@ -119,7 +120,9 @@ checked to stay inside `users/` before anything is read, written or removed.
   calendar for `date` yet), and deletes a same-session leftover with outdated
   content. Pushes for one user run one at a time.
 - `POST /workouts/delete` body `{"userId","workoutIds":[...]}` → per id
-  `{"workoutId","deleted","error"}`. Already-deleted ids count as deleted.
+  `{"workoutId","deleted","error"}`. Already-deleted ids count as deleted. An
+  id may also be `session:<sessionId>`: every workout made for that session,
+  for a push that never answered with its ids.
 
 ## Coolify deployment
 

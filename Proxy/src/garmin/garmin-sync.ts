@@ -36,6 +36,9 @@ const fallbackLockTimeZone = "Europe/Amsterdam";
  */
 const WATCH_WORKOUT_VERSION = 2;
 
+/** In place of a workout id: whatever the sidecar made for this session, when its id never arrived (GarminService/main.py). */
+const SESSION_REF = "session:";
+
 export type GarminSyncWorkoutStatus = {
   sessionId: string;
   status: GarminSyncOperationStatus;
@@ -160,15 +163,17 @@ function mergePlanIntoState(
       delete user.workouts[record.sessionId];
       continue;
     }
-    if (!record.garminWorkoutId) {
-      continue;
-    }
     // Today's run is locked: leaving it out of the request means "not
     // resent", not "delete from the watch". Only an explicit stale id removes it.
-    if (record.payload.date <= lockedThroughDate && !explicitStale.has(record.garminWorkoutId)) {
+    if (record.status === "deleted" || (record.payload.date <= lockedThroughDate && !explicitStale.has(record.garminWorkoutId ?? ""))) {
       continue;
     }
-    addDelete(user, record.garminWorkoutId, now);
+    if (record.garminWorkoutId) {
+      addDelete(user, record.garminWorkoutId, now);
+    }
+    if (record.maybeOnGarmin) {
+      addDelete(user, `${SESSION_REF}${record.sessionId}`, now);
+    }
     record.status = "deleted";
     record.updatedAt = now;
   }
@@ -199,6 +204,7 @@ function mergePlanIntoState(
       payload: workout,
       status: adoptedGarminId ? "synced" : "pending",
       garminWorkoutId: adoptedGarminId,
+      ...(existing?.maybeOnGarmin ? { maybeOnGarmin: true } : {}),
       attempts: existing?.attempts ?? 0,
       lastError: null,
       nextRetryAt: null,
@@ -266,7 +272,10 @@ async function drainDeletes(user: GarminUserSyncState, deps: GarminSyncDeps): Pr
   const byId = new Map(response.results.map((result) => [result.workoutId, result]));
   for (const record of dueDeletes) {
     const result = byId.get(record.workoutId);
-    if (result?.deleted) {
+    if (result?.deleted && record.workoutId.startsWith(SESSION_REF)) {
+      // Unlike a workout id, a session can come back and need this again.
+      delete user.deletes[record.workoutId];
+    } else if (result?.deleted) {
       record.status = "deleted";
       record.lastError = null;
       record.nextRetryAt = null;
@@ -288,6 +297,7 @@ async function pushPendingWorkouts(user: GarminUserSyncState, deps: GarminSyncDe
   const response = await deps.pushWorkouts(dueWorkouts.map((record) => record.payload), fetch, { userId: user.userId });
   if (response.error) {
     for (const record of dueWorkouts) {
+      record.maybeOnGarmin = true;
       markRetry(record, response.error, deps.now());
     }
     return;
@@ -318,6 +328,8 @@ function applyPushResponse(
 
     if (result?.garminWorkoutId) {
       addDelete(user, result.garminWorkoutId, now);
+    } else if (result?.connected !== false) {
+      record.maybeOnGarmin = true;
     }
     markRetry(record, result?.error ?? "Garmin push did not return a scheduled workout.", nowDate);
   }
