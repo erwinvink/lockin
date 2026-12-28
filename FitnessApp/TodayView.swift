@@ -262,7 +262,7 @@ struct TodayView: View {
                     .font(.lockinBody)
                     .foregroundStyle(AppTheme.bodyText)
                     .fixedSize(horizontal: false, vertical: true)
-                finishedRepetitions
+                finishedRunCard
             }
         } else {
             VStack(alignment: .leading, spacing: 16) {
@@ -280,17 +280,17 @@ struct TodayView: View {
                     Button("See progress") { openTab(.progress) }
                         .buttonStyle(SecondaryActionButtonStyle())
                 }
-                finishedRepetitions
+                finishedRunCard
             }
         }
     }
 
-    /// The repetitions of the run that was finished today; the card opens the run.
+    /// How the run of today went; the card opens the run.
     @ViewBuilder
-    private var finishedRepetitions: some View {
-        if let run = finishedRepetitionRun(from: sessions, runLogs: runLogs, now: today) {
+    private var finishedRunCard: some View {
+        if let run = finishedRun(from: sessions, runLogs: runLogs, now: today) {
             Button { openRun = run.log } label: {
-                RepetitionsCard(laps: run.log.laps, session: run.session, isSummary: true)
+                RunResultCard(log: run.log, session: run.session, isSummary: true)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -680,6 +680,7 @@ private struct RunRouteSection: View {
             .card()
 
             VStack(spacing: 0) {
+                PlannedRunBlocks(session: session)
                 RunDetailRow(title: "Distance", value: runDistanceText(km: session.plannedDistanceKm))
                 RunStepList(session: session)
                 if session.plannedElevationM > 0 {

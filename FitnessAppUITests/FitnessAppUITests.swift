@@ -194,6 +194,10 @@ final class DesignScreenshotTour: XCTestCase {
         XCTAssertTrue(app.staticTexts["Strides, 4 × 20 sec, Fast but relaxed. Easy jog 80 sec between."].exists)
         snap(app, "speed-3a-strides", in: directory)
         app.buttons["Done"].tap()
+        app.buttons["week-plan-row-Long easy run"].tap()
+        XCTAssertTrue(app.images["Run in blocks"].waitForExistence(timeout: 5))
+        snap(app, "speed-3a-steady", in: directory)
+        app.buttons["Done"].tap()
 
         let rate = app.buttons["Rate 5K test"]
         XCTAssertTrue(rate.waitForExistence(timeout: 5))
@@ -210,9 +214,22 @@ final class DesignScreenshotTour: XCTestCase {
         app.swipeUp()
         snap(app, "speed-3d-run-scrolled", in: directory)
         app.buttons["Cancel"].tap()
+        // Steady runs: with its kilometres, not rated yet, and logged without laps.
+        for (index, title) in ["Long Run", "Rate Easy Run", "Easy Run"].enumerated() {
+            let run = app.buttons[title].firstMatch
+            attempts = 0
+            while !run.isHittable, attempts < 8 {
+                if attempts < 4 { app.swipeUp() } else { app.swipeDown() }
+                attempts += 1
+            }
+            run.tap()
+            XCTAssertTrue(app.images["Run in blocks"].waitForExistence(timeout: 5))
+            snap(app, "speed-3e-steady-\(index + 1)", in: directory)
+            app.buttons["Cancel"].tap()
+        }
         attempts = 0
-        while !rate.isHittable, attempts < 6 {
-            app.swipeUp()
+        while !rate.isHittable, attempts < 8 {
+            if attempts < 4 { app.swipeUp() } else { app.swipeDown() }
             attempts += 1
         }
         rate.tap()
@@ -507,7 +524,7 @@ final class FitnessAppUITests: XCTestCase {
         sprints.tap()
 
         XCTAssertTrue(app.staticTexts["3:51 /km, Average of 6 repetitions. Planned: 4:00\u{2013}4:20 /km. All 6 faster than planned"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Fastest: repetition 1, 3:46 /km"].exists)
+        XCTAssertEqual(app.images["Run in blocks"].value as? String, "Warm-up, 6 × 100 m, Cool-down")
         XCTAssertTrue(repetitionRow(app, "Repetition 1, 100 m, 22.6 sec, 3:46 /km").exists)
         XCTAssertTrue(repetitionRow(app, "Repetition 6, 103 m, 23.9 sec, 3:52 /km").exists)
         XCTAssertTrue(app.staticTexts["8, Very hard"].exists)
@@ -525,6 +542,40 @@ final class FitnessAppUITests: XCTestCase {
         }
         XCTAssertFalse(app.buttons["Normal"].isSelected)
         XCTAssertFalse(elementContaining(app, "Average of").exists, "A run without laps has no repetitions to show")
+        XCTAssertEqual(app.images["Run in blocks"].value as? String, "Average only")
+    }
+
+    func testEveryRunIsDrawnInBlocks() {
+        let app = XCUIApplication()
+        app.launchArguments = ["UITesting", "SeedTwoWeeksActivity", "SeedSpeedGoal"]
+        app.launch()
+        let blocks = app.images["Run in blocks"]
+
+        // The run of today.
+        XCTAssertTrue(blocks.waitForExistence(timeout: 8))
+        XCTAssertEqual(blocks.value as? String, "Warm-up, 6 × 400 m, Cool-down")
+
+        // Runs that are still to come, a steady one too.
+        app.tabBars.buttons["Log"].tap()
+        for (title, value) in [("Easy run with strides", "Easy 2 km, 4 × 20 sec, Easy 700 m"), ("Long easy run", "12 km")] {
+            let run = app.buttons["week-plan-row-\(title)"]
+            XCTAssertTrue(run.waitForExistence(timeout: 5))
+            scrollToHittable(run, in: app)
+            run.tap()
+            XCTAssertTrue(app.staticTexts["Workout details"].waitForExistence(timeout: 5))
+            XCTAssertEqual(blocks.value as? String, value)
+            app.buttons["Done"].tap()
+        }
+
+        // A steady run: every kilometre, and its average as the headline.
+        let long = app.buttons["Long Run"]
+        XCTAssertTrue(long.waitForExistence(timeout: 5))
+        scrollToHittable(long, in: app)
+        long.tap()
+        XCTAssertTrue(blocks.waitForExistence(timeout: 5))
+        XCTAssertTrue((blocks.value as? String)?.hasPrefix("6:48, 6:42, 6:39, ") == true)
+        XCTAssertTrue(elementContaining(app, "in 1:48:00, 149 bpm. Planned: 130\u{2013}150 bpm").exists)
+        XCTAssertFalse(repetitionRow(app, "Repetition 1, .*").exists)
     }
 
     func testTodayShowsTheRepetitionsOfTheRunThatWasJustFinished() {

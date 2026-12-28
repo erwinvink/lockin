@@ -47,7 +47,9 @@ test("one block between the easy legs counts as one repetition", () => {
 });
 
 test("a run without separate work legs has no repetitions", () => {
-  for (const laps of [undefined, [], [lap("work", 5000, 1800)], [lap("warmup", 1000, 400), lap("cooldown", 1000, 400)]]) {
+  // Running on after the last step does not turn the steps before it into repetitions.
+  const ranOn = [lap("work", 2000, 720), lap("work", 2000, 730), lap("run", 1000, 420)];
+  for (const laps of [undefined, [], [lap("work", 5000, 1800)], [lap("warmup", 1000, 400), lap("cooldown", 1000, 400)], ranOn]) {
     assert.equal(runRepetitions(repetitionRun(laps)), null);
   }
 });

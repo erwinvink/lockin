@@ -351,13 +351,18 @@ struct LogRunView: View {
                 if case .rate(let log, let session) = mode {
                     RunSourceLine(log: log)
                     MatchedPlanSign(session: session)
-                    if repetitionLaps(log.laps, plannedKind: session?.runKind).isEmpty {
+                    if finishedRunBlocks(of: log, plannedKind: session?.runKind).isEmpty {
                         RunStatsGrid(log: log)
                     } else {
-                        RepetitionsCard(laps: log.laps, session: session)
-                        VStack(alignment: .leading, spacing: 10) {
-                            ScaleHeading(title: "Whole run", valueText: "")
-                            RunStatsGrid(log: log)
+                        RunResultCard(log: log, session: session)
+                        if repetitionLaps(log.laps, plannedKind: session?.runKind).isEmpty {
+                            // The card has the distance, the time and the pace.
+                            RunStatsGrid(log: log, rows: 1..<2)
+                        } else {
+                            VStack(alignment: .leading, spacing: 10) {
+                                ScaleHeading(title: "Whole run", valueText: "")
+                                RunStatsGrid(log: log)
+                            }
                         }
                     }
                 } else if let session {
@@ -598,17 +603,14 @@ private struct MatchedPlanSign: View {
 /// shows a dash rather than a zero.
 private struct RunStatsGrid: View {
     var log: RunLog
+    var rows = 0..<2
 
-    private var paceSeconds: Int {
-        if log.averagePaceSecPerKm > 0 { return log.averagePaceSecPerKm }
-        guard log.distanceKm > 0, log.movingSeconds > 0 else { return 0 }
-        return Int((Double(log.movingSeconds) / log.distanceKm).rounded())
-    }
+    private var paceSeconds: Int { averagePaceSecPerKm(of: log) }
 
     private var stats: [(title: String, value: String)] {
         [
             ("Distance", log.distanceKm > 0 ? runDistanceText(km: log.distanceKm) : "–"),
-            ("Moving time", log.movingSeconds > 0 ? movingTimeText(log.movingSeconds) : "–"),
+            ("Moving time", log.movingSeconds > 0 ? movingTimeText(seconds: log.movingSeconds) : "–"),
             ("Pace", paceSeconds > 0 ? runPaceText(secondsPerKm: paceSeconds) : "–"),
             ("Avg heart rate", log.averageHr > 0 ? "\(log.averageHr) bpm" : "–"),
             ("Climb", log.elevationGainM > 0 ? "\(log.elevationGainM) m" : "–"),
@@ -618,8 +620,8 @@ private struct RunStatsGrid: View {
 
     var body: some View {
         Grid(horizontalSpacing: 0, verticalSpacing: 0) {
-            ForEach(0..<2, id: \.self) { row in
-                if row == 1 {
+            ForEach(rows, id: \.self) { row in
+                if row > rows.lowerBound {
                     Rectangle()
                         .fill(AppTheme.dividerSoft)
                         .frame(height: 1)
@@ -654,16 +656,6 @@ private struct RunStatsGrid: View {
             }
         }
         .card(padding: 0)
-    }
-
-    /// "1:48:00" past an hour, "33:00" under one.
-    private func movingTimeText(_ seconds: Int) -> String {
-        let hours = seconds / 3600
-        let minutes = (seconds % 3600) / 60
-        let rest = seconds % 60
-        return hours > 0
-            ? "\(hours):" + String(format: "%02d:%02d", minutes, rest)
-            : "\(minutes):" + String(format: "%02d", rest)
     }
 }
 

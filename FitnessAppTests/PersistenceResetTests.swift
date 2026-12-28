@@ -2265,6 +2265,41 @@ extension PersistenceResetTests {
         XCTAssertFalse(try fixture.sync(rated).hasNews, "Nothing new, nothing to report")
     }
 
+    /// The kilometres of a steady run are only a picture: the coach reads its
+    /// distance, time and pace, and must not make a new plan for them.
+    func testKilometreLapsArriveWithoutBeingNewsForTheCoach() throws {
+        let fixture = try garminRunFixture()
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 5, feel: 3))
+        let kilometres = [400.0, 398, 402].map { RunLap(kind: "run", meters: 1_000, seconds: $0, averageHr: 141) }
+
+        let update = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 5, feel: 3, laps: kilometres))
+
+        XCTAssertEqual(try fixture.log().laps, kilometres)
+        XCTAssertFalse(update.hasNews)
+    }
+
+    /// Before the kilometres, a steady run from the plan came as one leg.
+    func testKilometresInPlaceOfOneLegAreNoNewsForTheCoach() throws {
+        let fixture = try garminRunFixture()
+        let oneLeg = [RunLap(kind: "work", meters: 3_000, seconds: 1_200, averageHr: 141)]
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 5, feel: 3, laps: oneLeg))
+        let kilometres = Array(repeating: RunLap(kind: "run", meters: 1_000, seconds: 400, averageHr: 141), count: 3)
+
+        XCTAssertFalse(try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 5, feel: 3, laps: kilometres)).hasNews)
+        XCTAssertEqual(try fixture.log().laps, kilometres)
+    }
+
+    func testRunningOnAfterTheLastStepIsNoNewsForTheCoach() throws {
+        let fixture = try garminRunFixture()
+        _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 5, feel: 3, laps: Self.laps))
+        let ranOn = Self.laps + [RunLap(kind: "run", meters: 1_000, seconds: 420, averageHr: 141)]
+
+        let update = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 5, feel: 3, laps: ranOn))
+
+        XCTAssertEqual(try fixture.log().laps, ranOn)
+        XCTAssertFalse(update.hasNews, "The same repetitions")
+    }
+
     func testStandaloneRunAlreadyInTheAppGetsItsGarminRating() throws {
         let fixture = try garminRunFixture()
         let standalone = "2026-06-09 07:01:33"
@@ -2457,6 +2492,8 @@ extension PersistenceResetTests {
         XCTAssertEqual(averagePaceSecPerKm(of: []), 0)
 
         XCTAssertEqual(repetitionLaps([], plannedKind: .intervals), [])
+        let ranOn = [("work", 2_000), ("work", 2_000), ("run", 1_000)].map { RunLap(kind: $0, meters: $1, seconds: 720, averageHr: 141) }
+        XCTAssertEqual(repetitionLaps(ranOn, plannedKind: nil), [], "Ran on after a workout of two equal steps")
         XCTAssertEqual(
             repetitionLaps([RunLap(kind: "work", meters: 8_000, seconds: 3_100, averageHr: 141)], plannedKind: .tempo), [],
             "A run in one block has no repetitions"

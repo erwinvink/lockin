@@ -59,7 +59,8 @@ struct RootView: View {
 
 #if DEBUG
 /// On top of the two weeks: the 5K goal, repetitions today, an easy run with
-/// strides in two days, a 5K test yesterday that still needs its time, and
+/// strides in two days and a steady one in four, a 5K test yesterday that still
+/// needs its time, and
 /// sprints from three days ago as Garmin sends them, with the athlete's
 /// rating and the laps. With `sprintsToday` they are the run that was just
 /// finished, and nothing else is left for today.
@@ -81,7 +82,10 @@ func seedSpeedGoalPreview(
     let sprints = WorkoutSession(
         scheduledDate: sprintDay, title: "6 × 100 m relaxed", weekIndex: 1, focus: .mixed, status: .completed,
         summary: "AI: Short and smooth, with full recovery.", estimatedDurationMinutes: 28, discipline: .running,
-        runKind: .intervals, plannedDistanceKm: 3.4, runTargetType: .pace, runTargetLow: 240, runTargetHigh: 260
+        runKind: .intervals, plannedDistanceKm: 3.4, runTargetType: .pace, runTargetLow: 240, runTargetHigh: 260,
+        runSteps: [RunStep(kind: "warmup", meters: 1_200)]
+            + Array(repeating: [RunStep(kind: "work", meters: 100), RunStep(kind: "recover", meters: 100)], count: 6).flatMap { $0 }.dropLast()
+            + [RunStep(kind: "cooldown", meters: 1_100)]
     )
     modelContext.insert(sprints)
     let jog = RunLap(kind: "recover", meters: 104, seconds: 52, averageHr: 150)
@@ -98,6 +102,9 @@ func seedSpeedGoalPreview(
         for session in try modelContext.fetch(FetchDescriptor<WorkoutSession>())
         where session.status == .planned && calendar.isDate(session.scheduledDate, inSameDayAs: now) {
             session.status = .completed
+        }
+        for log in try modelContext.fetch(FetchDescriptor<RunLog>()) where log.garminActivityId == "preview-easy-run" {
+            log.completedAt = calendar.startOfDay(for: now)
         }
         try modelContext.save()
         return
@@ -121,6 +128,13 @@ func seedSpeedGoalPreview(
         runTargetType: .pace, runTargetLow: 390, runTargetHigh: 430, runZone: "Zone 2",
         runSteps: [RunStep(kind: "run", meters: 2_000)] + Array(repeating: stride, count: 4).flatMap { $0 }.dropLast() + [RunStep(kind: "run", meters: 700)],
         coachNotes: "Keep the easy running conversational.\nBuild up smoothly into each stride, stay tall and relaxed, and ease off before you strain."
+    ))
+    modelContext.insert(WorkoutSession(
+        scheduledDate: calendar.date(byAdding: .day, value: 4, to: now) ?? now, title: "Long easy run", weekIndex: 2, focus: .mixed,
+        summary: "AI: Build endurance at a pace you can talk at.",
+        estimatedDurationMinutes: 82, discipline: .running, runKind: .long, plannedDistanceKm: 12,
+        runTargetType: .pace, runTargetLow: 390, runTargetHigh: 430, runZone: "Zone 2",
+        runSteps: [RunStep(kind: "run", meters: 12_000)]
     ))
     try modelContext.save()
 }
@@ -365,7 +379,10 @@ func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(
         notes: "Strong long run. Fueling every 40 minutes worked.",
         garminActivityId: "preview-long-run",
         source: .garmin,
-        needsConfirmation: false
+        needsConfirmation: false,
+        laps: [408, 402, 399, 396, 394, 391, 393, 397, 412, 421, 402, 390, 384, 381, 377, 375, 158].enumerated().map { index, seconds in
+            RunLap(kind: "run", meters: index < 16 ? 1_000 : 400, seconds: seconds, averageHr: 141 + index)
+        }
     ))
 
     let upcomingEasyRun = WorkoutSession(
@@ -400,7 +417,10 @@ func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(
         feelScore: 3,
         garminActivityId: "preview-easy-run",
         source: .garmin,
-        needsConfirmation: false
+        needsConfirmation: false,
+        laps: [RunLap(kind: "run", meters: 1_000, seconds: 372, averageHr: 131), RunLap(kind: "run", meters: 1_000, seconds: 364, averageHr: 136)]
+            + [360.0, 354, 350].map { RunLap(kind: "run", meters: 1_000, seconds: $0, averageHr: 140) }
+            + [RunLap(kind: "run", meters: 500, seconds: 180, averageHr: 139)]
     ))
 
     let plan = CoachPlan(

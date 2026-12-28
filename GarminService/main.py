@@ -683,9 +683,9 @@ _run_details: dict[str, dict[str, dict[str, Any]]] = {}
 
 
 def _add_run_details(client: Garmin, user_id: str, runs: list[dict[str, Any]], today: date) -> None:
-    """Adds to each recent run what the athlete rated it (`rpe`, `feel`) and,
-    for a structured workout, its legs (`laps`). Unknown stays out of the run:
-    an unrated run has no `rpe`, never a 0."""
+    """Adds to each recent run what the athlete rated it (`rpe`, `feel`) and its
+    `laps`: the legs of a structured workout, or the kilometres of a steady run.
+    Unknown stays out of the run: an unrated run has no `rpe`, never a 0."""
     # Without a session every further call would fail and try a token refresh.
     batch = _GarminBatch("run details", user_id, stop_when_rejected=True)
     deadline = time.monotonic() + _RUN_DETAIL_SECONDS
@@ -715,8 +715,8 @@ def _add_run_details(client: Garmin, user_id: str, runs: list[dict[str, Any]], t
 @app.get("/activities")
 def activities(days: int = Query(default=14), userId: str = Query(default="")) -> list[dict[str, Any]]:
     """Running activities (running/trail_running/ultra/... only), most recent
-    first (Garmin's default sort), with the athlete's rating and the legs of a
-    structured workout. Returns [] when not logged in."""
+    first (Garmin's default sort), with the athlete's rating and the laps.
+    Returns [] when not logged in."""
     user_id = _clean_user_id(userId)
     days = max(1, min(days, 90))
     client = _get_client(user_id)

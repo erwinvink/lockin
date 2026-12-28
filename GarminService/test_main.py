@@ -631,19 +631,23 @@ def _rated(rpe, feel):
     return {"summaryDTO": {"directWorkoutRpe": rpe, "directWorkoutFeel": feel}}
 
 
-_ONE_REPETITION = {
+_SPLITS = {
     "lapDTOs": [
-        {"intensityType": "ACTIVE", "wktStepIndex": 1, "distance": 100.0, "duration": 22.0, "averageHR": 150.0}
+        {"intensityType": "WARMUP", "wktStepIndex": 0, "distance": 1200.0, "duration": 480.0, "averageHR": 130.0},
+        {"intensityType": "ACTIVE", "wktStepIndex": 1, "distance": 100.0, "duration": 22.0, "averageHR": 150.0},
     ]
 }
-_ONE_LEG = [{"kind": "work", "meters": 100, "seconds": 22.0, "averageHr": 150}]
+_LEGS = [
+    {"kind": "warmup", "meters": 1200, "seconds": 480.0, "averageHr": 130},
+    {"kind": "work", "meters": 100, "seconds": 22.0, "averageHr": 150},
+]
 
 
 def _garmin_with_runs(*runs, **behaviors):
     return FakeGarmin(**{
         "get_activities_by_date": lambda _start, _end: list(runs),
         "get_activity": lambda _id: _rated(80, 50),
-        "get_activity_splits": lambda _id: _ONE_REPETITION,
+        "get_activity_splits": lambda _id: _SPLITS,
         **behaviors,
     })
 
@@ -657,7 +661,7 @@ def test_activities_carry_the_athletes_rating_and_the_legs(monkeypatch):
 
     runs = client.get("/activities").json()
 
-    assert [(run["rpe"], run["feel"], run["laps"]) for run in runs] == [(8, 3, _ONE_LEG)]
+    assert [(run["rpe"], run["feel"], run["laps"]) for run in runs] == [(8, 3, _LEGS)]
 
 
 def test_an_unrated_free_run_has_no_rating_and_no_laps_at_all(monkeypatch):
@@ -674,13 +678,13 @@ def test_a_failed_detail_call_costs_only_that_detail(monkeypatch):
     def splits(activity_id):
         if activity_id == "2":
             raise GarminConnectConnectionError("API Error 500 - broken activity")
-        return _ONE_REPETITION
+        return _SPLITS
 
     monkeypatch.setattr(main, "_client", _garmin_with_runs(_listed_run(2), _listed_run(1, days_ago=1), get_activity_splits=splits))
 
     runs = client.get("/activities").json()
 
-    assert [(run["garminActivityId"], run["rpe"], run.get("laps")) for run in runs] == [("2", 8, None), ("1", 8, _ONE_LEG)]
+    assert [(run["garminActivityId"], run["rpe"], run.get("laps")) for run in runs] == [("2", 8, None), ("1", 8, _LEGS)]
 
 
 def test_a_second_sync_only_asks_again_for_the_rating_of_recent_runs(monkeypatch):
@@ -696,8 +700,8 @@ def test_a_second_sync_only_asks_again_for_the_rating_of_recent_runs(monkeypatch
 
     assert _detail_calls(fake) == [("get_activity", "2")]
     assert [(run["garminActivityId"], run.get("rpe"), run.get("feel"), run["laps"]) for run in runs] == [
-        ("2", 8, 2, _ONE_LEG),
-        ("1", None, None, _ONE_LEG),
+        ("2", 8, 2, _LEGS),
+        ("1", None, None, _LEGS),
     ]
 
 
@@ -743,11 +747,11 @@ def test_legs_garmin_did_not_have_yet_are_read_again_while_the_run_is_recent(mon
     fake = _garmin_with_runs(_listed_run(2), _listed_run(1, days_ago=20), get_activity_splits=lambda _id: splits["value"])
     monkeypatch.setattr(main, "_client", fake)
     client.get("/activities", params={"days": 90})
-    splits["value"] = _ONE_REPETITION
+    splits["value"] = _SPLITS
 
     runs = client.get("/activities", params={"days": 90}).json()
 
-    assert [run.get("laps") for run in runs] == [_ONE_LEG, None]
+    assert [run.get("laps") for run in runs] == [_LEGS, None]
 
 
 def test_old_runs_are_listed_without_asking_for_their_details(monkeypatch):

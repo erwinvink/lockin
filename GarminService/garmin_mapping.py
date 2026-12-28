@@ -336,33 +336,52 @@ _LAP_KINDS = {
 }
 
 
+def _lap_kind(lap: Any) -> str | None:
+    return _LAP_KINDS.get(_str(_dig(lap, "intensityType")).upper())
+
+
 def run_laps(splits_json: Any) -> list[dict[str, Any]]:
-    """The legs of a structured workout as the watch recorded them, in order
-    (get_activity_splits). Auto Lap cuts a long leg every kilometre: laps that
-    follow each other with the same workout step are one leg. A run without a
-    workout only has those kilometre splits (no step index), so it has no legs."""
+    """The blocks of a run as the watch recorded them, in order
+    (get_activity_splits). A structured workout has one for every leg: Auto Lap
+    cuts a long leg every kilometre, so laps that follow each other with the
+    same workout step are joined. A steady run, without a workout or with a
+    workout of one step, has one of kind "run" for every lap."""
     laps = _dig(splits_json, "lapDTOs")
-    legs: list[dict[str, Any]] = []
+    laps = laps if isinstance(laps, list) else []
+    # The only step of a workout is a running one with index 0. Any other step is
+    # part of a longer workout, also when the run has no lap of the rest of it.
+    is_structured = any(
+        step is not None and (step > 0 or _lap_kind(lap) != "work")
+        for lap in laps
+        for step in [_num(_dig(lap, "wktStepIndex"))]
+    )
+    laps = [lap for lap in laps if (_num(_dig(lap, "duration")) or 0.0) > 0]
+    blocks: list[dict[str, Any]] = []
     previous_step = None
-    for lap in laps if isinstance(laps, list) else []:
-        step = _dig(lap, "wktStepIndex")
-        kind = _LAP_KINDS.get(_str(_dig(lap, "intensityType")).upper())
-        seconds = _num(_dig(lap, "duration")) or 0.0
-        if step is None or kind is None or seconds <= 0:
+    for index, lap in enumerate(laps):
+        step = _num(_dig(lap, "wktStepIndex"))
+        # Whoever runs on after the last step has laps without a step.
+        is_leg = is_structured and step is not None
+        kind = _lap_kind(lap) if is_leg else "run"
+        if kind is None:
             continue
+        seconds = _num(_dig(lap, "duration")) or 0.0
         meters = _num(_dig(lap, "distance")) or 0.0
         hr = _num(_dig(lap, "averageHR")) or 0.0
-        if legs and step == previous_step:
-            leg = legs[-1]
-            leg["averageHr"] = (leg["averageHr"] * leg["seconds"] + hr * seconds) / (leg["seconds"] + seconds)
-            leg["meters"] += meters
-            leg["seconds"] += seconds
+        # The last metres of a steady run belong to its last kilometre: over so
+        # few a pace is only GPS noise.
+        is_same_block = step == previous_step if is_structured else index == len(laps) - 1 and meters < 100
+        if blocks and is_same_block:
+            block = blocks[-1]
+            block["averageHr"] = (block["averageHr"] * block["seconds"] + hr * seconds) / (block["seconds"] + seconds)
+            block["meters"] += meters
+            block["seconds"] += seconds
         else:
-            legs.append({"kind": kind, "meters": meters, "seconds": seconds, "averageHr": hr})
+            blocks.append({"kind": kind, "meters": meters, "seconds": seconds, "averageHr": hr})
         previous_step = step
     return [
-        {**leg, "meters": round(leg["meters"]), "seconds": round(leg["seconds"], 1), "averageHr": round(leg["averageHr"])}
-        for leg in legs
+        {**block, "meters": round(block["meters"]), "seconds": round(block["seconds"], 1), "averageHr": round(block["averageHr"])}
+        for block in blocks
     ]
 
 

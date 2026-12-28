@@ -1261,9 +1261,9 @@ struct RunStep: Codable, Equatable {
     var seconds: Int? = nil
 }
 
-/// One leg of a structured run as it was run, measured by the watch.
+/// One leg of a structured run, or one kilometre of a steady one, as the watch measured it.
 struct RunLap: Codable, Equatable {
-    /// The same kinds as `RunStep`.
+    /// The same kinds as `RunStep`; a kilometre is a "run".
     var kind: String
     var meters: Int
     var seconds: Double
@@ -1345,7 +1345,7 @@ final class RunLog {
     var needsConfirmation: Bool = false
     /// The athlete changed the rating in the app, so Garmin's no longer counts.
     var ratedInApp: Bool = false
-    /// The run's legs as JSON (`[RunLap]`); nil for a run in one block.
+    /// The run's laps as JSON (`[RunLap]`); nil when the watch sent none.
     var lapsData: Data? = nil
 
     init(
