@@ -1695,6 +1695,8 @@ struct RunWorkoutLine: Equatable {
     var title: String
     var amount: String
     var detail: String?
+    /// The part the run is about: at target, or strides. The rest is easy.
+    var isHard: Bool
 }
 
 /// The run's steps the way the watch walks through them, equal repetitions on
@@ -1727,12 +1729,13 @@ func runWorkoutLines(for session: WorkoutSession, locale: Locale = .current) -> 
         }
         let details = [
             runStepEffort(step, in: session),
-            repeats > 1 ? "\(length(steps[index + 1])) easy jog between" : nil
+            repeats > 1 ? "Easy jog \(length(steps[index + 1])) between" : nil
         ].compactMap(\.self)
         lines.append(RunWorkoutLine(
             title: runStepTitle(step, in: session),
             amount: repeats > 1 ? "\(repeats) × \(length(step))" : length(step),
-            detail: details.isEmpty ? nil : details.joined(separator: ", ")
+            detail: details.count > 1 ? details.joined(separator: ". ") + "." : details.first,
+            isHard: step.kind == "work" || step.kind == "stride"
         ))
         index += 2 * repeats - 1
     }

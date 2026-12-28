@@ -287,7 +287,8 @@ struct NoteText: View {
     }
 }
 
-/// The steps of a run under its distance, along a strip of trail.
+/// The steps of a run under its distance, along a strip of trail. The hard
+/// part stands out from the easy running around it.
 struct RunStepList: View {
     var session: WorkoutSession
 
@@ -304,12 +305,12 @@ struct RunStepList: View {
                                 .monospacedDigit()
                                 .multilineTextAlignment(.trailing)
                         }
-                        .font(.trail(16, .semibold, relativeTo: .body))
+                        .font(.trail(16, line.isHard ? .semibold : .regular, relativeTo: .body))
                         .foregroundStyle(AppTheme.text)
                         if let detail = line.detail {
                             Text(detail)
-                                .font(.lockinMeta)
-                                .foregroundStyle(AppTheme.muted)
+                                .font(.trail(15, .regular, relativeTo: .subheadline))
+                                .foregroundStyle(AppTheme.bodyText)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
@@ -330,16 +331,20 @@ struct RunCoachNotes: View {
     var session: WorkoutSession
 
     var body: some View {
-        let notes = session.coachNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+        let notes = session.coachNotes.split(whereSeparator: \.isNewline)
         if !notes.isEmpty {
             Hairline()
-            Text(notes)
-                .font(.trail(15, .regular, relativeTo: .subheadline))
-                .foregroundStyle(AppTheme.bodyText)
-                .lineSpacing(2)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 14)
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(Array(notes.enumerated()), id: \.offset) { _, note in
+                    Text(note)
+                        .font(.trail(15, .regular, relativeTo: .subheadline))
+                        .foregroundStyle(AppTheme.bodyText)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 14)
         }
     }
 }

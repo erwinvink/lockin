@@ -191,7 +191,7 @@ final class DesignScreenshotTour: XCTestCase {
         }
         strides.tap()
         XCTAssertTrue(app.staticTexts["Workout details"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Strides, 4 × 20 sec, Fast but relaxed, 80 sec easy jog between"].exists)
+        XCTAssertTrue(app.staticTexts["Strides, 4 × 20 sec, Fast but relaxed. Easy jog 80 sec between."].exists)
         snap(app, "speed-3b-strides", in: directory)
         app.buttons["Done"].tap()
 

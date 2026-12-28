@@ -419,30 +419,31 @@ final class NewPlanTests: XCTestCase {
                 scheduledDate: now, title: title, weekIndex: 0, focus: .mixed, summary: "", discipline: .running,
                 runKind: kind, runTargetType: target, runTargetLow: 150, runTargetHigh: 160, runSteps: steps
             )
+            // The star marks the hard part, the one that stands out in the list.
             return runWorkoutLines(for: session, locale: Locale(identifier: "en_US"))
-                .map { [$0.title, $0.amount, $0.detail].compactMap(\.self).joined(separator: " | ") }
+                .map { [$0.isHard ? "\($0.title)*" : $0.title, $0.amount, $0.detail].compactMap(\.self).joined(separator: " | ") }
         }
         func step(_ kind: String, _ meters: Int, _ seconds: Int? = nil) -> RunStep { RunStep(kind: kind, meters: meters, seconds: seconds) }
 
         // The estimated metres of the first stride differ; to the athlete they are the same.
         XCTAssertEqual(
             lines(.easy, [step("run", 2_100), step("stride", 92, 20), step("recover", 192, 80), step("stride", 48, 20), step("run", 700)]),
-            ["Run | 2.1 km", "Strides | 2 × 20 sec | Fast but relaxed, 80 sec easy jog between", "Run | 700 m"]
+            ["Run | 2.1 km", "Strides* | 2 × 20 sec | Fast but relaxed. Easy jog 80 sec between.", "Run | 700 m"]
         )
         let fourHundreds = [step("work", 400), step("recover", 200), step("work", 400), step("recover", 200), step("work", 400)]
         XCTAssertEqual(
             lines(.intervals, [step("warmup", 1_500)] + fourHundreds + [step("cooldown", 1_000)]),
-            ["Warm-up | 1.5 km", "Intervals | 3 × 400 m | At target pace, 200 m easy jog between", "Cool-down | 1 km"]
+            ["Warm-up | 1.5 km", "Intervals* | 3 × 400 m | At target pace. Easy jog 200 m between.", "Cool-down | 1 km"]
         )
         XCTAssertEqual(
             lines(.hills, [step("warmup", 2_000), step("work", 250, 90), step("recover", 300, 120), step("work", 250, 90), step("cooldown", 1_000)], target: .hr)[1],
-            "Hills | 2 × 90 sec | At target heart rate, 2 min easy jog between"
+            "Hills* | 2 × 90 sec | At target heart rate. Easy jog 2 min between."
         )
         XCTAssertEqual(
             lines(.tempo, [step("warmup", 2_000), step("work", 4_000), step("recover", 1_000), step("work", 3_000), step("cooldown", 1_000)]),
-            ["Warm-up | 2 km", "Tempo | 4 km | At target pace", "Easy jog | 1 km", "Tempo | 3 km | At target pace", "Cool-down | 1 km"]
+            ["Warm-up | 2 km", "Tempo* | 4 km | At target pace", "Easy jog | 1 km", "Tempo* | 3 km | At target pace", "Cool-down | 1 km"]
         )
-        XCTAssertEqual(lines(.intervals, [step("warmup", 2_000), step("work", 5_000), step("cooldown", 1_000)], title: "5K test")[1], "Test | 5 km")
+        XCTAssertEqual(lines(.intervals, [step("warmup", 2_000), step("work", 5_000), step("cooldown", 1_000)], title: "5K test")[1], "Test* | 5 km")
         XCTAssertEqual(lines(.easy, [step("run", 5_000)]), [], "The distance says it all")
         XCTAssertEqual(lines(.easy, []), [])
     }

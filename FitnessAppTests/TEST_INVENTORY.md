@@ -364,7 +364,7 @@ This file is the durable human-readable test list for the lockin app. It records
   - A generated run keeps its steps (a timed one with its seconds) and the coach's notes; the watch sync and the next coach request carry the same steps.
 
 - `testTheAppListsARunTheWayTheWatchWalksThroughIt`
-  - One line per step with equal repetitions together: strides, intervals, hills, tempo blocks with a jog between them, the 5K test. A run in one block has no list.
+  - One line per step with equal repetitions together: strides, intervals, hills, tempo blocks with a jog between them, the 5K test. The repetitions, tempo blocks and strides count as the hard part, which stands out. A run in one block has no list.
 
 ## Current Automated UI Tests
 

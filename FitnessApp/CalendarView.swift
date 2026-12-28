@@ -602,14 +602,14 @@ private struct RunPreviewDetails: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            PreviewInfoRow(title: "Target", value: runTargetText(session: session))
+            Hairline()
             PreviewInfoRow(title: "Distance", value: runDistanceText(km: session.plannedDistanceKm))
             RunStepList(session: session)
             if session.plannedElevationM > 0 {
                 Hairline()
                 PreviewInfoRow(title: "Climb", value: "\(session.plannedElevationM) m")
             }
-            Hairline()
-            PreviewInfoRow(title: "Target", value: runTargetText(session: session))
             if session.estimatedDurationMinutes > 0 {
                 Hairline()
                 PreviewInfoRow(title: "Time", value: signDurationText(minutes: session.estimatedDurationMinutes))
