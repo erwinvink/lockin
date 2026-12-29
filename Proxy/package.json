@@ -3,9 +3,10 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "dev": "tsx src/server.ts",
+    "dev": "tsx src/server.ts --offline",
+    "test:paid": "node --experimental-sqlite --import tsx src/server.ts --paid-test",
     "start": "node --experimental-sqlite --import tsx src/server.ts",
-    "test": "node --import tsx --test \"src/**/*.test.ts\"",
+    "test": "node --require ./scripts/offline-tests.cjs --import tsx --test \"src/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

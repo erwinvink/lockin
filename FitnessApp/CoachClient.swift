@@ -743,9 +743,12 @@ struct CoachSnapshotResponse: Codable, Equatable {
 }
 
 struct CoachProxyHealthResponse: Codable, Equatable {
+    var coachMode: String?
     var ok: Bool
     var hasApiKey: Bool
     var defaultModel: String
+
+    var isOfflineCoach: Bool { ok && coachMode == "mock" && !hasApiKey }
 }
 
 struct CoachChatTurnRequest: Codable, Equatable {
@@ -1220,6 +1223,7 @@ private func effortRank(_ label: PlannedEffortLabel) -> Int {
 }
 
 enum CoachClientError: Error, LocalizedError {
+    case offlineCoachRequired
     case invalidURL
     case proxyUnavailable(URL, URLError)
     case transportFailed(URL, URLError)
@@ -1231,6 +1235,8 @@ enum CoachClientError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case .offlineCoachRequired:
+            "Tests require the local offline coach. Start it with ./scripts/dev.sh on your Mac."
         case .invalidURL:
             "The hosted coach proxy URL is invalid. Use https://lockin.elevenfactor.com/generate-week-plan."
         case .proxyUnavailable(let endpoint, _):
@@ -2183,6 +2189,30 @@ struct LocalCoachClient {
         self.endpoint = endpoint
     }
 
+    // Check the proxy before sending any training data. A stale local server
+    // or an endpoint override must not turn a test into paid inference.
+    static var isTestRun: Bool {
+        #if targetEnvironment(simulator)
+        return true
+        #else
+        return ProcessInfo.processInfo.arguments.contains("UITesting") ||
+            ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        #endif
+    }
+
+    func guardedCoachRequest(_ request: URLRequest) async throws -> URLRequest {
+        let local = Self.isPrivateDevelopmentHost(request.url?.host?.lowercased() ?? "")
+        guard local || Self.isTestRun else { return authorized(request) }
+        guard local else { throw CoachClientError.offlineCoachRequired }
+        let health = try await fetchProxyHealth()
+        guard health.isOfflineCoach else {
+            throw CoachClientError.offlineCoachRequired
+        }
+        var offline = authorized(request)
+        offline.setValue("1", forHTTPHeaderField: "X-Lockin-Require-Mock")
+        return offline
+    }
+
     func generatePlan(request: CoachPlanRequest, baseline: Baseline, preferences: TrainingPreferences) async throws -> CoachPlanResponse {
         var urlRequest = URLRequest(url: endpoint)
         urlRequest.httpMethod = "POST"
@@ -2193,7 +2223,7 @@ struct LocalCoachClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
+            (data, response) = try await session.data(for: guardedCoachRequest(urlRequest))
         } catch let error as URLError {
             if error.isLocalProxyConnectionFailure {
                 throw CoachClientError.proxyUnavailable(endpoint, error)
@@ -2230,7 +2260,7 @@ struct LocalCoachClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
+            (data, response) = try await session.data(for: guardedCoachRequest(urlRequest))
         } catch let error as URLError {
             if error.isLocalProxyConnectionFailure {
                 throw CoachClientError.proxyUnavailable(weekEndpoint, error)
@@ -2272,7 +2302,7 @@ struct LocalCoachClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
+            (data, response) = try await session.data(for: guardedCoachRequest(urlRequest))
         } catch let error as URLError {
             if error.isLocalProxyConnectionFailure {
                 throw CoachClientError.proxyUnavailable(verdictEndpoint, error)
@@ -2301,7 +2331,7 @@ struct LocalCoachClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
+            (data, response) = try await session.data(for: guardedCoachRequest(urlRequest))
         } catch let error as URLError {
             if error.isLocalProxyConnectionFailure {
                 throw CoachClientError.proxyUnavailable(chatEndpoint, error)
@@ -2322,7 +2352,7 @@ struct LocalCoachClient {
 
     func fetchProxyHealth() async throws -> CoachProxyHealthResponse {
         guard let healthEndpoint = Self.healthEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
-        let urlRequest = URLRequest(url: healthEndpoint)
+        let urlRequest = URLRequest(url: healthEndpoint, cachePolicy: .reloadIgnoringLocalCacheData)
 
         let data: Data
         let response: URLResponse
@@ -2401,7 +2431,7 @@ struct LocalCoachClient {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
+            (data, response) = try await session.data(for: guardedCoachRequest(urlRequest))
         } catch let error as URLError {
             if error.isLocalProxyConnectionFailure {
                 throw CoachClientError.proxyUnavailable(triggerEndpoint, error)

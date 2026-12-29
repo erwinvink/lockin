@@ -12,6 +12,7 @@ import type { GarminSyncStore } from "./garmin-sync-store";
 
 export type GarminRouteDeps = {
   syncStore: GarminSyncStore;
+  allowWorkoutWrites?: boolean;
   fetchImpl?: typeof fetch;
   syncDeps?: Partial<GarminSyncDeps>;
 };
@@ -30,6 +31,13 @@ export function createGarminRouteHandler(deps: GarminRouteDeps): (req: IncomingM
       return false;
     }
     const route = `${req.method} ${url.pathname}`;
+    // A generated week triggers watch sync automatically, including deletions.
+    if (deps.allowWorkoutWrites === false && [
+      "POST /garmin/sync-plan", "POST /garmin/retry-sync", "POST /garmin/push-workouts", "POST /garmin/delete-workouts"
+    ].includes(route)) {
+      writeJSON(res, 403, { error: "The offline coach cannot change Garmin workouts." });
+      return true;
+    }
 
     try {
       switch (route) {

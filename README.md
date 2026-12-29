@@ -121,7 +121,7 @@ https://lockin.elevenfactor.com
 
 Routes:
 
-- `GET /health` checks whether the proxy is running and whether `OPENAI_API_KEY` is present.
+- `GET /health` reports `coachMode` and whether the proxy is using a hosted key.
 - `GET /models` returns available text model IDs plus the default model.
 - `POST /generate-week` returns a coordinated running + strength week. Requires a running race goal in the request; the coach context is enriched with Garmin wellness and activities when the sidecar is reachable.
 - `POST /generate-week-plan` is the legacy strength-only route and intentionally skips Garmin enrichment.
@@ -182,20 +182,20 @@ One command starts the full local backend — the coach proxy and the Garmin sid
 ./scripts/dev.sh
 ```
 
-It installs missing dependencies on first run, reports whether the local Garmin login is connected (one-time fix: `cd GarminService && .venv/bin/python main.py login`), and stops both servers on Ctrl-C.
+If port 8787 is occupied, choose a free port with `PORT=18787 ./scripts/dev.sh` and set `COACH_PROXY_ENDPOINT=http://127.0.0.1:18787` in the Simulator scheme. The launcher refuses to reuse a server that does not report mock coaching.
+
+The script installs missing dependencies on first run, reports whether the local Garmin login is connected (one-time fix: `cd GarminService && .venv/bin/python main.py login`), and stops both servers on Ctrl-C.
 
 The proxy endpoint is configuration, not app state: it is never stored on the device and never shown or editable in the app. Debug Simulator builds talk to `http://127.0.0.1:8787`; Debug builds on a physical iPhone default to `https://lockin.elevenfactor.com` because `127.0.0.1` would mean the phone itself. Release/TestFlight builds compile the local path out and stay pinned to `https://lockin.elevenfactor.com`. The only local-device override is the `COACH_PROXY_ENDPOINT` environment variable in the Xcode scheme (Product → Scheme → Edit Scheme → Run → Arguments → Environment Variables) — set it to the Mac's LAN IP (for example `http://192.168.1.20:8787`) when deliberately running a physical iPhone against your Mac.
 
-Put the real key in `Proxy/.env`:
+Local coach requests use offline previews, including chat, feedback, plan repairs and automatic planning. Keep API keys out of `Proxy/.env`. Check that `/health` reports `"coachMode":"mock"` before a replay. Simulator and automated test runs check for an offline proxy before sending any model request. The mock proxy blocks Garmin workout changes. A physical phone outside automated tests still uses the paid hosted coach by default. For local testing, point it at the Mac as described above.
 
-```text
-OPENAI_API_KEY=sk-your-key-here
-PORT=8787
-```
+See [the proxy spending controls](Proxy/README.md#development-spending) for the one manually approved synthetic week and the US$1 daily test limit.
 
-Useful proxy checks:
+Run the proxy checks from the repository root.
 
 ```bash
+cd Proxy
 npm run typecheck
 npm test
 curl http://localhost:8787/health
@@ -229,8 +229,8 @@ Server requirements:
 
 - Node.js `22.13.0` or newer. The sync store uses Node's built-in `node:sqlite` module; before Node `22.13.0`, it still requires `--experimental-sqlite`.
 - `npm install`
-- `npm start`
-- `OPENAI_API_KEY` set in server environment variables
+- `npm start -- --hosted` for a deployment outside Docker
+- `NODE_ENV=production` and `OPENAI_API_KEY` injected into the server environment
 - optional `PORT`, defaulting to `8787`
 - HTTPS domain pointing at the running app
 
@@ -239,13 +239,13 @@ Coolify-style setup:
 - App/root directory: `Proxy`
 - Runtime: Node `22.13.0` or newer. If Coolify/Nixpacks chooses an older Node 22 patch, set `NIXPACKS_NODE_VERSION=22.13.0` or add `NODE_OPTIONS=--experimental-sqlite`.
 - Install command: `npm install`
-- Start command: `npm start`
+- Start command: use the default `Proxy/Dockerfile` command, or `npm start -- --hosted` for a custom start command
 - Environment variables:
-  - `OPENAI_API_KEY`
+  - `NODE_ENV=production` and `OPENAI_API_KEY`
   - `PORT=8787` if the host does not inject its own port
   - `LOCKIN_APP_TOKEN` (recommended): requires `X-Lockin-App-Token` on every route except `GET /health`. See the iOS section for the rollout order.
   - `COACH_ALLOWED_MODELS` (optional): comma-separated models the app may ask for; anything else falls back to the default `gpt-6.3-astra`.
-  - `LOCKIN_AUTH_SECRET` and `NODE_ENV=production` when the `/v1` storage API is used. In production, `/v1` refuses to run with the built-in development secret.
+  - `LOCKIN_AUTH_SECRET` when the `/v1` storage API is used. In production, `/v1` refuses to run with the built-in development secret.
   - See `Proxy/README.md` for the full list.
 - Health check: `GET /health`
 - Public domain: `https://lockin.elevenfactor.com`
@@ -256,7 +256,7 @@ After deployment, verify:
 curl https://lockin.elevenfactor.com/health
 ```
 
-Expected result is JSON with `ok: true` and `hasApiKey: true`. Also check that `GET /models` lists `gpt-6.3-astra`; when the API key can't use the default model, every coach call fails.
+Expected result is JSON with `ok: true`, `coachMode: "hosted"` and `hasApiKey: true`. Also check that `GET /models` lists `gpt-6.3-astra`; when the API key can't use the default model, every coach call fails.
 
 ### Garmin sidecar (GarminService)
 
