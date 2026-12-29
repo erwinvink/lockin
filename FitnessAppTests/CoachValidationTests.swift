@@ -3,6 +3,37 @@ import XCTest
 @testable import FitnessApp
 
 final class CoachValidationTests: XCTestCase {
+    func testOlderOrKeyedProxiesCannotClaimOfflineMode() throws {
+        let legacy = Data(#"{"ok":true,"hasApiKey":false,"defaultModel":"model"}"#.utf8)
+        var health = try JSONDecoder().decode(CoachProxyHealthResponse.self, from: legacy)
+        XCTAssertFalse(health.isOfflineCoach)
+        health.coachMode = "mock"
+        health.hasApiKey = true
+        XCTAssertFalse(health.isOfflineCoach)
+        health.hasApiKey = false
+        XCTAssertTrue(health.isOfflineCoach)
+        health.ok = false
+        XCTAssertFalse(health.isOfflineCoach)
+    }
+
+    func testHostedCoachIsBlockedBeforeNetworkAccessInTests() async throws {
+        let client = try LocalCoachClient(endpointString: LocalCoachClient.hostedEndpointString)
+        do {
+            _ = try await client.guardedCoachRequest(URLRequest(url: client.endpoint))
+            XCTFail("A test must never send a model request to the hosted proxy")
+        } catch CoachClientError.offlineCoachRequired {}
+    }
+
+    func testOfflineCoachRequestCarriesTheMockRequirement() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [CoachServerStub.self]
+        var client = try LocalCoachClient(endpointString: CoachServerStub.endpoint, allowsLocalEndpoints: true)
+        client.session = URLSession(configuration: config)
+        defer { client.session.invalidateAndCancel() }
+        let request = try await client.guardedCoachRequest(URLRequest(url: client.endpoint))
+        XCTAssertEqual(request.value(forHTTPHeaderField: "X-Lockin-Require-Mock"), "1")
+    }
+
     func testProxyUnavailableErrorExplainsHostedProxyChecks() throws {
         let endpoint = try XCTUnwrap(URL(string: LocalCoachClient.hostedEndpointString))
         let error = CoachClientError.proxyUnavailable(endpoint, URLError(.cannotConnectToHost))
@@ -2170,6 +2201,13 @@ private final class CoachServerStub: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
     override func startLoading() {
+        if request.url?.path == "/health" {
+            let health = Data(#"{"ok":true,"coachMode":"mock","hasApiKey":false,"defaultModel":"mock"}"#.utf8)
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: health)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         Self.requestBodies.append(request.httpBodyStream.map(Self.data(from:)) ?? request.httpBody ?? Data())
         let answer = Data(#"{"userId":"athlete","status":"skipped","action":"skipped","message":"No new plan.","generated":false}"#.utf8)
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { [self] in

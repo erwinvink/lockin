@@ -5,6 +5,13 @@
 #
 # Usage: ./scripts/dev.sh   (Ctrl-C stops both)
 set -euo pipefail
+unset OPENAI_API_KEY
+PROXY_PORT="${PORT:-8787}"
+if ! [[ "$PROXY_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || (( PROXY_PORT > 65535 || PROXY_PORT == 8788 )); then
+  echo "Choose a proxy PORT from 1 through 65535. Port 8788 is reserved for Garmin." >&2
+  exit 1
+fi
+PROXY_URL="http://127.0.0.1:$PROXY_PORT"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GARMIN_DIR="$ROOT/GarminService"
@@ -25,10 +32,14 @@ fi
 export GARMIN_SERVICE_URL="http://127.0.0.1:8788"
 
 # Already running (e.g. in another terminal)? Say so instead of crashing.
-if curl -s -m 2 http://127.0.0.1:8787/health > /dev/null 2>&1; then
+if HEALTH=$(curl --noproxy 127.0.0.1 -s -m 2 "$PROXY_URL/health"); then
+  if ! grep -Eq '"coachMode"[[:space:]]*:[[:space:]]*"mock"' <<<"$HEALTH"; then
+    echo "Port $PROXY_PORT is in use and did not confirm mock coaching. Choose a free PORT and set COACH_PROXY_ENDPOINT in Xcode." >&2
+    exit 1
+  fi
   echo "The local proxy is already running."
-  echo "Proxy:  $(curl -s -m 2 http://127.0.0.1:8787/health)"
-  echo "Garmin: $(curl -s -m 2 http://127.0.0.1:8787/garmin/status)"
+  echo "Proxy:  $HEALTH"
+  echo "Garmin: $(curl --noproxy 127.0.0.1 -s -m 2 "$PROXY_URL/garmin/status")"
   if ! curl -s -m 2 http://127.0.0.1:8788/status > /dev/null 2>&1; then
     echo "Garmin sidecar is not reachable on :8788."
     echo "Starting Garmin sidecar only; keep this process running while the existing proxy is active."
@@ -55,5 +66,5 @@ case "$STATUS" in
     ;;
 esac
 
-echo "Starting coach proxy on :8787 (Ctrl-C stops both)..."
-cd "$PROXY_DIR" && exec npm run dev
+echo "Starting offline coach proxy at $PROXY_URL (Ctrl-C stops both)..."
+cd "$PROXY_DIR" && PORT="$PROXY_PORT" exec npm run dev

@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { after } from "node:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { estimateOpenAICostUSD, extractOpenAIUsage, fetchOpenAIResponse, summarizeOpenAIRequestBody } from "./openai-telemetry";
+
+const directory = mkdtempSync(join(tmpdir(), "lockin-usage-"));
+const access = { mode: "hosted", key: "fake" } as const;
+process.env.OPENAI_TELEMETRY_PATH = join(directory, "usage.jsonl");
+process.env.OPENAI_TELEMETRY_STDOUT = "0";
+after(() => rmSync(directory, { recursive: true, force: true }));
 
 test("extracts Responses API usage including cached and reasoning tokens", () => {
   const usage = extractOpenAIUsage({
@@ -79,13 +88,7 @@ test("summarizes request shape without logging prompt contents", () => {
   assert.ok((summary.schemaBytes ?? 0) > 0);
 });
 
-test("an OpenAI request that never answers times out instead of hanging", { timeout: 2000 }, async (t) => {
-  const previous = process.env.OPENAI_TELEMETRY_DISABLED;
-  process.env.OPENAI_TELEMETRY_DISABLED = "1";
-  t.after(() => {
-    if (previous === undefined) delete process.env.OPENAI_TELEMETRY_DISABLED;
-    else process.env.OPENAI_TELEMETRY_DISABLED = previous;
-  });
+test("an OpenAI request that never answers times out instead of hanging", { timeout: 2000 }, async () => {
   let signal: AbortSignal | null | undefined;
   const hangingFetch: typeof fetch = (_input, init) => {
     signal = init?.signal;
@@ -93,7 +96,7 @@ test("an OpenAI request that never answers times out instead of hanging", { time
   };
 
   const result = await fetchOpenAIResponse(
-    "sk-test",
+    access,
     { model: "gpt-6.3-astra", input: [] },
     { route: "/test", phase: "test", model: "gpt-6.3-astra" },
     { timeoutMs: 50, fetchImpl: hangingFetch }
@@ -105,18 +108,12 @@ test("an OpenAI request that never answers times out instead of hanging", { time
   assert.equal(signal?.aborted, true);
 });
 
-test("a normal OpenAI answer within the budget is returned", async (t) => {
-  const previous = process.env.OPENAI_TELEMETRY_DISABLED;
-  process.env.OPENAI_TELEMETRY_DISABLED = "1";
-  t.after(() => {
-    if (previous === undefined) delete process.env.OPENAI_TELEMETRY_DISABLED;
-    else process.env.OPENAI_TELEMETRY_DISABLED = previous;
-  });
+test("a normal OpenAI answer within the budget is returned", async () => {
   const okFetch: typeof fetch = async () =>
     new Response(JSON.stringify({ output_text: "{}" }), { status: 200, headers: { "content-type": "application/json" } });
 
   const result = await fetchOpenAIResponse(
-    "sk-test",
+    access,
     { model: "gpt-6.3-astra", input: [] },
     { route: "/test", phase: "test", model: "gpt-6.3-astra" },
     { timeoutMs: 1000, fetchImpl: okFetch }
@@ -139,19 +136,12 @@ function backgroundFetch(steps: Array<Record<string, unknown> | Error | number>)
 }
 
 async function backgroundCall(fetchImpl: typeof fetch, timeoutMs = 1000) {
-  const previous = process.env.OPENAI_TELEMETRY_DISABLED;
-  process.env.OPENAI_TELEMETRY_DISABLED = "1";
-  try {
-    return await fetchOpenAIResponse(
-      "sk-test",
-      { model: "gpt-6.3-astra", input: [] },
-      { route: "/test", phase: "test", model: "gpt-6.3-astra" },
-      { background: true, pollIntervalMs: 1, timeoutMs, fetchImpl }
-    );
-  } finally {
-    if (previous === undefined) delete process.env.OPENAI_TELEMETRY_DISABLED;
-    else process.env.OPENAI_TELEMETRY_DISABLED = previous;
-  }
+  return fetchOpenAIResponse(
+    access,
+    { model: "gpt-6.3-astra", input: [] },
+    { route: "/test", phase: "test", model: "gpt-6.3-astra" },
+    { background: true, pollIntervalMs: 1, timeoutMs, fetchImpl }
+  );
 }
 
 test("a background response is polled until it completes, through a dropped poll and a busy server", async () => {
@@ -181,7 +171,48 @@ test("a background response past the budget is cancelled at OpenAI", async () =>
   assert.ok(calls.some((call) => call.method === "POST" && call.url.endsWith("/v1/responses/resp_1/cancel")));
 });
 
-test("Astra calls carry a cost estimate", () => {
+test("Astra charges the long-context rate on a single large request", () => {
   const usage = { inputTokens: 1_000_000, cachedInputTokens: 0, outputTokens: 100_000, reasoningTokens: 0, totalTokens: 1_100_000 };
-  assert.deepEqual(estimateOpenAICostUSD("gpt-6.3-astra", usage), { usd: 12, model: "gpt-6.3-astra" });
+  assert.deepEqual(estimateOpenAICostUSD("gpt-6.3-astra", usage), { usd: 22, model: "gpt-6.3-astra" });
+});
+
+test("Astra standard-rate costs add up across two synthetic usage exports", () => {
+  // An aggregate can exceed the long-context threshold across many short requests.
+  // Distribute each field across the row's request count to test standard rates.
+  function row(requests: number, input: number, cached: number, writes: number, output: number) {
+    let nanoUSD = 0;
+    for (let i = 0; i < requests; i++) {
+      const part = (n: number) => Math.floor(n / requests) + Number(i < n % requests);
+      const usage = extractOpenAIUsage({ usage: {
+        input_tokens: part(input), output_tokens: part(output),
+        input_tokens_details: {
+          cached_tokens: part(cached), cache_write_tokens: part(writes),
+          cache_write_tokens_details: { ttl_30m_tokens: part(writes), ttl_12h_tokens: 0 }
+        }
+      } });
+      const estimate = estimateOpenAICostUSD("gpt-6.3-astra", usage);
+      assert.ok(estimate);
+      nanoUSD += Math.round(estimate.usd * 1e9);
+    }
+    return nanoUSD;
+  }
+  const first = row(131, 2_500_000, 900_001, 1_500_000, 100_000);
+  const second = row(11, 150_123, 35_000, 115_000, 20_011);
+  assert.equal(first / 1e9, 20.1599924);
+  assert.equal(second / 1e9, 1.965424);
+  assert.equal((first + second) / 1e9, 22.1254164);
+});
+
+test("separates cache lifetimes, regular input and reads without double-counting reasoning", () => {
+  const usage = extractOpenAIUsage({ usage: {
+    input_tokens: 1000, output_tokens: 500, output_tokens_details: { reasoning_tokens: 400 },
+    input_tokens_details: {
+      cached_tokens: 100, cache_write_tokens: 700,
+      cache_write_tokens_details: { ttl_30m_tokens: 500, ttl_12h_tokens: 200 }
+    }
+  } });
+  assert.equal(estimateOpenAICostUSD("gpt-6.3-astra", usage)?.usd, 0.03064);
+  assert.equal(estimateOpenAICostUSD("gpt-6.3-astra", { ...usage, cacheWriteTokens: 300 }), null);
+  assert.equal(estimateOpenAICostUSD("gpt-6.3-astra", { ...usage, outputTokens: null }), null);
+  assert.equal(estimateOpenAICostUSD("gpt-unknown", usage), null);
 });

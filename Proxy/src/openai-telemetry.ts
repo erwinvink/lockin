@@ -1,26 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
-import { appendFile, mkdir } from "node:fs/promises";
+import { constants } from "node:fs";
+import { mkdir, open } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 
-type OpenAIUsageShape = {
-  input_tokens?: unknown;
-  input_tokens_details?: { cached_tokens?: unknown };
-  output_tokens?: unknown;
-  output_tokens_details?: { reasoning_tokens?: unknown };
-  total_tokens?: unknown;
-  prompt_tokens?: unknown;
-  prompt_tokens_details?: { cached_tokens?: unknown };
-  completion_tokens?: unknown;
-  completion_tokens_details?: { reasoning_tokens?: unknown };
-};
-
-export type OpenAIUsageMetrics = {
-  inputTokens: number | null;
-  cachedInputTokens: number | null;
-  outputTokens: number | null;
-  reasoningTokens: number | null;
-  totalTokens: number | null;
-};
+import { coachTransport, type CoachAccess } from "./coach-access";
+import { boundedTestBody, PaidTestBlocked } from "./paid-test";
+import { extractOpenAIUsage, estimateOpenAICostUSD, type OpenAIUsageMetrics } from "./openai-pricing";
+export { extractOpenAIUsage, estimateOpenAICostUSD, type OpenAIUsageMetrics } from "./openai-pricing";
 
 export type OpenAIRequestTelemetry = {
   route: string;
@@ -45,6 +31,7 @@ type OpenAITelemetryEvent = {
   hasRunning?: boolean;
   hasGarmin?: boolean;
   repairAttempt?: boolean;
+  mode?: CoachAccess["mode"];
   request?: OpenAIRequestSummary;
   durationMs?: number;
   httpStatus?: number;
@@ -71,21 +58,6 @@ export type OpenAIRequestSummary = {
   schemaBytes: number | null;
 };
 
-type ModelPrice = {
-  inputPerMillion: number;
-  cachedInputPerMillion: number;
-  outputPerMillion: number;
-};
-
-const defaultModelPrices: Array<[RegExp, string, ModelPrice]> = [
-  [/^gpt-6\.3-astra(?:-|$)/, "gpt-6.3-astra", { inputPerMillion: 8, cachedInputPerMillion: 0.4, outputPerMillion: 40 }],
-  [/^gpt-5-mini(?:-|$)/, "gpt-5-mini", { inputPerMillion: 0.25, cachedInputPerMillion: 0.025, outputPerMillion: 2.0 }],
-  [/^gpt-5\.4-mini(?:-|$)/, "gpt-5.4-mini", { inputPerMillion: 0.375, cachedInputPerMillion: 0.0375, outputPerMillion: 2.25 }],
-  [/^gpt-5\.4-nano(?:-|$)/, "gpt-5.4-nano", { inputPerMillion: 0.1, cachedInputPerMillion: 0.01, outputPerMillion: 0.625 }],
-  [/^gpt-5\.4(?:-|$)/, "gpt-5.4", { inputPerMillion: 1.25, cachedInputPerMillion: 0.13, outputPerMillion: 7.5 }],
-  [/^gpt-5\.5(?:-|$)/, "gpt-5.5", { inputPerMillion: 2.5, cachedInputPerMillion: 0.25, outputPerMillion: 15.0 }]
-];
-
 // One Responses call may not run longer than this (OPENAI_TIMEOUT_MS): a plan
 // can take a few minutes of reasoning. The auto-plan
 // "stuck in generating" cutoff in coach/auto-plan.ts is derived from it.
@@ -111,125 +83,105 @@ export function openAITimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
 }
 
 export async function fetchOpenAIResponse(
-  apiKey: string,
+  access: CoachAccess,
   body: Record<string, unknown>,
   telemetry: OpenAIRequestTelemetry,
   options: OpenAIFetchOptions = {}
 ): Promise<OpenAIResponseFetchResult> {
+  // A raw API key (including old direct script calls) never grants access.
+  if ((access?.mode !== "hosted" && access?.mode !== "paid-test") || !access.key ||
+      body.model !== telemetry.model) {
+    throw new Error("OpenAI request blocked. Use the offline coach.");
+  }
   const id = randomUUID();
   const startedAt = Date.now();
   const request = summarizeOpenAIRequestBody(body);
   const timeoutMs = options.timeoutMs ?? openAITimeoutMs();
-  const fetchImpl = options.fetchImpl ?? fetch;
-  await writeTelemetryEvent(baseEvent("openai_response_start", id, telemetry, { request }));
+  const fetchImpl = coachTransport(access, options.fetchImpl);
+  await writeTelemetryEvent(baseEvent("openai_response_start", id, telemetry, { request }), access);
 
   const controller = new AbortController();
+  const headers = { authorization: `Bearer ${access.key}`, "content-type": "application/json" };
   let responseId: string | null = null;
   let timer: NodeJS.Timeout | undefined;
-  // Race the whole exchange (headers and body) against the budget, so a
-  // stalled connection can't hold a coach request or an auto-plan forever.
+  let lastResponse: unknown;
   const timedOut = new Promise<"timeout">((resolve) => {
     timer = setTimeout(() => {
-      controller.abort(new Error("OpenAI request timed out"));
       resolve("timeout");
+      controller.abort(new Error("OpenAI request timed out"));
     }, timeoutMs);
   });
   const exchange = async (): Promise<OpenAIResponseFetchResult> => {
-    const headers = { authorization: `Bearer ${apiKey}`, "content-type": "application/json" };
+    const reservation = access.mode === "paid-test"
+      ? await boundedTestBody(access, body, telemetry.phase, fetchImpl, controller.signal)
+      : null;
+    const payload = reservation?.payload ?? body;
+    controller.signal.throwIfAborted();
     const response = await fetchImpl(RESPONSES_URL, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(options.background ? { ...body, background: true } : body),
+      method: "POST", redirect: "error", headers,
+      body: JSON.stringify(options.background ? { ...payload, background: true } : payload),
       signal: controller.signal
     });
+    if (!response.ok) return { ok: false, status: response.status, body: await response.text() };
 
-    const failed = async (status: number, responseBody: string): Promise<OpenAIResponseFetchResult> => {
-      await writeTelemetryEvent(
-        baseEvent("openai_response_finish", id, telemetry, {
-          request,
-          durationMs: Date.now() - startedAt,
-          httpStatus: status,
-          ok: false,
-          errorBodyChars: responseBody.length
-        })
-      );
-      return { ok: false, status, body: responseBody };
-    };
-
-    if (!response.ok) {
-      return failed(response.status, await response.text());
-    }
-
-    let json: unknown = await response.json();
+    lastResponse = await response.json();
     if (options.background) {
-      responseId = isRecord(json) && typeof json.id === "string" ? json.id : null;
-      json = await pollBackgroundResponse(json, {
-        fetchImpl,
-        headers,
-        signal: controller.signal,
+      responseId = isRecord(lastResponse) && typeof lastResponse.id === "string" ? lastResponse.id : null;
+      lastResponse = await pollBackgroundResponse(lastResponse, {
+        fetchImpl, headers, signal: controller.signal,
         intervalMs: options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
       });
-      const status = isRecord(json) ? json.status : null;
+    }
+    if (options.background || access.mode === "paid-test") {
+      const status = isRecord(lastResponse) ? lastResponse.status : null;
       if (status !== "completed") {
-        return failed(502, JSON.stringify({ error: `OpenAI response ended as ${String(status)}.`, detail: backgroundFailureDetail(json) }));
+        return { ok: false, status: 502, body: JSON.stringify({
+          error: `OpenAI response ended as ${String(status)}.`, detail: backgroundFailureDetail(lastResponse)
+        }) };
       }
     }
-    const usage = extractOpenAIUsage(json);
-    const cost = estimateOpenAICostUSD(telemetry.model, usage);
-    await writeTelemetryEvent(
-      baseEvent("openai_response_finish", id, telemetry, {
-        request,
-        durationMs: Date.now() - startedAt,
-        httpStatus: response.status,
-        ok: true,
-        usage,
-        cacheHitRate: cacheHitRate(usage),
-        estimatedCostUSD: cost?.usd ?? null,
-        estimatedCostModel: cost?.model ?? null
-      })
-    );
-
-    return { ok: true, status: response.status, json };
+    if (reservation) {
+      const reported = estimateOpenAICostUSD(telemetry.model, extractOpenAIUsage(lastResponse));
+      if (!reported || reported.usd > reservation.ceiling / 1_000_000) {
+        throw new PaidTestBlocked("Unexpected or missing usage. Paid test stopped. Check the usage log.");
+      }
+    }
+    return { ok: true, status: response.status, json: lastResponse };
   };
 
+  let result: OpenAIResponseFetchResult | undefined;
+  let blocked: string | undefined;
   try {
-    const exchanging = exchange();
-    exchanging.catch(() => undefined); // a late rejection after a timeout is expected
-    const outcome = await Promise.race([exchanging, timedOut]);
+    const outcome = await Promise.race([exchange(), timedOut]);
     if (outcome === "timeout") {
       if (responseId) {
-        // A background response keeps running (and costing) until it is cancelled.
-        void fetchImpl(`${RESPONSES_URL}/${responseId}/cancel`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${apiKey}` },
-          signal: AbortSignal.timeout(10_000)
+        // A background response can still cost money after a local timeout.
+        void fetchImpl(`${RESPONSES_URL}/${encodeURIComponent(responseId)}/cancel`, {
+          method: "POST", redirect: "error", headers, signal: AbortSignal.timeout(10_000)
         }).catch(() => undefined);
       }
-      const message = `OpenAI request timed out after ${Math.round(timeoutMs / 1000)}s.`;
-      await writeTelemetryEvent(
-        baseEvent("openai_response_finish", id, telemetry, {
-          request,
-          durationMs: Date.now() - startedAt,
-          httpStatus: 504,
-          ok: false,
-          error: message
-        })
-      );
-      return { ok: false, status: 504, body: JSON.stringify({ error: message }) };
+      const error = `OpenAI request timed out after ${Math.round(timeoutMs / 1000)}s.`;
+      result = { ok: false, status: 504, body: JSON.stringify({ error }) };
+    } else {
+      result = outcome;
     }
-    return outcome;
+    return result;
   } catch (error) {
-    await writeTelemetryEvent(
-      baseEvent("openai_response_finish", id, telemetry, {
-        request,
-        durationMs: Date.now() - startedAt,
-        ok: false,
-        error: error instanceof Error ? error.message : "Unknown OpenAI request error"
-      })
-    );
+    if (error instanceof PaidTestBlocked) blocked = error.message;
     throw error;
   } finally {
     clearTimeout(timer);
+    // Write once, including billed incomplete answers. Unknown usage stays
+    // unknown. A late network reply must not write a second finish event.
+    const usage = extractOpenAIUsage(lastResponse);
+    const cost = estimateOpenAICostUSD(telemetry.model, usage);
+    await writeTelemetryEvent(baseEvent("openai_response_finish", id, telemetry, {
+      request, durationMs: Date.now() - startedAt, httpStatus: result?.status,
+      ok: result?.ok ?? false, usage, cacheHitRate: cacheHitRate(usage),
+      estimatedCostUSD: cost?.usd ?? null, estimatedCostModel: cost?.model ?? null,
+      errorBodyChars: result?.ok === false ? result.body.length : undefined,
+      error: blocked ?? (!result ? "request failed" : result.status === 504 ? "timeout" : undefined)
+    }), access);
   }
 }
 
@@ -243,8 +195,8 @@ async function pollBackgroundResponse(
     await new Promise((resolve) => setTimeout(resolve, options.intervalMs));
     options.signal.throwIfAborted();
     try {
-      const poll = await options.fetchImpl(`${RESPONSES_URL}/${String(current.id)}`, {
-        headers: options.headers,
+      const poll = await options.fetchImpl(`${RESPONSES_URL}/${encodeURIComponent(String(current.id))}`, {
+        headers: options.headers, redirect: "error",
         signal: AbortSignal.any([options.signal, AbortSignal.timeout(30_000)])
       });
       if (poll.ok) {
@@ -267,46 +219,15 @@ function backgroundFailureDetail(response: unknown): unknown {
 }
 
 export async function recordCoachValidationFailure(
+  access: CoachAccess,
   telemetry: OpenAIRequestTelemetry,
   messages: string[]
 ): Promise<void> {
+  if (access.mode === "mock") return;
   await writeTelemetryEvent(
-    baseEvent("coach_validation_failure", randomUUID(), telemetry, {
-      validationMessages: messages
-    })
+    baseEvent("coach_validation_failure", randomUUID(), telemetry, { validationMessages: messages }),
+    access
   );
-}
-
-export function extractOpenAIUsage(response: unknown): OpenAIUsageMetrics {
-  const usage = isRecord(response) && isRecord(response.usage) ? (response.usage as OpenAIUsageShape) : {};
-  return {
-    inputTokens: numberOrNull(usage.input_tokens ?? usage.prompt_tokens),
-    cachedInputTokens: numberOrNull(usage.input_tokens_details?.cached_tokens ?? usage.prompt_tokens_details?.cached_tokens),
-    outputTokens: numberOrNull(usage.output_tokens ?? usage.completion_tokens),
-    reasoningTokens: numberOrNull(usage.output_tokens_details?.reasoning_tokens ?? usage.completion_tokens_details?.reasoning_tokens),
-    totalTokens: numberOrNull(usage.total_tokens)
-  };
-}
-
-export function estimateOpenAICostUSD(
-  model: string,
-  usage: OpenAIUsageMetrics
-): { usd: number; model: string } | null {
-  const priceEntry = defaultModelPrices.find(([pattern]) => pattern.test(model));
-  if (!priceEntry || usage.inputTokens === null || usage.outputTokens === null) {
-    return null;
-  }
-
-  const [, priceModel, price] = priceEntry;
-  const cachedInputTokens = Math.max(0, usage.cachedInputTokens ?? 0);
-  const uncachedInputTokens = Math.max(0, usage.inputTokens - cachedInputTokens);
-  const usd =
-    (uncachedInputTokens * price.inputPerMillion +
-      cachedInputTokens * price.cachedInputPerMillion +
-      usage.outputTokens * price.outputPerMillion) /
-    1_000_000;
-
-  return { usd: roundUSD(usd), model: priceModel };
 }
 
 export function summarizeOpenAIRequestBody(body: Record<string, unknown>): OpenAIRequestSummary {
@@ -352,34 +273,36 @@ function baseEvent(
   };
 }
 
-async function writeTelemetryEvent(event: OpenAITelemetryEvent): Promise<void> {
-  if (process.env.OPENAI_TELEMETRY_DISABLED === "1") {
-    return;
+// Real requests always leave an audit trail. An unavailable log blocks a
+// new request. A paid test always uses the same file as its reservations.
+async function writeTelemetryEvent(event: OpenAITelemetryEvent, access: CoachAccess): Promise<void> {
+  event.mode = access.mode;
+  const path = access.mode === "paid-test" ? access.budget.logPath :
+    resolve(process.env.OPENAI_TELEMETRY_PATH?.trim() || ".data/openai-usage.jsonl");
+  try {
+    await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+    const flags = constants.O_APPEND | constants.O_WRONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+    const file = await open(path, access.mode === "paid-test" ? flags : flags | constants.O_CREAT, 0o600);
+    try {
+      if (!(await file.stat()).isFile()) throw new Error("Expected a regular usage file.");
+      await file.writeFile(JSON.stringify(event) + "\n");
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+  } catch {
+    console.error("openai.telemetry_write_failed", JSON.stringify(compactConsoleEvent(event)));
+    throw new Error("OpenAI usage log unavailable. Check storage before sending another request.");
   }
-
-  const line = `${JSON.stringify(event)}\n`;
-
   if (process.env.OPENAI_TELEMETRY_STDOUT !== "0") {
     console.log(`openai.telemetry ${JSON.stringify(compactConsoleEvent(event))}`);
-  }
-
-  const rawPath = process.env.OPENAI_TELEMETRY_PATH ?? ".data/openai-usage.jsonl";
-  if (!rawPath.trim()) {
-    return;
-  }
-
-  try {
-    const telemetryPath = resolve(process.cwd(), rawPath);
-    await mkdir(dirname(telemetryPath), { recursive: true });
-    await appendFile(telemetryPath, line, "utf8");
-  } catch (error) {
-    console.warn("openai.telemetry_write_failed", error instanceof Error ? error.message : error);
   }
 }
 
 function compactConsoleEvent(event: OpenAITelemetryEvent): Record<string, unknown> {
   return {
     type: event.type,
+    mode: event.mode,
     id: event.id,
     route: event.route,
     phase: event.phase,
@@ -390,6 +313,9 @@ function compactConsoleEvent(event: OpenAITelemetryEvent): Record<string, unknow
     httpStatus: event.httpStatus,
     inputTokens: event.usage?.inputTokens,
     cachedInputTokens: event.usage?.cachedInputTokens,
+    cacheWriteTokens: event.usage?.cacheWriteTokens,
+    cacheWrite30mTokens: event.usage?.cacheWrite30mTokens,
+    cacheWrite12hTokens: event.usage?.cacheWrite12hTokens,
     outputTokens: event.usage?.outputTokens,
     reasoningTokens: event.usage?.reasoningTokens,
     totalTokens: event.usage?.totalTokens,
@@ -407,14 +333,6 @@ function cacheHitRate(usage: OpenAIUsageMetrics): number | null {
 
 function hashUserId(userId: string): string {
   return createHash("sha256").update(userId).digest("hex").slice(0, 16);
-}
-
-function numberOrNull(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) ? value : null;
-}
-
-function roundUSD(value: number): number {
-  return Math.round(value * 1_000_000) / 1_000_000;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

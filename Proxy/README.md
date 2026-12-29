@@ -8,7 +8,23 @@ cp .env.example .env
 npm run dev
 ```
 
-Put the real `OPENAI_API_KEY` in `.env`. Keep `.env` local or on your server only; commit `.env.example`, not `.env`. `GARMIN_SERVICE_URL` points at the internal Garmin sidecar (`GarminService/`), defaulting to `http://127.0.0.1:8788`.
+Keep API credentials out of local files. `GARMIN_SERVICE_URL` points at the internal Garmin sidecar (`GarminService/`), defaulting to `http://127.0.0.1:8788`.
+
+## Development spending
+
+`npm run dev`, `npm start`, plain `src/server.ts` launches and `npm test` default to **$0** in AI charges. Even an inherited API key or `--env-file` keeps the coach offline. Check `GET /health` for `"coachMode":"mock"`. The coach uses sample model output with the normal validators and local chat answers. Unsupported samples may fail validation. No failure switches to paid inference. Automatic scheduling stays off locally unless `AUTO_PLANNER_DISABLED=0`. Mock plans default to `.data/mock-auto-plan-state.json`. Simulator, XCTest and local device model requests check for a healthy mock proxy with no active API key. They carry `X-Lockin-Require-Mock: 1` so a hosted runtime also rejects them. Local stubs must return `{"ok":true,"coachMode":"mock","hasApiKey":false,"defaultModel":"mock"}` from `GET /health`.
+
+A sample plan must stay off a real watch. The mock proxy blocks Garmin workout sync, retry, push and delete routes. Garmin reads, account connections and storage still use their configured services.
+
+For a **user-approved paid check only**, the user runs `npm run test:paid` from this folder in a Mac terminal. It sends one fixed synthetic week with no user history, Garmin data, listener or scheduler. Type the fresh challenge within 60 seconds and choose **Allow** once in Keychain. Never grant permanent access. The only test credential is the login Keychain generic password named `Lockin - development OpenAI`, account `lockin-offline`. No environment key is accepted. A missing credential blocks the test.
+
+The test reserves at most **US$1 per UTC day** across worktrees using this Mac account. The confirmation claims the day before Keychain access. Denial, failure, a crash or a timeout leaves the claim in place. Approval expires after 15 minutes or at midnight UTC. Each of the two planners can try once and repair once. The proxy checks the input count before each generation and reserves the entire worst-case text price with up to 4,096 output tokens. Any call that would exceed the balance stops before generation. Missing usage or a cost above the reservation stops the rest of the run. The daily file at `~/.lockin/paid-tests/YYYY-MM-DD.jsonl` contains reservations and usage. Never delete or reset a claim to retry.
+
+This guard covers the local test command. Hosted app use, other accounts, other machines and independent API clients are outside that budget.
+
+## Hosted deployment
+
+Only the deployment command passes `--hosted`. It requires `NODE_ENV=production` and an injected server `OPENAI_API_KEY` at startup. Verify `GET /health` returns `"coachMode":"hosted"` after deployment.
 
 The production image is built from `Proxy/Dockerfile` (Coolify build pack Dockerfile, base directory `/Proxy`). Keep `/app/.data` on a persistent volume: it holds the plans, the Garmin sync state and the `/v1` database, and a redeploy without the volume erases them.
 
@@ -16,7 +32,7 @@ Environment:
 
 | Var | Default | Meaning |
 | --- | --- | --- |
-| `OPENAI_API_KEY` | — | OpenAI key for the coach. |
+| `OPENAI_API_KEY` | — | Injected at runtime on the hosted server only. |
 | `OPENAI_TIMEOUT_MS` | `600000` | Budget for one Responses API call; a call past it is cancelled and answered as HTTP 504. Plans and coach reads run in OpenAI's background mode and are polled. The scheduler treats an automatic plan still `generating` after four times this budget plus 5 minutes as interrupted. |
 | `COACH_REASONING_EFFORT` | `medium` | How hard the coach thinks: `low`, `medium`, `high`, `xhigh` or `max`; `off` leaves the parameter out. Mini models stop at `high`. |
 | `COACH_CHAT_TIMEOUT_MS` | `150000` | Budget for the coach-chat model call. Past it the chat answers with the built-in quick answer instead. Keep it under the app's 180-second chat timeout. |
@@ -25,15 +41,17 @@ Environment:
 | `LOCKIN_APP_TOKEN` | unset | Shared app credential. When set, every route except `GET /health` requires the header `X-Lockin-App-Token: <value>` (constant-time compare) and answers `401 {"error": ...}` otherwise. When unset the proxy stays open and logs a warning at startup. Set it in production and give the same value to the app. |
 | `COACH_ALLOWED_MODELS` | `gpt-6.3-astra,gpt-6.1-sol,gpt-5.5,gpt-5-mini` | Comma-separated models the coach may use. A request for any other model (or none) silently uses the default model, `gpt-6.3-astra`. `GET /models` only lists allowed models. There is no `OPENAI_MODEL` override; the default lives in `src/model-selection.ts`. |
 | `LOCKIN_AUTH_SECRET` | dev secret | HMAC secret for `/v1` storage bearer tokens. Tokens expire 180 days after they were issued. With `NODE_ENV=production` and no secret, every `/v1` route answers `503` instead of signing with the built-in development secret. |
-| `NODE_ENV` | — | `production` turns on the `/v1` secret check above. |
+| `NODE_ENV` | — | `production` is required for hosted coaching and turns on the `/v1` secret check above. |
 | `GARMIN_SERVICE_URL` | `http://127.0.0.1:8788` | Internal Garmin sidecar. |
 | `GARMIN_SYNC_STATE_PATH` | `.data/garmin-sync-state.json` | Durable watch-sync state. |
 | `AUTO_PLAN_STATE_PATH` | `.data/auto-plan-state.json` | Automatic planning state. A file that is not valid JSON is moved to `<path>.corrupt-<timestamp>` and planning starts from an empty state. |
 | `AUTO_PLANNER_DISABLED` / `AUTO_PLANNER_INTERVAL_MS` | — / `900000` | Turn off, or change the tick of, the planning scheduler (nightly runs, retries after failures, recovery of runs interrupted by a restart). |
 | `LOCKIN_DB_PATH` | `.data/lockin.sqlite` | `/v1` storage database. |
-| `OPENAI_TELEMETRY_PATH`, `OPENAI_TELEMETRY_STDOUT`, `OPENAI_TELEMETRY_DISABLED` | see below | Telemetry. |
+| `OPENAI_TELEMETRY_PATH`, `OPENAI_TELEMETRY_STDOUT` | see below | Telemetry. |
 
-OpenAI coach telemetry is enabled by default. Each Responses API call writes a start and finish event to `.data/openai-usage.jsonl` and logs a compact `openai.telemetry ...` line to stdout. The finish event includes route, phase, model, latency, input/output/reasoning tokens, cached input tokens, cache hit rate, and an estimated USD cost when the model is in the local price table. Override the file path with `OPENAI_TELEMETRY_PATH`, set `OPENAI_TELEMETRY_STDOUT=0` to keep only the JSONL file, or set `OPENAI_TELEMETRY_DISABLED=1` to disable it.
+Hosted model calls write start and finish events to `.data/openai-usage.jsonl`. A failed initial write blocks the call. `OPENAI_TELEMETRY_PATH` sets the hosted file and `OPENAI_TELEMETRY_STDOUT=0` silences console summaries. File logging is mandatory even if `OPENAI_TELEMETRY_DISABLED` is set. Paid tests always log to their daily file.
+
+Finish events include the route, phase, model, latency, reported tokens, cache reads and writes by lifetime, reasoning tokens and estimated USD cost. Reasoning tokens already count toward output. Unknown usage or prices are recorded as `null`. Estimates use the standard text rates in `src/openai-pricing.ts`. Check provider billing for final charges and any interrupted calls.
 
 The two coach skills in `src/coach/skills` hold judgement; the computed limits travel in each request. A skill's `references/limits.md` states those limits for use without app data and is not sent by the proxy. The skills are also Codex skills: `.agents/skills` in the repo links to them (`$running-coach-planner`, `$fitness-coach-planner`).
 

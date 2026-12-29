@@ -1,4 +1,7 @@
-import "dotenv/config";
+import { config as loadDotenv } from "dotenv";
+import { coachTransport, paidTestAccess, serverAccess, type CoachAccess } from "./coach-access";
+import { PaidTestBlocked, syntheticWeek } from "./paid-test";
+import { mockRunningWeek, mockStrengthWeek, mockVerdict } from "./mock-coach";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -45,28 +48,40 @@ import { createGarminEnricher } from "./garmin/garmin-enrichment";
 import { createGarminRouteHandler } from "./garmin/garmin-routes";
 import { GarminSyncInputError } from "./garmin/garmin-sync";
 import { GarminSyncStore } from "./garmin/garmin-sync-store";
-import { coachReasoning, defaultCoachModel, filterAllowedModels, pickTextModelIDs, resolveCoachModel, withDefaultCoachModel } from "./model-selection";
+import { allowedCoachModels, coachReasoning, defaultCoachModel, filterAllowedModels, pickTextModelIDs, resolveCoachModel, withDefaultCoachModel } from "./model-selection";
 import { ClientInputError, errorResponseFor, parseJSONBody, parseJSONObjectBody, readRequestBody, RequestBodyTooLargeError } from "./http-body";
 import { fetchOpenAIResponse, recordCoachValidationFailure, type OpenAIRequestTelemetry } from "./openai-telemetry";
 import { createLockinApiHandler } from "./storage/lockin-api";
 import { LockinStore } from "./storage/lockin-store";
 
+const runtime = process.argv[2] ?? "--offline";
+if (process.argv.length > 3 || !["--offline", "--hosted", "--paid-test"].includes(runtime)) {
+  throw new Error("Choose exactly one coach runtime.");
+}
+const paidTest = runtime === "--paid-test";
+const serverCoach = serverAccess(process.env, runtime === "--hosted");
+if (!paidTest) loadDotenv({ quiet: true });
+if (serverCoach.mode === "mock") delete process.env.OPENAI_API_KEY;
 const port = Number(process.env.PORT ?? 8787);
-const apiKey = process.env.OPENAI_API_KEY;
 const skillRoot = join(process.cwd(), "src", "coach", "skills", "fitness-coach-planner");
 const runningSkillRoot = join(process.cwd(), "src", "coach", "skills", "running-coach-planner");
 const garminSyncStore = new GarminSyncStore();
-const autoPlanStore = new AutoPlanStore();
-const lockinStore = new LockinStore();
-const handleLockinApi = createLockinApiHandler(lockinStore);
-const handleGarminRoutes = createGarminRouteHandler({ syncStore: garminSyncStore });
+const autoPlanStore = new AutoPlanStore(serverCoach.mode === "mock"
+  ? process.env.AUTO_PLAN_STATE_PATH ?? join(process.cwd(), ".data", "mock-auto-plan-state.json")
+  : undefined);
+const handleLockinApi = paidTest ? null : createLockinApiHandler(new LockinStore());
+const handleGarminRoutes = createGarminRouteHandler({
+  syncStore: garminSyncStore, allowWorkoutWrites: serverCoach.mode === "hosted"
+});
 const enrichWithGarmin = createGarminEnricher();
 const appToken = appTokenFromEnv(process.env);
-if (!appToken) {
+if (!paidTest && !appToken) {
   console.warn("LOCKIN_APP_TOKEN is not set: every proxy route is open to anyone who can reach this server.");
 }
 
-createServer(async (req: IncomingMessage, res: ServerResponse) => {
+const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+  const access = serverCoach;
+  res.setHeader("X-Lockin-Coach-Mode", access.mode);
   const startedAt = Date.now();
   res.on("finish", () => {
     console.log(`${req.method} ${req.url} -> ${res.statusCode} (${Date.now() - startedAt}ms)`);
@@ -77,7 +92,12 @@ createServer(async (req: IncomingMessage, res: ServerResponse) => {
       return;
     }
 
-    if (await handleLockinApi(req, res)) {
+    if (req.headers["x-lockin-require-mock"] && access.mode !== "mock") {
+      writeJSON(res, 403, { error: "Test requests require the offline coach." });
+      return;
+    }
+
+    if (await handleLockinApi?.(req, res)) {
       return;
     }
 
@@ -86,19 +106,14 @@ createServer(async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (req.method === "GET" && req.url === "/health") {
-      writeJSON(res, 200, { ok: true, hasApiKey: Boolean(apiKey), defaultModel: defaultCoachModel });
+      writeJSON(res, 200, { ok: true, coachMode: access.mode, hasApiKey: access.mode === "hosted", defaultModel: defaultCoachModel });
       return;
     }
 
     if (req.method === "GET" && req.url === "/models") {
-      if (!apiKey) {
-        writeJSON(res, 500, { error: "OPENAI_API_KEY is not set" });
-        return;
-      }
-
       writeJSON(res, 200, {
         defaultModel: defaultCoachModel,
-        models: await fetchAvailableModels(apiKey)
+        models: access.mode === "hosted" ? await fetchAvailableModels(access) : allowedCoachModels()
       });
       return;
     }
@@ -120,11 +135,6 @@ createServer(async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (req.method === "POST" && req.url === "/coach-verdict") {
-      if (!apiKey) {
-        writeJSON(res, 500, { error: "OPENAI_API_KEY is not set" });
-        return;
-      }
-
       const payload = parseCoachRequestBody(await readBody(req));
       const model = resolveCoachModel(payload.model);
 
@@ -132,7 +142,7 @@ createServer(async (req: IncomingMessage, res: ServerResponse) => {
       const trainingSignals = computeTrainingSignals(context);
       const evaluation = evaluateCoachRead(context, trainingSignals);
       const generated = await generateCoachVerdict(
-        apiKey,
+        access,
         model,
         context,
         trainingSignals,
@@ -164,8 +174,8 @@ createServer(async (req: IncomingMessage, res: ServerResponse) => {
         evaluation,
         request: payload,
         model,
-        callModel: apiKey
-          ? coachChatModelCaller(apiKey, coachTelemetry(payload, model, "/coach-chat", "coach_chat", context))
+        callModel: access.mode === "hosted"
+          ? coachChatModelCaller(access, coachTelemetry(payload, model, "/coach-chat", "coach_chat", context))
           : null,
         onFallback: (reason, details) => {
           console.warn(`coach_chat.fallback ${JSON.stringify({ reason, model, ...details })}`);
@@ -175,11 +185,6 @@ createServer(async (req: IncomingMessage, res: ServerResponse) => {
     }
 
     if (req.method === "POST" && req.url === "/generate-week") {
-      if (!apiKey) {
-        writeJSON(res, 500, { error: "OPENAI_API_KEY is not set" });
-        return;
-      }
-
       const payload = parseCoachRequestBody(await readBody(req));
       const model = resolveCoachModel(payload.model);
 
@@ -197,7 +202,7 @@ createServer(async (req: IncomingMessage, res: ServerResponse) => {
       const context = await enrichWithGarmin(buildCoachContextFromClient(payload), payload.userId);
 
       const result = await runCombinedWeekPipeline(
-        combinedPipelineDeps(apiKey, model, skill, runningSkill, context, payload, "/generate-week")
+        combinedPipelineDeps(access, model, skill, runningSkill, context, payload, "/generate-week")
       );
       if (!result.ok) {
         writePipelineFailure(res, result, context);
@@ -220,18 +225,13 @@ createServer(async (req: IncomingMessage, res: ServerResponse) => {
       return;
     }
 
-    if (!apiKey) {
-      writeJSON(res, 500, { error: "OPENAI_API_KEY is not set" });
-      return;
-    }
-
     const payload = parseCoachRequestBody(await readBody(req));
     const model = resolveCoachModel(payload.model);
 
     const skill = await loadSkillBundle();
     const context = buildCoachContextFromClient(payload);
 
-    const generated = await generateStrengthOnlyResponse(apiKey, model, skill, context, payload, "/generate-week-plan");
+    const generated = await generateStrengthOnlyResponse(access, model, skill, context, payload, "/generate-week-plan");
     if (!generated.ok) {
       res.writeHead(generated.status, { "content-type": "application/json" }).end(generated.body);
       return;
@@ -253,10 +253,7 @@ createServer(async (req: IncomingMessage, res: ServerResponse) => {
     }
     writeJSON(res, response.status, response.body);
   }
-}).listen(port, () => {
-  console.log(`Fitness coach proxy listening on port ${port}`);
 });
-startAutoPlanScheduler();
 
 type SkillBundle = {
   instructions: string;
@@ -406,21 +403,20 @@ async function runAutoPlanTrigger(trigger: AutoPlanTrigger): Promise<AutoPlanTri
 async function generateAutoPlan(
   payload: CoachRequest,
   storedPlan: AutoPlanGeneratedPlan | null = null,
-  fresh = false
+  fresh = false,
+  access: CoachAccess = serverCoach
 ): Promise<Omit<AutoPlanGeneratedPlan, "planRevisionId" | "generatedAt" | "localDate" | "source">> {
-  if (!apiKey) {
-    throw new Error("OPENAI_API_KEY is not set");
-  }
-
   const model = resolveCoachModel(payload.model);
 
   const skill = await loadSkillBundle();
   const now = new Date();
-  const withEarlierPlan = withStoredCurrentPlan(await enrichWithGarmin(buildCoachContext(payload, now), payload.userId), payload, storedPlan, now);
+  const base = buildCoachContext(payload, now);
+  const enriched = access.mode === "paid-test" ? base : await enrichWithGarmin(base, payload.userId);
+  const withEarlierPlan = withStoredCurrentPlan(enriched, payload, storedPlan, now);
   const context = fresh ? withoutCurrentPlan(withEarlierPlan) : withEarlierPlan;
 
   if (!payload.running) {
-    const result = await runStrengthWeekPipeline(strengthPipelineDeps(apiKey, model, skill, context, payload, "/plan/trigger"));
+    const result = await runStrengthWeekPipeline(strengthPipelineDeps(access, model, skill, context, payload, "/plan/trigger"));
     if (!result.ok) {
       throw new Error(pipelineFailureMessage(result));
     }
@@ -440,7 +436,7 @@ async function generateAutoPlan(
 
   const runningSkill = await loadRunningSkillBundle();
   const result = await runCombinedWeekPipeline(
-    combinedPipelineDeps(apiKey, model, skill, runningSkill, context, payload, "/plan/trigger")
+    combinedPipelineDeps(access, model, skill, runningSkill, context, payload, "/plan/trigger")
   );
   if (!result.ok) {
     throw new Error(pipelineFailureMessage(result));
@@ -465,7 +461,7 @@ async function generateAutoPlan(
 }
 
 function combinedPipelineDeps(
-  apiKey: string,
+  access: CoachAccess,
   model: string,
   skill: SkillBundle,
   runningSkill: RunningSkillBundle,
@@ -474,11 +470,11 @@ function combinedPipelineDeps(
   route: string
 ): CombinedPipelineDeps {
   return {
-    ...strengthPipelineDeps(apiKey, model, skill, context, payload, route),
+    ...strengthPipelineDeps(access, model, skill, context, payload, route),
     generateRunning: async (guidance, repair) =>
       toGenerated(
         await generateRunningWeek(
-          apiKey,
+          access,
           model,
           runningSkill,
           context,
@@ -492,7 +488,7 @@ function combinedPipelineDeps(
 }
 
 function strengthPipelineDeps(
-  apiKey: string,
+  access: CoachAccess,
   model: string,
   skill: SkillBundle,
   context: CoachContext,
@@ -504,7 +500,7 @@ function strengthPipelineDeps(
     generateStrength: async (guidance, repair) =>
       toGenerated(
         await generateWeeklyPlan(
-          apiKey,
+          access,
           model,
           skill,
           context,
@@ -516,19 +512,19 @@ function strengthPipelineDeps(
         (result) => result.plan
       ),
     recordValidationFailure: (phase, messages, repairAttempt) =>
-      recordCoachValidationFailure(coachTelemetry(payload, model, route, phase, context, repairAttempt), messages)
+      recordCoachValidationFailure(access, coachTelemetry(payload, model, route, phase, context, repairAttempt), messages)
   };
 }
 
 async function generateStrengthOnlyResponse(
-  apiKey: string,
+  access: CoachAccess,
   model: string,
   skill: SkillBundle,
   context: CoachContext,
   payload: CoachRequest,
   route: string
 ): Promise<{ ok: true; outputText: string } | { ok: false; status: number; body: string }> {
-  const result = await runStrengthWeekPipeline(strengthPipelineDeps(apiKey, model, skill, context, payload, route));
+  const result = await runStrengthWeekPipeline(strengthPipelineDeps(access, model, skill, context, payload, route));
   if (!result.ok) {
     return result.reason === "upstream"
       ? { ok: false, status: result.status, body: result.body }
@@ -651,7 +647,7 @@ async function loadRunningSkillBundle(): Promise<RunningSkillBundle> {
 }
 
 async function generateWeeklyPlan(
-  apiKey: string,
+  access: CoachAccess,
   model: string,
   skill: SkillBundle,
   context: CoachContext,
@@ -660,7 +656,11 @@ async function generateWeeklyPlan(
   plannedRuns?: PlannedRunSummary[],
   guidance?: StrengthPlannerGuidance
 ): Promise<GenerateResult> {
-  const response = await fetchCoachResponse(apiKey, model, {
+  if (access.mode === "mock") {
+    const plan = mockStrengthWeek(context, plannedRuns);
+    return { ok: true, plan, outputText: JSON.stringify(plan) };
+  }
+  const response = await fetchCoachResponse(access, model, {
     input: [
       {
         role: "developer",
@@ -695,7 +695,7 @@ async function generateWeeklyPlan(
 }
 
 async function generateRunningWeek(
-  apiKey: string,
+  access: CoachAccess,
   model: string,
   skill: RunningSkillBundle,
   context: CoachContext,
@@ -703,7 +703,11 @@ async function generateRunningWeek(
   repair?: RunningRepairInput,
   guidance?: RunningPlannerGuidance
 ): Promise<RunningGenerateResult> {
-  const response = await fetchCoachResponse(apiKey, model, {
+  if (access.mode === "mock") {
+    const week = mockRunningWeek(context);
+    return { ok: true, week, outputText: JSON.stringify(week) };
+  }
+  const response = await fetchCoachResponse(access, model, {
     input: [
       {
         role: "developer",
@@ -784,14 +788,15 @@ function buildRunningPromptPayload(
 }
 
 async function generateCoachVerdict(
-  apiKey: string,
+  access: CoachAccess,
   model: string,
   context: CoachContext,
   trainingSignals: TrainingSignals | null,
   coachEvaluation: CoachEvaluation & { snapshot: CoachSnapshot },
   telemetry: OpenAIRequestTelemetry
 ): Promise<VerdictResult> {
-  const response = await fetchCoachResponse(apiKey, model, {
+  if (access.mode === "mock") return { ok: true, verdict: mockVerdict(context) };
+  const response = await fetchCoachResponse(access, model, {
     input: [
       {
         role: "system",
@@ -919,19 +924,19 @@ function readBody(req: IncomingMessage): Promise<string> {
  * background mode. store: false, because this is health data; OpenAI then only
  * holds it for as long as the background response needs.
  */
-function fetchCoachResponse(apiKey: string, model: string, body: Record<string, unknown>, telemetry: OpenAIRequestTelemetry) {
+function fetchCoachResponse(access: CoachAccess, model: string, body: Record<string, unknown>, telemetry: OpenAIRequestTelemetry) {
   const reasoning = coachReasoning(model);
   return fetchOpenAIResponse(
-    apiKey,
+    access,
     { model, ...(reasoning ? { reasoning } : {}), store: false, ...body },
     telemetry,
-    { background: true }
+    { background: access.mode === "hosted" }
   );
 }
 
 /** The coach-chat model call: one Responses request through the telemetry wrapper. */
-function coachChatModelCaller(apiKey: string, telemetry: OpenAIRequestTelemetry): CoachChatModelCall {
-  return (body, { timeoutMs }) => fetchOpenAIResponse(apiKey, body, telemetry, { timeoutMs });
+function coachChatModelCaller(access: CoachAccess, telemetry: OpenAIRequestTelemetry): CoachChatModelCall {
+  return (body, { timeoutMs }) => fetchOpenAIResponse(access, body, telemetry, { timeoutMs });
 }
 
 function writeJSON(res: ServerResponse, status: number, body: unknown) {
@@ -997,10 +1002,11 @@ function isClientInputError(error: unknown): error is Error {
   ].some((message) => error.message.includes(message));
 }
 
-async function fetchAvailableModels(apiKey: string): Promise<string[]> {
-  const response = await fetch("https://api.openai.com/v1/models", {
+async function fetchAvailableModels(access: Extract<CoachAccess, { mode: "hosted" }>): Promise<string[]> {
+  const response = await coachTransport(access)("https://api.openai.com/v1/models", {
+    redirect: "error",
     headers: {
-      authorization: `Bearer ${apiKey}`
+      authorization: `Bearer ${access.key}`
     }
   });
 
@@ -1049,3 +1055,29 @@ function extractOutputText(response: unknown): string {
 
   throw new Error("OpenAI response did not include output text.");
 }
+
+async function start(): Promise<void> {
+  if (paidTest) {
+    const access = await paidTestAccess();
+    console.log("Usage log", access.budget.logPath);
+    try {
+      await generateAutoPlan(syntheticWeek(), null, true, access);
+      console.log("Synthetic week passed validation.");
+    } catch (error) {
+      if (error instanceof PaidTestBlocked) throw error;
+      // Upstream errors can echo credentials or prompts.
+      throw new Error("Paid test stopped. Check the usage log. No automatic retry.");
+    }
+    return;
+  }
+  server.listen(port, () => {
+    const address = server.address();
+    console.log(`Fitness coach proxy listening on port ${typeof address === "object" && address ? address.port : port} (${serverCoach.mode})`);
+  });
+  if (serverCoach.mode === "hosted" || process.env.AUTO_PLANNER_DISABLED === "0") startAutoPlanScheduler();
+}
+
+start().catch((error: unknown) => {
+  console.error(error instanceof Error ? error.message : "Could not start coach.");
+  process.exitCode = 1;
+});
