@@ -431,8 +431,11 @@ This file is the durable human-readable test list for the lockin app. It records
 
 - `testOnboardingScreenShowsGoalSetup`
   - Launches the app in UI-test mode.
-  - Verifies onboarding shows the `lockin` wordmark.
+  - Verifies onboarding shows the app's name, Groove.
   - Verifies profile creation is available without seeding a local plan.
+
+- `testOpeningScreenShowsAndLeaves`
+  - Verifies the opening screen goes away by itself and the first screen can be used.
 
 - `testMainShellAndCoachGeneratorSurfaceAfterOnboarding`
   - Completes onboarding with default values.

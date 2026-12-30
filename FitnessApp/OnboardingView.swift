@@ -10,7 +10,7 @@ struct OnboardingView: View {
         NavigationStack {
             ScreenBackground {
                 SignpostStack {
-                    Signpost(eyebrow: "Start here", title: "Set up lockin", trailing: "2 min")
+                    Signpost(eyebrow: "Start here", title: "Set up Groove", trailing: "2 min")
                 }
                 .padding(.top, 6)
 

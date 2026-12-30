@@ -1072,7 +1072,7 @@ enum ReadinessScale {
         case 3:
             ReadinessDescriptor(label: "Manageable", detail: "Noticeable, but clean form still feels normal.", color: AppTheme.accent)
         case 4:
-            ReadinessDescriptor(label: "Moderate", detail: "Moderate pain. Lockin will deload after saving.", color: AppTheme.warning)
+            ReadinessDescriptor(label: "Moderate", detail: "Moderate pain. Groove will deload after saving.", color: AppTheme.warning)
         case 5:
             ReadinessDescriptor(label: "Moderate", detail: "Pain is affecting comfort or mechanics.", color: AppTheme.warning)
         case 6:

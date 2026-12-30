@@ -93,7 +93,7 @@ struct SettingsView: View {
                 Button("Enable", action: openNotificationSettings)
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Turn on notifications for Lockin in iOS Settings to use reminders.")
+                Text("Turn on notifications for Groove in iOS Settings to use reminders.")
             }
             .onAppear(perform: refreshEnabledReminders)
             .onDisappear(perform: replanIfScheduleChanged)
@@ -799,7 +799,7 @@ private struct GarminSection: View {
             if let lastError = status?.lastError, !lastError.isEmpty {
                 NoteText(lastError, isError: true)
             } else if statusFailed {
-                NoteText("Lockin could not reach the coach proxy.", isError: true)
+                NoteText("Groove could not reach the coach proxy.", isError: true)
             } else {
                 NoteText("No errors reported.")
             }
