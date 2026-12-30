@@ -7,6 +7,7 @@ import { buildCoachContext } from "./build-coach-context";
 import { EFFORT_LIMITS } from "./effort-flags";
 import { coachReferencePointsFor } from "./compute-training-signals";
 import { computeSeason, SEASON_LIMITS } from "./season";
+import type { StrengthFocus } from "./season-outline";
 import { strengthGuardrailsForPrompt, strengthProgressionPlan } from "./strength-guardrails";
 import { percent, STRENGTH_LIMITS } from "./strength-limits";
 import { STRENGTH_PHASE_LIMITS, strengthPhaseForPrompt } from "./strength-phase";
@@ -62,6 +63,16 @@ test("the strength skill stays short and leaves the computed limits to the reque
   }
 });
 
+// season-direction.ts sends these; the skill says how to use them.
+test("the strength skill explains every focus of the half-year outline and never makes it a debt", () => {
+  const section = SKILL.split("\n## ").find((text) => text.startsWith("The half-year outline"));
+  assert.ok(section, "SKILL.md explains the outline");
+  const focus: Record<StrengthFocus, true> = { strength: true, volume: true, density: true, long_sets: true, hold: true };
+  for (const name of ["outputRules.seasonOutline", "focus", "wholeWeek", "doneAndToday", ...Object.keys(focus)]) assert.ok(section.includes(`\`${name}\``), name);
+  assert.match(section, /missed reps stay behind/);
+  assert.match(SKILL, /the two days before a timed 5K/);
+});
+
 // Code review M1: the numbers in the code-written prompt text come from the
 // constants the rules enforce, so a changed limit changes its text too.
 test("the strength prompt states the numbers of the constants it enforces", () => {
@@ -107,11 +118,11 @@ function overreachingNote(): string {
 /** The recovery-week rule as the prompt states it. */
 function recoveryRule(): string {
   const phase = strengthPhaseForPrompt({
-    recoveryWeek: { reason: "3:1", hardSetCap: 6, referenceHardSets: 10, maxHardSessions: 1, maxGoalSets: 3, testDayOffsets: [5, 6] },
+    recoveryWeeks: [{ reason: "3:1", dayOffsets: [1, 2, 3, 4, 5, 6], leads: true, startsOn: null, hardSetsDone: 0, hardSetCap: 6, referenceHardSets: 10, maxHardSessions: 1, maxGoalSets: 3, testDayOffsets: [5, 6] }],
     raceTaper: null,
     postRace: null
-  }) as { recoveryWeek: { rule: string } };
-  return phase.recoveryWeek.rule;
+  }) as { recoveryWeekRule: string };
+  return phase.recoveryWeekRule;
 }
 
 // Task 8: the planner cannot prescribe heavy leg strength or plyometrics yet

@@ -176,6 +176,22 @@ test("hard (not very_hard) strength the day before a long run is fine", () => {
   assert.deepEqual(validateCombinedWeek(running, strength), []);
 });
 
+// A timed 5K is an interval run by kind, so the day-before rule passed it by:
+// a max pull-up test on Friday was fine with the timed 5K on Saturday.
+test("keeps hard strength off the day before a timed 5K or time trial", () => {
+  for (const title of ["5K test", "3K time trial"]) {
+    const running = runningWeek([run("Easy run", 1, "easy"), run(title, 5, "intervals")]);
+    for (const label of ["hard", "very_hard", "max_output"] as const) {
+      const messages = validateCombinedWeek(running, strengthWeek([strengthSession("Pull strength", 4, label)]));
+
+      assert.equal(messages.length, 1, `${title}, ${label}`);
+      assert.ok(messages[0].includes(label) && messages[0].includes("the day before the timed run on offset 5"), messages[0]);
+    }
+    assert.deepEqual(validateCombinedWeek(running, strengthWeek([strengthSession("Easy volume", 4, "medium")])), []);
+    assert.deepEqual(validateCombinedWeek(running, strengthWeek([strengthSession("Pull strength", 3, "hard")])), [], "two days before is far enough");
+  }
+});
+
 /** A hand-built context: the season is computed from the race and the week start (contextSeason). */
 function maintenanceContext(options: { baselineWeeklyKm: number; raceDate?: string; distanceKm?: number; name?: string }): CoachContext {
   return {

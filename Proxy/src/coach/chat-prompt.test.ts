@@ -3,6 +3,8 @@ import test from "node:test";
 import { NOW, POST_RACE_STRENGTH, chatRequest, context, evaluation, signals } from "./chat.fixtures";
 import { buildCoachChatContextPayload, COACH_CHAT_SYSTEM_PROMPT } from "./chat-prompt";
 import { buildCoachContext } from "./planner/build-coach-context";
+import { writeSeason } from "./planner/season-answer";
+import { diaryRequest, seasonAnswer, seasonContext } from "./planner/season-outline.fixtures";
 
 function payloadText(overrides: { context?: ReturnType<typeof context> } = {}): string {
   return JSON.stringify(
@@ -87,13 +89,34 @@ test("a planned recovery week reaches the chat in plain words", () => {
     lastUnloadingWeek: null,
     recoveryWeekDue: true,
     recoveryWeekReason: "3 loading weeks since the block start: block week 4 is a planned recovery week (3:1).",
-    recoveryWeek: null,
+    recoveryWeeks: [],
     recentWeeks: []
   };
 
   assert.ok(payloadText({ context: withRecovery }).includes(
     "\"plannedRecoveryWeek\":\"3 loading weeks since the block start: block week 4 is a planned recovery week (3:1).\""
   ));
+});
+
+test("a recovery week that is still to come is in the chat as well, once planned days fall in it", () => {
+  const ahead = context();
+  const reason = "3 loading weeks since the block start, this one included: block week 4, from Monday 6 July, is a planned recovery week (3:1).";
+  ahead.periodization = {
+    cycle: "3:1", blockWeek: 3, loadingWeeksSinceRecovery: 2, lastUnloadingWeek: null, recoveryWeekDue: false,
+    recoveryWeekReason: "2 loading weeks since the block start; the recovery week follows after 3.",
+    recoveryWeeks: [{
+      startsAt: "2026-07-06T00:00:00.000Z", endsAt: "2026-07-13T00:00:00.000Z", reason, dayOffsets: [5, 6],
+      referenceWeeklyKm: 40, weeklyKmCap: 30, targetWeeklyKm: { low: 24, high: 30 }, longRunCapKm: 12, maxQualityRuns: 1,
+      referenceHardStrengthSets: 10, hardStrengthSetCap: 6, maxHardStrengthSessions: 1, maxGoalSetsPerExercise: 3
+    }],
+    recentWeeks: []
+  };
+  const inChat = (days: number[]) => {
+    ahead.periodization!.recoveryWeeks[0].dayOffsets = days;
+    return JSON.parse(payloadText({ context: ahead })).plannedRecoveryWeek ?? null;
+  };
+  assert.equal(inChat([5, 6]), reason);
+  assert.equal(inChat([]), null, "no planned day is in it");
 });
 
 // Athlete report: he did 38 push-ups on an easy day that asked for 10, rated
@@ -153,4 +176,25 @@ test("the chat never prescribes extra sessions, but counts extra work done on a 
   assert.match(COACH_CHAT_SYSTEM_PROMPT, /does more than planned on a day they feel good, that is fine and it counts/);
   assert.match(COACH_CHAT_SYSTEM_PROMPT, /plans from it/);
   assert.match(COACH_CHAT_SYSTEM_PROMPT, /When readiness or pain says back off, say back off\./);
+});
+
+test("the chat knows the half year in short: the periods ahead, their tests and what may come of it", () => {
+  const request = diaryRequest("2026-12-28", { "2026-11-23": 12, "2026-11-30": 15, "2026-12-07": 17, "2026-12-14": 17, "2026-12-21": 18 });
+  const { outline } = writeSeason({ request, context: seasonContext(request), answer: seasonAnswer(), previous: null, reasons: [] });
+  const later = context();
+  later.profile = { ...later.profile, weekStart: "2027-01-20T00:00:00Z" };
+  const input = { messages: [{ role: "user" as const, text: "What comes after January?" }], context: later, signals: signals(), evaluation: evaluation(), request: chatRequest(), now: NOW };
+
+  const { halfYear } = buildCoachChatContextPayload({ ...input, outline }) as { halfYear: Record<string, unknown> & { periods: Array<Record<string, unknown>>; tests: string[] } };
+  assert.equal(halfYear.summary, outline.summary);
+  assert.equal(halfYear.periods.length, 4);
+  assert.deepEqual(halfYear.periods[0], {
+    from: "18 January", until: "14 February", kmPerWeek: "17-23", pullUpsPerWeek: "24-31", pushUpsPerWeek: "145-180", plankSecondsPerWeek: "240-290",
+    running: "Running of block 2.", strength: "Strength of block 2.", readyWhen: "Ready after block 2."
+  });
+  assert.deepEqual(halfYear.tests.slice(0, 2), ["pull-ups, push-ups and plank in the week of 15 February", "timed 5K on 13 March"]);
+  assert.deepEqual(halfYear.expected, { race: "After the timed 5K on 16 January.", pullUps: "6-9. From 5 now.", pushUps: "34-42. From 30 now.", plankSeconds: "The next test shows it." });
+  assert.ok(JSON.stringify(halfYear).length < 2_500, "a summary, not the 26 weeks");
+  assert.equal("halfYear" in buildCoachChatContextPayload(input), false);
+  assert.match(COACH_CHAT_SYSTEM_PROMPT, /halfYear/);
 });

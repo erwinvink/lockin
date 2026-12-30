@@ -21,7 +21,7 @@ import { planBlockContext } from "./plan-block";
 import { withRepetitions } from "./run-repetitions";
 import { preTaperTrainingWeekKm } from "./running-floors";
 import { computeSeason, daysBetween } from "./season";
-import { computeSpeedBlock, timeGoalOf } from "./speed-goal";
+import { computeSpeedBlock, testWeeksAround, timeGoalOf } from "./speed-goal";
 import { ROLLING_TREND } from "./summarize-training-history";
 import type {
   CoachContext,
@@ -124,7 +124,7 @@ function buildBaseContext(request: CoachRequest, now: Date): CoachContext {
     },
     adherence,
     ...planBlockContext(request),
-    periodization: computePeriodization({ request, readinessState: state, now, holdsTest: speedBlock?.testDue || speedBlock?.testedThisWeek }),
+    periodization: computePeriodization({ request, readinessState: state, now, ...(speedBlock ? { tests: testWeeksAround(request) } : {}) }),
     plannedWork: summarizePlannedWork(blockSessions, blockLogs, request.weekStart, today, request.plannedSessions, blockStartMs),
     readiness: {
       state,
@@ -286,6 +286,7 @@ function summarizePlannedWork(
             scheduledDate: session.scheduledDate,
             target,
             sets: exercise.sets,
+            restSeconds: exercise.restSeconds,
             test: isGoalTest(prescriptionEffort(exercise)),
             volume: target * exercise.sets
           };
@@ -448,6 +449,7 @@ type GoalEntry = {
   scheduledDate: string;
   target: number;
   sets: number;
+  restSeconds: number | undefined;
   /** A goal test (one max set), not a working prescription. */
   test: boolean;
   volume: number;
@@ -481,7 +483,8 @@ function summarizeGoalTrend(entries: GoalEntry[]): PlannedGoalTrend {
     latestDate: latest.scheduledDate,
     latestWorkingTarget: working?.target ?? null,
     latestWorkingSets: working?.sets ?? null,
-    latestWorkingDate: working?.date ?? null
+    latestWorkingDate: working?.date ?? null,
+    ...(working?.restSeconds ? { latestWorkingRestSeconds: working.restSeconds } : {})
   };
 }
 
@@ -491,13 +494,13 @@ function summarizeGoalTrend(entries: GoalEntry[]): PlannedGoalTrend {
  * "previous prescription" the validator keeps new targets continuous with;
  * using the block's top set matches how a new plan's goal work is summarized.
  */
-function latestWorkingPrescription(entries: GoalEntry[]): { target: number; sets: number; date: string } | null {
+function latestWorkingPrescription(entries: GoalEntry[]): { target: number; sets: number; restSeconds?: number; date: string } | null {
   const working = entries.filter((entry) => !entry.test && Number.isFinite(Date.parse(entry.scheduledDate)));
   const latest = working[0];
   if (!latest) return null;
   const latestMs = Date.parse(latest.scheduledDate);
   const top = topBlock(working.filter((entry) => Date.parse(entry.scheduledDate) > latestMs - 7 * DAY_MS))!;
-  return { target: top.target, sets: top.sets, date: latest.scheduledDate };
+  return { target: top.target, sets: top.sets, restSeconds: top.restSeconds, date: latest.scheduledDate };
 }
 
 

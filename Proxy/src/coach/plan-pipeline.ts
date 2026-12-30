@@ -6,6 +6,7 @@ import { clampRunningWeek, runningGuardrails, runningGuardrailsForPrompt, type R
 import { clampWeeklyPlan, maxStrengthSessions, strengthGuardrailsForPrompt, strengthWeek, type StrengthWeek } from "./planner/strength-guardrails";
 import { withRunSteps } from "./planner/run-steps";
 import { withoutAmounts, withSummaryThatHolds } from "./planner/run-text";
+import { isTimedRun } from "./planner/speed-goal";
 import { validateCombinedWeek, withoutLegsBeforeHardRuns } from "./planner/validate-combined-week";
 import { validateRunningWeek } from "./planner/validate-running-week";
 import { validateWeeklyPlan } from "./planner/validate-week-plan";
@@ -19,8 +20,18 @@ import type { CoachContext, RunningWeek, WeeklyPlan } from "./planner/types";
  */
 
 export type Generated<T> = { ok: true; value: T } | { ok: false; status: number; body: string };
+
+/** Stops a plan when a newer one was asked for while it was being made: the newest one has the last word. */
+export class PlanOvertakenError extends Error {
+  constructor() {
+    super("A newer plan was asked for while this one was being made.");
+  }
+}
 export type RepairInput<T> = { messages: string[]; previousPlan: T };
-export type PlannedRunSummary = Pick<RunningWeek["sessions"][number], "dayOffset" | "kind" | "distanceKm" | "elevationMeters">;
+export type PlannedRunSummary = Pick<RunningWeek["sessions"][number], "dayOffset" | "kind" | "distanceKm" | "elevationMeters"> & {
+  /** A timed 5K or time trial: an interval run by kind, and it needs fresh legs like a race. */
+  timedRun?: true;
+};
 
 export type RunningPlannerGuidance = {
   trainingSignals: TrainingSignals | null;
@@ -63,6 +74,8 @@ type ValidationRecorder = (phase: string, messages: string[], repairAttempt: boo
 export type CombinedPipelineDeps = {
   context: CoachContext;
   now?: Date;
+  /** Runs before every model call. It throws when the plan is no longer wanted (PlanOvertakenError). */
+  beforeCall?: () => Promise<void>;
   generateRunning: (guidance: RunningPlannerGuidance, repair?: RepairInput<RunningWeek>) => Promise<Generated<RunningWeek>>;
   generateStrength: (guidance: StrengthPlannerGuidance, repair?: RepairInput<WeeklyPlan>) => Promise<Generated<WeeklyPlan>>;
   recordValidationFailure: ValidationRecorder;
@@ -85,6 +98,7 @@ export async function runCombinedWeekPipeline(deps: CombinedPipelineDeps): Promi
 
   const running = await generateValidated<RunningWeek>({
     stage: "running",
+    beforeCall: deps.beforeCall,
     generate: (repair) => deps.generateRunning(runningGuidance, repair),
     prepare: (week) => {
       // The planner's own words first, so the notes the caps add stay whole.
@@ -103,11 +117,12 @@ export async function runCombinedWeekPipeline(deps: CombinedPipelineDeps): Promi
   if (!running.ok) return running;
 
   const runningWeek = running.value;
-  const plannedRuns = runningWeek.sessions.map(({ dayOffset, kind, distanceKm, elevationMeters }) => ({
-    dayOffset,
-    kind,
-    distanceKm,
-    elevationMeters
+  const plannedRuns: PlannedRunSummary[] = runningWeek.sessions.map((session) => ({
+    dayOffset: session.dayOffset,
+    kind: session.kind,
+    distanceKm: session.distanceKm,
+    elevationMeters: session.elevationMeters,
+    ...(isTimedRun(session) ? { timedRun: true } : {})
   }));
   // The week's strength facts, once: the fixed runs decide how many sessions
   // fit around a full rest day and which days can take a due test, and the
@@ -125,6 +140,7 @@ export async function runCombinedWeekPipeline(deps: CombinedPipelineDeps): Promi
 
   const strength = await generateValidated<WeeklyPlan>({
     stage: "strength",
+    beforeCall: deps.beforeCall,
     generate: (repair) => deps.generateStrength(strengthGuidance, repair),
     prepare: (plan) => {
       const legs = withoutLegsBeforeHardRuns(plan, plannedRuns, context);
@@ -162,6 +178,7 @@ export async function runStrengthWeekPipeline(deps: StrengthPipelineDeps): Promi
   };
   const strength = await generateValidated<WeeklyPlan>({
     stage: "strength",
+    beforeCall: deps.beforeCall,
     generate: (repair) => deps.generateStrength(guidance, repair),
     prepare: (plan) => {
       const clamped = clampWeeklyPlan(plan, context, week);
@@ -196,11 +213,13 @@ function toContinuityGuidance(continuity: ContinuityState | null): ContinuityGui
 
 async function generateValidated<T>(input: {
   stage: "running" | "strength";
+  beforeCall?: () => Promise<void>;
   generate: (repair?: RepairInput<T>) => Promise<Generated<T>>;
   prepare: (value: T) => { value: T; adjustments: string[] };
   validate: (value: T) => string[];
   record: ValidationRecorder;
 }): Promise<{ ok: true; value: T; adjustments: string[]; repairs: number } | PipelineFailure> {
+  await input.beforeCall?.();
   const first = await input.generate();
   if (!first.ok) return { ok: false, reason: "upstream", status: first.status, body: first.body };
   const firstPrepared = input.prepare(first.value);
@@ -210,6 +229,7 @@ async function generateValidated<T>(input: {
   }
 
   await input.record(`${input.stage}_initial_validation`, firstMessages, false);
+  await input.beforeCall?.();
   // The repair sees the clamped plan, so it only has to fix what clamping could not.
   const repaired = await input.generate({ messages: firstMessages, previousPlan: firstPrepared.value });
   if (!repaired.ok) return { ok: false, reason: "upstream", status: repaired.status, body: repaired.body };

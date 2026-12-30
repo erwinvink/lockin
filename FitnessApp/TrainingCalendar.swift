@@ -49,9 +49,34 @@ struct CalendarDay: Identifiable {
     var race: RaceGoal?
     /// Everything run that day, in the plan or not.
     var ranKm: Double
+    /// What it will probably hold; only on a day the coach has yet to plan.
+    var sketch: SketchDay?
 
     var id: Date { date }
     var isEmpty: Bool { entries.isEmpty && race == nil }
+}
+
+/// What a day shows in the month.
+enum DayMark: Equatable {
+    /// A race, or a test on the way to it.
+    case flag
+    /// Without a state on a day the coach has yet to plan.
+    case workout(isRun: Bool, state: CalendarEntry.State?)
+}
+
+extension CalendarDay {
+    /// Three at most: there is no room for more.
+    var marks: [DayMark] {
+        var marks: [DayMark] = race != nil || sketch?.isTest == true ? [.flag] : []
+        marks += entries.map { entry in
+            entry.state == .open && entry.session?.isFiveKTest == true ? .flag : .workout(isRun: entry.isRun, state: entry.state)
+        }
+        if let sketch {
+            if sketch.run != nil && !sketch.isTest { marks.append(.workout(isRun: true, state: nil)) }
+            if sketch.strength == true { marks.append(.workout(isRun: false, state: nil)) }
+        }
+        return Array(marks.prefix(3))
+    }
 }
 
 struct CalendarWeek: Identifiable {
@@ -60,6 +85,8 @@ struct CalendarWeek: Identifiable {
     var ranKm: Double
     /// In sessions that are still open.
     var openKm: Double
+    /// What the half year has for it.
+    var outline: SeasonOutline.Week?
 
     var id: Date { start }
 }
@@ -74,13 +101,16 @@ struct TrainingCalendar {
     /// The first day with training; today when there is none yet.
     let firstDay: Date
     let race: RaceGoal?
+    let raceDay: Date?
+    let season: SeasonPlan?
 
     private let calendar: Calendar
     private let prescriptionsBySession: [UUID: [SetPrescription]]
     private let entriesByDay: [Date: [CalendarEntry]]
     private let intensityByDay: [Date: DayIntensity]
     private let ranKmByDay: [Date: Double]
-    private let raceDay: Date?
+    private let outlineByMonday: [Date: SeasonOutline.Week]
+    private let sketchByDay: [Date: SketchDay]
 
     /// How far one plan reaches past the day it was made for.
     static let plannedDaysAhead = 6
@@ -91,6 +121,7 @@ struct TrainingCalendar {
         runLogs: [RunLog] = [],
         strengthLogs: [PerformanceLog] = [],
         race: RaceGoal? = nil,
+        season: SeasonPlan? = nil,
         planStart: Date? = nil,
         today: Date = Date(),
         calendar: Calendar = .current
@@ -142,14 +173,21 @@ struct TrainingCalendar {
         plannedThrough = [lastOpenDay, planEnd].compactMap { $0 }.filter { $0 >= startOfToday }.max()
 
         self.race = race
-        raceDay = race.map { calendar.startOfDay(for: $0.raceDate) }
+        raceDay = race?.day(in: season, calendar: calendar)
+        self.season = season
+        let outlined = season?.outline.weeks ?? []
+        outlineByMonday = byDay(outlined, \.monday, in: calendar)
+        // Behind the sketch the days of the timed 5Ks are known already.
+        let timed = outlined.flatMap(\.events).filter { $0.kind == SketchDay.timedFiveK }.compactMap(\.date)
+        sketchByDay = byDay(timed.map { SketchDay(date: $0, run: SketchDay.timedFiveK) } + (season?.sketch ?? []), \.date, in: calendar)
     }
 
     func day(_ date: Date) -> CalendarDay {
         let start = calendar.startOfDay(for: date)
+        let entries = entriesByDay[start] ?? []
         return CalendarDay(
-            date: start, entries: entriesByDay[start] ?? [], intensity: intensityByDay[start],
-            race: start == raceDay ? race : nil, ranKm: ranKmByDay[start] ?? 0
+            date: start, entries: entries, intensity: intensityByDay[start], race: start == raceDay ? race : nil, ranKm: ranKmByDay[start] ?? 0,
+            sketch: entries.isEmpty && start > today && !isPlanned(start) ? sketchByDay[start] : nil
         )
     }
 
@@ -208,37 +246,62 @@ struct TrainingCalendar {
         return 1 + [0.5, 0.85, 1.25, 1.75].filter { load >= $0 * normal }.count
     }
 
-    // MARK: The next timed 5K
+    // MARK: The half year
 
-    /// When the coach plans a timed 5K. The same numbers as SPEED_GOAL in the
-    /// proxy; a test there compares them.
-    private enum FiveKTests {
-        static let weeksInBlock = 12
-        /// Only as long as the athlete's 5K time is an estimate.
-        static let firstTestWeeks = [4, 5]
-        static let testWeek = 12
-        static let testRepeatDays = 21
-        static let measuredForDays = 84
+    /// What the half year has for the training week a day is in.
+    func outline(on date: Date) -> SeasonOutline.Week? {
+        outlineByMonday[calendar.monday(of: date)]
     }
 
-    /// The day it is planned on. Before the plan reaches it: the long run day of
-    /// the next week the coach will have one in.
-    func nextTimedFiveK(blockStart: Date, longRunDay: TrainingWeekday?) -> Date? {
-        func testDays(_ state: CalendarEntry.State) -> [Date] {
-            entriesByDay.filter { $0.value.contains { $0.state == state && $0.session?.isFiveKTest == true } }.map(\.key)
-        }
-        if let planned = testDays(.open).filter({ $0 >= today }).min() { return planned }
-        guard let longRunDay, let plannedThrough else { return nil }
-        let lastTest = testDays(.done).max()
-        let measuredAt = race.flatMap { $0.currentSeconds > 0 ? $0.currentMeasuredAt : nil }
+    /// Only the half year says something about it: the coach has yet to plan the
+    /// day, and there is nothing of its own on it.
+    func isOutlined(_ day: CalendarDay) -> Bool {
+        day.isEmpty && day.date > today && !isPlanned(day.date) && outline(on: day.date) != nil
+    }
 
-        return (1...FiveKTests.weeksInBlock * 7 * 2).lazy.map { add($0, to: plannedThrough) }.first { day in
-            guard calendar.component(.weekday, from: day) == longRunDay.calendarWeekday else { return false }
-            if let lastTest, days(from: lastTest, to: day) <= FiveKTests.testRepeatDays { return false }
-            let week = days(from: blockStart, to: day) / 7 % FiveKTests.weeksInBlock + 1
-            let isMeasured = measuredAt.map { days(from: $0, to: day) <= FiveKTests.measuredForDays } ?? false
-            return week == FiveKTests.testWeek || (!isMeasured && FiveKTests.firstTestWeeks.contains(week))
+    /// The half year has the week, but nobody has sketched its days yet. At most
+    /// the day of a test is known.
+    func isWithoutDays(_ week: CalendarWeek) -> Bool {
+        week.days.allSatisfy { isOutlined($0) && $0.sketch?.isTest != false }
+    }
+
+    /// The last day the half year says something about.
+    private var lastOutlinedDay: Date? { outlineByMonday.keys.max().map { add(6, to: $0) } }
+
+    /// From the start of the part that is under way to the end of the half year.
+    /// None once it is over.
+    var seasonWeeks: [SeasonWeek] {
+        guard let outline = season?.outline, let first = outline.blocks.first?.from, let last = lastOutlinedDay, today <= last else { return [] }
+        return outline.weeks.filter { $0.monday >= first }.compactMap { week in
+            guard let monday = calendar.day(week.monday) else { return nil }
+            return SeasonWeek(
+                days: monday..<add(7, to: monday), outline: week, block: outline.blocks.first { $0.from <= week.monday && week.monday <= $0.to },
+                done: monday > today ? [:] : done(from: monday)
+            )
         }
+    }
+
+    /// Kilometres as they were run. Of a finished session the strict work it was
+    /// planned with, half of it when it was done in part: the coach counts the same way.
+    private func done(from monday: Date) -> [SeasonTrack: Double] {
+        (0..<7).map { day(add($0, to: monday)) }.reduce(into: [.running: 0, .pushUps: 0, .pullUps: 0, .plank: 0]) { done, day in
+            done[.running, default: 0] += day.ranKm
+            for session in day.entries.filter({ $0.state == .done }).compactMap(\.session) {
+                for work in prescriptions(of: session) {
+                    guard let track = SeasonTrack(work.exercise) else { continue }
+                    let amount = Double(work.sets * (track == .plank ? work.targetSeconds : work.targetReps))
+                    done[track, default: 0] += session.status == .partial ? (amount / 2).rounded() : amount
+                }
+            }
+        }
+    }
+
+    /// As the plan has it, or else as the half year has it.
+    var nextTimedFiveK: Date? {
+        let planned = entriesByDay.filter { day in
+            day.key >= today && day.value.contains { $0.state == .open && $0.session?.isFiveKTest == true }
+        }
+        return planned.keys.min() ?? sketchByDay.filter { $0.key > today && !isPlanned($0.key) && $0.value.run == SketchDay.timedFiveK }.keys.min()
     }
 
     // MARK: The list
@@ -263,7 +326,8 @@ struct TrainingCalendar {
 
     /// The first day of every month there is something to see in, and of the next one.
     var months: [Date] {
-        let last = max(raceDay ?? today, calendar.date(byAdding: .month, value: 1, to: today) ?? today)
+        let nextMonth = calendar.date(byAdding: .month, value: 1, to: today)
+        let last = [today, nextMonth, raceDay, lastOutlinedDay].compactMap { $0 }.max() ?? today
         var months: [Date] = []
         var month = self.month(of: firstDay)
         while month <= last {
@@ -279,6 +343,14 @@ struct TrainingCalendar {
     func weeks(ofMonth month: Date) -> [CalendarWeek] {
         let start = weekStart(of: month)
         return (0..<6).map { week(from: add($0 * 7, to: start)) }
+    }
+
+    /// The day a month opens with: today in its own month, and in another one the
+    /// race, a timed 5K or the first day of the half year.
+    func firstChoice(ofMonth month: Date) -> Date? {
+        guard month != self.month(of: today) else { return today }
+        let days = days(ofMonth: month)
+        return (days.first { $0.race != nil } ?? days.first { $0.sketch?.isTest == true } ?? days.first(where: isOutlined))?.date
     }
 
     /// Only the days of the month itself.
@@ -298,17 +370,29 @@ struct TrainingCalendar {
         calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? calendar.startOfDay(for: date)
     }
 
+    /// From Monday to Sunday, whatever day the calendar starts on.
+    func trainingWeek(of date: Date) -> CalendarWeek {
+        week(from: calendar.monday(of: date))
+    }
+
     private func week(from start: Date) -> CalendarWeek {
         let days = (0..<7).map { day(add($0, to: start)) }
         return CalendarWeek(
             start: start,
             days: days,
             ranKm: days.reduce(0) { $0 + $1.ranKm },
-            openKm: days.flatMap(\.entries).filter { $0.state == .open }.reduce(0) { $0 + $1.distanceKm }
+            openKm: days.flatMap(\.entries).filter { $0.state == .open }.reduce(0) { $0 + $1.distanceKm },
+            // Its middle day is in the same training week, whatever day the calendar starts on.
+            outline: outline(on: days[3].date)
         )
     }
 
     private func add(_ days: Int, to date: Date) -> Date {
         calendar.startOfDay(for: calendar.date(byAdding: .day, value: days, to: date) ?? date)
     }
+}
+
+/// By the start of their day; of two on the same day the last one counts.
+private func byDay<Value>(_ values: [Value], _ day: (Value) -> String, in calendar: Calendar) -> [Date: Value] {
+    Dictionary(values.compactMap { value in calendar.day(day(value)).map { ($0, value) } }) { $1 }
 }

@@ -180,6 +180,15 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testNewTrainingIsSentAfterTheRequestThatIsStillRunning`, `testNewTrainingIsNotSentForAProfileThatIsGone`, `testNewTrainingThatDidNotArriveIsSentAgainAtTheNextOpen`
   - Verify new Garmin training reaches the coach server after a request that is still running, not when the athlete erased everything meanwhile, and again at the next app open when the server did not answer. `CoachServerStub` stands in for the server.
 
+- `testAPlanFromBeforeTheNewPlanDoesNotComeBack`, `testAPlanThatWasOnItsWayForThePlanBeforeIsLeftOut`
+  - When "Start a new plan" did not reach the server, neither the plan it still has nor the one it makes that night for the plan before is taken in, and the same goes for an answer that was on its way; a plan with the id of this plan block is.
+
+- `testThePlanOnTheServerWaitsForAChangeItDoesNotKnow`
+  - While other training days or a new plan still have to reach the server, the plan it has stays there, also one without an id; the change is still asked for.
+
+- `testAPlanThatDoesNotFitLeavesTheHalfYearAlone`
+  - A skipped plan does not bring its half year either, the first time or later. Once its days are free again it comes in as a whole.
+
 - `testGarminPushWorkoutsBuildsSidecarPayloadFromPlannedRunningSessions`
   - Verifies planned running sessions convert to the sidecar push payload (title, date, kind, distance, duration, target, notes).
 
@@ -363,7 +372,8 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testAnEmptyDayIsOnlyARestDayInsideThePlan`: rest day, not planned yet, no training, and nothing planned at all.
 - `testAWeekCountsEveryRunOnce`: the week total has runs outside the plan, not the same run twice, and what is still open apart.
 - `testTheRunningAtTheEndOfAWeek`: what was run, what of the planned running this week, what is planned later; 0 when every run was missed and nothing for a week without runs.
-- `testAMonthIsSixWholeWeeks`: also around a change of the clocks; the months run from the first training to the next month, or to race day.
+- `testTheNameOfAWeekDoesNotDependOnTheFirstDayOfTheCalendar`: "This week" and "Next week" on a Sunday, also where the calendar starts on Sunday.
+- `testAMonthIsSixWholeWeeks`: also around a change of the clocks; the months run from the first training to the next month, to race day or to the end of the half year.
 - `testTheLinesUnderAWorkoutThatIsOpen`, `testTheLinesUnderAWorkoutThatIsDone`: distance, time, effort and sets of what is planned; pace, best sets and effort against the plan of what was done.
 - `testARunWithoutARatingAsksForOne`: a run without an effort, and a 5K test without its time.
 - `testADayIsTimeTimesEffortComparedWithTheSixWeeksBefore`, `testRunningAndStrengthOfADayCountTogether`: the intensity of a day from 1 to 5, everything on it together.
@@ -371,9 +381,39 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testTheSameTrainingWeighsLessTheMoreYouHaveDone`: the fitter, the lower the score; what was missed or is older than six weeks does not count.
 - `testTheStepsSayWhatIsDoneAndWhatIsStillToCome`: done before open; a day that was missed altogether has the steps it would have had.
 - `testADayAlwaysHasAScoreWhenThereIsTraining`: also without a time in the plan or a rating.
-- `testWhatTheScoreMeans`: "3 of 5, a normal day for you".
+- `testTheScoreOfADayIsReadAloudWithIt`: "Easy Run, done. Intensity 3 of 5". On the screen only the steps under the day say it.
 - `testTheLineUnderTheNameOfTheMonth`: what was done, or what is planned in a month to come; nothing for an empty month.
-- `testTheCountdownToTheNextTimedFiveK`: the planned test, or else the next week the coach will have one in; another race has its own day. `speed-goal.test.ts` in the proxy checks that the app counts with the same weeks as the coach.
+
+### Half Year
+
+- `testTheAppReadsTheHalfYearOfTheProxy`: the outline and the sketch as the proxy sends them.
+- `testAHalfYearTheAppCannotReadNeverHoldsThePlanBack`: without one, or with one in another shape, the plan itself still arrives.
+- `testTheHalfYearStaysWithThePlanItCameWith`: gone when the coach has none and after "Start a new plan", also on the same day.
+- `testTheHalfYearOnlyCountsForTheRaceItLeadsTo`: out of sight once the race is taken out, one day earlier or later, or over another distance.
+- `testARaceHasOneDayOnATrip`: one flag in the calendar, on the day that was chosen at home, and the countdown goes to that day.
+- `testATripToAnotherTimeZoneKeepsTheHalfYear`, `testTheCoachHearsTheDayThePlanStartedOnAlsoFromAnotherTimeZone`, `testTheCoachHearsTheRaceDayThatWasChosenAtHome`: the race day is read in the time zone it was written in, and the coach hears that day too; the first day of the plan, and the training weeks with it, stay where they are.
+- `testTheSketchOnlyFillsDaysTheCoachHasYetToPlan`: never over the exact plan or a real session, not in the list and not in a total.
+- `testAWeekOfTheCalendarFindsItsTrainingWeek`: training weeks start on Monday, also where the calendar starts on Sunday.
+- `testADayShowsTheTrainingWeekItIsIn`: a tapped Sunday belongs to the week it ends, whatever day the rows start on.
+- `testADayOfATestShowsTheStrengthOnItAsWell`: a flag in the place of the runner, and the dumbbell next to it.
+- `testTheMonthsGoOnToTheEndOfTheHalfYear`, `testAHalfYearThatIsOverIsNotShown`, `testAnEventThisVersionDoesNotKnowIsLeftOut`: the edges of it.
+- `testAWeekAheadShowsWhatToExpect`: the from-to range at the end of a week and under the name of a month to come.
+- `testAMonthOpensWithWhatThereIsToExpect`: the race, the timed 5K, or the first week of that month.
+- `testTheCountdownComesFromTheHalfYear`: the planned test, or else the next one of the outline; another race has its own day.
+- `testAWeekOfTheHalfYearKnowsWhatWasDoneInIt`: km, strict reps and plank seconds; half a session counts half, rounded as the coach does.
+- `testTheHalfYearStartsWithTheBlockThatIsUnderWay`, `testWeeksWithTheSameAimAreOnePhase`, `testTheAimOfAFewWeeksFitsOverThem`: which weeks the charts have, and the short names over them.
+- `testNoWeekIsNowBeforeTheFirstOne`: a plan that starts from Friday on counts from the next Monday; until then no week is called "Now".
+- `testKilometresAreRoundedLikeTheCoachDoes`: 5.25 km is 5.3 everywhere in the app.
+- `testTheAmountsAreWrittenTheWayTheyAreTrained`, `testWhatIsKnownAboutTheChosenWeek`: ranges, the scale of a chart, and the line about the chosen week.
+- `testAWeekThatIsPlannedToItsEndSaysHowMuchThePlanHas`: the kilometres of the exact plan next to the range of the half year.
+- `testAnExpectedResultSaysWhereTheAthleteIsNow`, `testTheStartOfAnExpectedResultIsTheBestOfThisPlan`: a range for one set with now and the goal, or "After a test".
+- `testAPartOfTheHalfYearSaysWhatComesFirst`: the title and the state of every part, with what comes first when that is not running, also with words of a later coach.
+- `testAWeekTheCoachHasYetToPlanIsASketch`, `testAWeekIsASketchFromItsFirstDayWithoutAPlan`: the card of a week in a month to come, and what VoiceOver says of its days.
+- `testARaceInAWeekAheadSaysItsDayWhenThatIsKnown`: its name with its day, and no empty line without one.
+- `testAWeekBehindTheSketchHasNoDaysYet`: such a row says that its days come later, so that they are no rest days.
+- `testAChangedHalfYearSaysSoForTwoWeeks`: the coach's reason for a change.
+
+### Journey
 
 - `testZeroBaselineThreeWeekJourneyWithMissesAndCompletedDaysUpdatesRewards`
   - Creates a zero-baseline `ZeroPlan` profile.
@@ -448,14 +488,20 @@ This file is the durable human-readable test list for the lockin app. It records
   - Verifies the month and the list both have the name of the month, say once that nothing is planned yet, and call no day a rest day.
 
 - `testCalendarMonthShowsTheChosenDay`
-  - Uses launch arguments `UITesting`, `SeedTwoWeeksActivity`, `SeedSpeedGoal` and `SeedMonthsOfTraining`.
-  - Verifies the month starts with the workouts of today and how heavy they are, what the month adds up to, the countdown to the first timed 5K, and a total of the running at the end of each week.
+  - Uses launch arguments `UITesting`, `SeedTwoWeeksActivity`, `SeedSpeedGoal`, `SeedMonthsOfTraining` and `SeedHalfYear`.
+  - Verifies the month starts with the workouts of today, without explaining again how heavy the day is, what the month adds up to, the countdown to the first timed 5K, and a total of the running at the end of each week.
   - Taps another day: its workouts replace those of today, and one of them opens.
+  - Pages to the next month: its week is a sketch with what to expect, and says when the exact workouts come.
   - Pages two months back: the name and the totals of that month. The Today button, a second tap on the tab, and another tab in between lead back.
 
 - `testCalendarListOpensAtTodayAndFindsItsWayBack`
   - With months of training above it, the list opens with today near the top.
   - Verifies the Today button appears once today is out of sight, and that the header names the month in sight. The button, a second tap on the tab, and another tab in between bring today and its month back to the same place.
+
+- `testCalendarHalfYearShowsWhatToExpect`
+  - Uses launch arguments `UITesting`, `SeedTwoWeeksActivity`, `SeedSpeedGoal` and `SeedHalfYear`.
+  - Verifies the expected results and that the charts start at this week. A tap and a sideways slide choose a week in all charts, and "Now" leads back; up and down scrolls, also when it starts on a chart.
+  - Verifies the part that is under way is open and another one opens with a tap. A second tap on the tab goes back to this week.
 
 - `testFinishedStrengthSessionShowsWhatWasLogged`
   - Verifies the row of a finished strength session has its best sets and effort against the plan, and that a tap shows everything that was logged.
@@ -534,7 +580,8 @@ This file is the durable human-readable test list for the lockin app. It records
 - Calendar
   - Covered: empty before AI generation, the month with the chosen day, the list and its way back to today, finished runs and strength sessions.
   - Covered in unit tests: order of days and weeks, rest days, totals, months, and the lines under a workout, deload included.
-  - `DesignScreenshotTour/testCaptureCalendar` captures both views with months of training.
+  - Covered: the half year with its charts and parts, and its sketch in a month to come. Unit tests cover how it is read, kept and written out.
+  - `DesignScreenshotTour/testCaptureCalendar` captures the month and the list with months of training, `testCaptureHalfYear` the half year.
 
 - Profile/Settings
   - Covered: profile screen, fallback controls absent, reminder toggle/time picker presence, destructive reset alert.
@@ -606,6 +653,6 @@ When doing manual QA on the simulator, use this sequence:
 8. Verify `Week processed`.
 9. Inspect Progress overview, embedded lift rings, and Consistency.
 10. Inspect Coach generator, Context, Rules.
-11. Inspect Calendar, as a month and as a list.
+11. Inspect Calendar, as a month, as a list and as a half year.
 12. Inspect Profile/Settings and reset.
 13. Rerun the full automated test suite.

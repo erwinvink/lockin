@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { RUNNING_FLOOR_LIMITS, RUNNING_LIMITS } from "./running-guardrails";
+import { RECOVERY_CYCLE } from "./periodization";
 import { RECOVERY_RUN_LIMITS, TAPER_LIMITS } from "./running-phase-limits";
 import { fitRunSteps, RUN_STEP_LIMITS } from "./run-steps";
 import { SEASON_LIMITS } from "./season";
@@ -14,6 +15,7 @@ import { WELLNESS_GATE_LIMITS } from "./wellness-gate";
 const ROOT = join(process.cwd(), "src", "coach", "skills", "running-coach-planner");
 const SKILL = readFileSync(join(ROOT, "SKILL.md"), "utf8");
 const LIMITS = readFileSync(join(ROOT, "references", "limits.md"), "utf8");
+const FIVE_K = readFileSync(join(ROOT, "references", "5k-speed.md"), "utf8");
 const pct = (ratio: number) => `${Math.round(ratio * 100)}%`;
 
 test("the running limits reference carries the code's numbers", () => {
@@ -28,6 +30,7 @@ test("the running limits reference carries the code's numbers", () => {
     `${RUNNING_LIMITS.weeklyClimbRatio}x the 4-week average, or ${RUNNING_LIMITS.weeklyClimbMinimumM} m`,
     `a race of ${RUNNING_LIMITS.backToBackMinRaceKm} km or more, ${RUNNING_LIMITS.backToBackWeeksToRace.min}-${RUNNING_LIMITS.backToBackWeeksToRace.max} weeks out`,
     `60-${pct(RECOVERY_RUN_LIMITS.weeklyKmRatio)} of the 4-week average, the long run at most ${pct(RECOVERY_RUN_LIMITS.longRunRatio)} of the recent longest`,
+    `With a timed 5K at a low volume it holds ${RECOVERY_CYCLE.running.testWeekKm.low}-${RECOVERY_CYCLE.running.testWeekKm.high} km`,
     `| 15-21 days before | at most ${pct(weeklyRatio.taper_3w)} | at most ${pct(longRunRatio.taper_3w!)} of the recent longest |`,
     `| 8-14 days before | 50-${pct(weeklyRatio.taper_2w)} | at most ${pct(longRunRatio.taper_2w!)} of the recent longest |`,
     `each at most half a normal easy run and ${TAPER_LIMITS.shortRunMaxKm} km`,
@@ -52,6 +55,20 @@ test("the running skill stays short and leaves the computed limits to the reques
   for (const computed of ["capKm", "minKm", "capM", "1.15x", "computedRelaxations"]) {
     assert.ok(!SKILL.includes(computed), `SKILL.md repeats a computed limit: ${computed}`);
   }
+});
+
+// season-direction.ts sends these; the skill says how to use them.
+test("the running skill uses the half-year outline as a direction and never as a debt", () => {
+  const section = SKILL.split("\n## ").find((text) => text.startsWith("The half-year outline"));
+  assert.ok(section, "SKILL.md explains the outline");
+  for (const field of ["outputRules.seasonOutline", "purpose", "wholeWeek", "doneAndToday"]) assert.ok(section.includes(`\`${field}\``), field);
+  assert.match(section, /never earns an extra run/);
+  assert.match(section, /missed kilometres stay behind/);
+});
+
+test("a timed 5K has two easy days on both sides", () => {
+  assert.match(FIVE_K, /two days before it without hard running or strength/);
+  assert.match(FIVE_K, /keep the next two days/);
 });
 
 test("the running skill describes a workout the way run-steps.ts adds it up", () => {

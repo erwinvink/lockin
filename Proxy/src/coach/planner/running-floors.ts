@@ -42,7 +42,9 @@ export const RUNNING_FLOOR_LIMITS = {
    * at most this share of the weekly cap.
    */
   quietSpellRunShare: 0.45,
-  quietSpellCapShare: 0.95
+  quietSpellCapShare: 0.95,
+  /** A day of a recovery week counts for this share of a normal day in the weekly-km floor. */
+  recoveryDayShare: 0.6
 } as const;
 
 /** A race is a hard effort, and the quality stimulus of its week (plan owner). */
@@ -110,32 +112,52 @@ export function runningFloors(
 function qualityRunFloor(
   running: RunningContext,
   phase: SeasonPhase,
-  input: { relaxations: RunningRelaxation[]; availability: { offsets: number[] }; wellnessGate: RunningGuardrails["wellnessGate"]; today: TodayRun | null }
+  input: { relaxations: RunningRelaxation[]; phase: RunningPhaseLimits; availability: { offsets: number[] }; wellnessGate: RunningGuardrails["wellnessGate"]; today: TodayRun | null }
 ): RunningFloors["qualityRun"] {
   if (input.relaxations.length > 0) return { required: false, reason: liftedBy(input.relaxations) };
+  // The days of a recovery week ask for no quality run; the other planned days do.
+  const recoveryDays = input.phase.recoveryWeeks.flatMap((week) => week.dayOffsets);
+  const offsets = input.availability.offsets.filter((offset) => !recoveryDays.includes(offset));
   // Today's run is part of the week: a quality run or a race today is the week's quality session.
   const todayQuality = input.today?.kinds.find((kind) => QUALITY_FLOOR_KINDS.has(kind));
   if (todayQuality) return { required: false, reason: `${todayRunLabel(todayQuality)} is this week's quality session` };
   const around = { longRunDayOffset: running.longRunDayOffset, today: input.today };
-  if (qualityRunDays(input.availability.offsets, around).length === 0) {
+  if (qualityRunDays(offsets, around).length === 0) {
     return {
       required: false,
-      reason: `no running day away from the long run${todayHardKind(input.today) ? " and the day after today's hard run" : ""} is left for a tempo, interval or hill run`
+      reason: `no running day away from the long run${todayHardKind(input.today) ? " and the day after today's hard run" : ""}${recoveryDays.length > 0 ? " and outside the recovery week" : ""} is left for a tempo, interval or hill run`
     };
   }
   const gate = input.wellnessGate;
   const rule = `${seasonPhaseText(phase)}: one tempo, interval or hill run a week, and the long run does not count`;
   if (!gate) return { required: true, reason: rule };
-  if (qualityRunDays(input.availability.offsets, { ...around, gatedOffsets: gate.offsets }).length === 0) {
+  if (qualityRunDays(offsets, { ...around, gatedOffsets: gate.offsets }).length === 0) {
     return { required: false, reason: `${gate.reason}, and no later running day away from the long run is left for a tempo, interval or hill run` };
   }
   return { required: true, reason: `${rule}; it goes on a later day, not in the next ${WELLNESS_GATE_LIMITS.gateHours} hours (${gate.reason})` };
 }
 
+/** What the planned days can hold: every run at the long-run cap, and on a recovery week's days no more than that week has left. */
+function plannedDaysHold(input: { phase: RunningPhaseLimits; availability: { offsets: number[] }; frequency: RunFrequencyPolicy | null; longRun: LongRunLimit | null }): { normalKm: number; easierKm: number } {
+  // With two of them every planned day is light, and such a plan has no floor.
+  const [recovery] = input.phase.recoveryWeeks;
+  const easier = input.availability.offsets.filter((offset) => recovery?.dayOffsets.includes(offset)).length;
+  const maxRuns = input.frequency?.maxRuns ?? input.availability.offsets.length;
+  const capKm = input.longRun?.capKm ?? Number.POSITIVE_INFINITY;
+  const normalRuns = Math.min(maxRuns, input.availability.offsets.length - easier);
+  const easierRuns = Math.min(maxRuns - normalRuns, easier);
+  return {
+    normalKm: normalRuns > 0 ? normalRuns * capKm : 0,
+    easierKm: easierRuns > 0 ? Math.min(easierRuns * Math.min(capKm, recovery?.longRunCapKm ?? capKm), recovery?.kmLeft ?? Number.POSITIVE_INFINITY) : 0
+  };
+}
+
 /**
  * The weekly-km floor: the smaller of 85% of the four-week training average
  * and last week's training km (races left out), so it asks at most to hold
- * last week's volume and never forces a jump. In the first 3 weeks after the
+ * last week's volume and never forces a jump. The days of a recovery week
+ * count for less, and for no more than that week can still hold, so the
+ * normal days never make up for them. In the first 3 weeks after the
  * post-race transition the four-week average still carries the taper and the
  * race, so the floor reads the average training week before the taper
  * instead (when it is higher): the floor then holds last week rather than
@@ -147,6 +169,7 @@ function weeklyKmFloor(
     relaxations: RunningRelaxation[];
     weeklyVolume: WeeklyVolumeLimit;
     phase: RunningPhaseLimits;
+    availability: { offsets: number[] };
     frequency: RunFrequencyPolicy | null;
     longRun: LongRunLimit | null;
     today: TodayRun | null;
@@ -168,29 +191,37 @@ function weeklyKmFloor(
     : preTaperTrainingWeekKm(running, contextSeason(context), context.profile.weekStart);
   const usePreTaper = preTaperKm !== null && preTaperKm > fourWeekAvgKm;
   const averageKm = usePreTaper ? preTaperKm : fourWeekAvgKm;
-  const minKm = round1(Math.min(averageKm * ratio, last7Km));
-  if (minKm <= 0) return { minKm: null, reason: "no training km last week" };
-  const quietSpell = quietSpellFloor(fourWeekAvgKm, input);
+  const normalWeekKm = Math.min(averageKm * ratio, last7Km);
+  if (round1(normalWeekKm) <= 0) return { minKm: null, reason: "no training km last week" };
+  const [recovery] = input.phase.recoveryWeeks;
+  const holdsToday = recovery?.holdsToday === true;
+  const easierDays = recovery ? recovery.dayOffsets.length + (holdsToday ? 1 : 0) : 0;
+  const hold = plannedDaysHold(input);
+  const easierKm = Math.min((normalWeekKm * RUNNING_FLOOR_LIMITS.recoveryDayShare * easierDays) / 7, hold.easierKm + (holdsToday ? todayKm : 0));
+  const share = (7 - easierDays) / 7 + easierKm / normalWeekKm;
+  const minKm = round1(normalWeekKm * share);
+  const quietSpell = quietSpellFloor(fourWeekAvgKm, share, input);
   if (quietSpell && quietSpell.minKm > minKm) return quietSpell;
   // Every run stays under the long-run cap, so few free days may not hold the floor.
-  if (frequency && longRun && todayKm + frequency.maxRuns * longRun.capKm < minKm) {
-    return { minKm: null, reason: `only ${frequency.maxRuns} runs of at most ${longRun.capKm} km fit this week, less than the ${minKm} km floor` };
+  const easierDaysText = recovery ? `, of which at most ${round1(hold.easierKm)} km on the recovery week's days` : "";
+  const holdsKm = round1(todayKm + hold.normalKm + hold.easierKm);
+  if (frequency && longRun && holdsKm < minKm) {
+    return { minKm: null, reason: `only ${frequency.maxRuns} runs of at most ${longRun.capKm} km fit this week${easierDaysText}, less than the ${minKm} km floor` };
   }
   const average = usePreTaper
     ? `the ${round1(averageKm)} km average training week before the taper (the last four weeks, ${round1(fourWeekAvgKm)} km a week, still carry the taper and the race)`
     : `the ${round1(fourWeekAvgKm)} km four-week training average`;
-  const reason = `the smaller of ${Math.round(ratio * 100)}% of ${average} and last week's ${round1(last7Km)} km of training (races left out), counted over the 7 days with today's run`;
+  const reason = `${easierDays > 0 ? `${Math.round(share * 100)}% of ` : ""}the smaller of ${Math.round(ratio * 100)}% of ${average} and last week's ${round1(last7Km)} km of training (races left out), counted over the 7 days with today's run${easierDays > 0 ? `, of which ${easierDays} ${easierDays === 1 ? "is" : "are"} in the recovery week and ask ${round1(easierKm)} km` : ""}`;
   // Close to what the runs hold at the cap, the floor would need every run at
   // its cap (round distances miss it): it asks a share of that instead.
   if (frequency && longRun) {
-    const share = RUNNING_FLOOR_LIMITS.reachableShare;
-    const holdsKm = round1(todayKm + frequency.maxRuns * longRun.capKm);
-    const reachableKm = Math.floor(round1(holdsKm * share) * 2) / 2;
+    const reachableShare = RUNNING_FLOOR_LIMITS.reachableShare;
+    const reachableKm = Math.floor(round1(holdsKm * reachableShare) * 2) / 2;
     if (reachableKm > 0 && reachableKm < minKm) {
       const today = todayKm > 0 ? `today's ${round1(todayKm)} km run and ` : "";
       return {
         minKm: reachableKm,
-        reason: `${Math.round(share * 100)}% of the ${holdsKm} km that ${today}${frequency.maxRuns} runs of at most ${longRun.capKm} km hold, rounded down to the half kilometre, so no run has to sit at its cap; it would otherwise be ${minKm} km, ${reason}`
+        reason: `${Math.round(reachableShare * 100)}% of the ${holdsKm} km that ${today}${frequency.maxRuns} runs of at most ${longRun.capKm} km hold${easierDaysText}, rounded down to the half kilometre, so no run has to sit at its cap; it would otherwise be ${minKm} km, ${reason}`
       };
     }
   }
@@ -200,6 +231,7 @@ function weeklyKmFloor(
 /** The floor after a quiet spell, or null: see RUNNING_FLOOR_LIMITS.quietSpellRunShare. */
 function quietSpellFloor(
   fourWeekAvgKm: number,
+  share: number,
   input: { weeklyVolume: WeeklyVolumeLimit; frequency: RunFrequencyPolicy | null; longRun: LongRunLimit | null }
 ): { minKm: number; reason: string } | null {
   const { weeklyVolume, frequency, longRun } = input;
@@ -207,7 +239,7 @@ function quietSpellFloor(
   if (!frequency || longestKm === null || weeklyVolume.kind !== "capped" || fourWeekAvgKm >= longestKm) return null;
   const { quietSpellRunShare, quietSpellCapShare } = RUNNING_FLOOR_LIMITS;
   const runKm = Math.max(RUNNING_LIMITS.easyRunMinimumKm, longestKm * quietSpellRunShare);
-  const minKm = Math.floor(Math.min(frequency.minRuns * runKm, weeklyVolume.capKm * quietSpellCapShare) * 2) / 2;
+  const minKm = Math.floor(Math.min(frequency.minRuns * runKm, weeklyVolume.capKm * quietSpellCapShare) * share * 2) / 2;
   return {
     minKm,
     reason: `a quiet spell (${round1(fourWeekAvgKm)} km a week over four weeks) while a recent training run was ${longestKm} km: the week restarts from runs the athlete already handles, about ${round1(runKm)} km each, inside the weekly cap`

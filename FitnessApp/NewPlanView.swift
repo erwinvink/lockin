@@ -148,7 +148,7 @@ struct NewPlanView: View {
                 painNotes: $inputs.painNotes
             )
 
-            WhatHappensSection()
+            WhatHappensSection(drawsHalfYear: finalInputs.isTrainingForRace)
 
             VStack(alignment: .leading, spacing: 8) {
                 Button("Start new plan") {
@@ -199,7 +199,9 @@ struct NewPlanView: View {
                         SwiftUI.ProgressView()
                             .tint(AppTheme.text)
                             .accessibilityLabel("Planning")
-                        bodyText("The coach is building the next 7 days from your new goals and your history.")
+                        bodyText(finalInputs.isTrainingForRace
+                            ? "First the coach draws your half year, then the next 7 days, from your new goals and your history."
+                            : "The coach is building the next 7 days from your new goals and your history.")
                     }
                     NoteText("You can close this. The plan shows up on Today when it lands.")
                 } else {
@@ -340,7 +342,8 @@ struct NewPlanView: View {
         guard let first = upcoming.first else { return "The coach sent the new plan." }
         let count = upcoming.count
         let day = first.scheduledDate.formatted(.dateTime.weekday(.wide))
-        return "\(count) \(count == 1 ? "session" : "sessions") planned for the next 7 days. First up: \(first.title) on \(day)."
+        let halfYear = profile.season == nil ? "" : " Your half year is in Calendar."
+        return "\(count) \(count == 1 ? "session" : "sessions") planned for the next 7 days. First up: \(first.title) on \(day).\(halfYear)"
     }
 
     private func finish(planReady: Bool) {
@@ -373,6 +376,8 @@ private struct SessionLengthSection: View {
 
 /// What a new plan keeps and what it replaces, as two waypoints.
 private struct WhatHappensSection: View {
+    var drawsHalfYear: Bool
+
     var body: some View {
         FormGroup("What happens") {
             ListCard {
@@ -385,7 +390,7 @@ private struct WhatHappensSection: View {
                 row(
                     state: .unplanned,
                     title: "Starts over",
-                    detail: "Open sessions from today on, also on your watch, and the coach read. The coach plans the next 7 days."
+                    detail: "Open sessions from today on, also on your watch, and the coach read. The coach \(drawsHalfYear ? "draws a new half year and " : "")plans the next 7 days."
                 )
             }
         }

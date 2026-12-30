@@ -23,7 +23,8 @@ Core app flow:
 - Let the athlete log a session the morning after: yesterday's unlogged sessions stay on Today, and logging one that was already marked missed refunds the miss.
 - Track streak, best streak, missed trainings, and latest measured progress against goals.
 - After a pain or "very weak" log, ask the coach for a new plan; if no new plan arrives, deload the next planned strength session on the device.
-- Keep a Calendar screen with what was done and what is planned: a month with the workouts of the chosen day under it, or one list that runs forward from the first training to the end of the plan and opens at today. An icon says what it is, green is done, red is missed, grey is still to come. Every month has its own landscape, with what the month adds up to and the days to the next timed 5K.
+- Keep a Calendar screen with what was done and what is planned: a month with the workouts of the chosen day under it, or one list that runs forward from the first training to the end of the plan and opens at today. An icon says what it is, green is done, red is missed, grey is still to come. Every month has its own landscape, with what the month adds up to and the days to the next timed 5K. The weeks after the exact plan are a sketch: probable days, and what the week will hold about.
+- Show the half year in Calendar: what may come of it, 26 weeks of running, push-ups, pull-ups and plank with a from-to range, the easier weeks and tests, and what each part of it is for.
 - Score every day with training from 1 to 5: minutes times effort of everything on it, compared with the training days of the six weeks before it. Days to come use the coach's time and effort, finished ones the athlete's own rating and time.
 - Keep a Coach screen for generating a week, refreshing a coach verdict, checking proxy health, and choosing the model. The default coach model is `gpt-6.3-astra` at medium reasoning effort.
 - Keep a Profile screen for training-day changes, reminders, and full local reset. Changing training days, running days, the long-run day or the race goal triggers one forced replan when the athlete leaves Profile.
@@ -31,6 +32,8 @@ Core app flow:
 ### Running goal
 
 lockin also coaches running alongside the strength work. The athlete can set a race goal — name, race date, distance in km, and elevation gain in meters — plus preferred running days and a long-run day. With a race goal set, the Coach screen plans the week as one coordinated whole: the runs are planned first (long run, quality work, easy volume), then the strength sessions are scheduled around them so hard days do not collide.
+
+Above the weekly plan stands a half-year outline, the way a triathlon coach plans a season: 26 weeks in blocks, each with one thing that leads, and only the next six days worked out exactly. A separate skill, `season-coach-planner`, decides the blocks. The proxy computes the calendar, the limits and the weeks between, and asks for a new outline only with a reason: a test result, another goal, other training days, two weeks far from the plan. The outline gives the weekly plan its direction. It is never a limit, and missed work is never added on top.
 
 A race of 10 km or shorter also has a time now and a goal time. Running then leads the season in 12-week blocks (aerobic base, threshold, speed, timed 5K), repetitions go to the watch one by one, and the result of each "5K test" sets the next paces. While the time now is an estimate, week 4 has a timed 5K as well. The rules live in `Proxy/src/coach/planner/speed-goal.ts` and the running skill's `references/5k-speed.md`.
 
@@ -108,6 +111,8 @@ The most useful iOS source files for the Android builder:
 - `FitnessApp/TodayView.swift` - today's workout and logging flow
 - `FitnessApp/TrainingCalendar.swift` - which sessions and runs belong to which day, week and month, and how heavy a day is
 - `FitnessApp/CalendarView.swift` - the month and the list of what was done and what is planned
+- `FitnessApp/SeasonPlan.swift` - the half year as the proxy sends it, and what each of its weeks holds
+- `FitnessApp/SeasonView.swift` - the half year on screen
 - `FitnessApp/MonthLandscape.swift` - the drawn landscape of each month
 - `FitnessApp/ProgressView.swift` - progress/streak display
 - `FitnessApp/CoachView.swift` - proxy/model/AI generation flow

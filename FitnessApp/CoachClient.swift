@@ -295,7 +295,7 @@ enum AutoPlanCoordinator {
         profile: UserProfile,
         in modelContext: ModelContext
     ) async -> String? {
-        guard !isTriggering, !GarminSyncCoordinator.isSyncing else { return nil }
+        guard !isTriggering, !GarminSyncCoordinator.isSyncing, !PlanRefreshRequest.isPending() else { return nil }
         guard let client = try? LocalCoachClient(endpointString: endpoint) else { return nil }
 
         isTriggering = true
@@ -304,6 +304,8 @@ enum AutoPlanCoordinator {
         do {
             let status = try await client.fetchAutoPlanStatus(userId: profile.id.uuidString)
             guard let generatedPlan = status.generatedPlan else { return status.message }
+            // One without a plan block can only be told by its time.
+            if generatedPlan.planBlockId == nil, let madeAt = parseCoachDate(generatedPlan.generatedAt), madeAt < profile.planBlockStartedAt { return status.message }
             let result = try await apply(generatedPlan: generatedPlan, endpoint: endpoint, profile: profile, in: modelContext)
             return result.message ?? status.message
         } catch {
@@ -317,13 +319,20 @@ enum AutoPlanCoordinator {
         profile: UserProfile,
         in modelContext: ModelContext
     ) async throws -> (applied: Bool, message: String?) {
-        guard shouldApply(planRevisionId: generatedPlan.planRevisionId, userId: profile.id.uuidString) else { return (false, nil) }
-
+        // When "Start a new plan" did not get through, the server still has the
+        // plan of before, with the old goals, and makes another one at night.
+        guard generatedPlan.planBlockId ?? profile.planBlockId == profile.planBlockId else { return (false, nil) }
+        guard shouldApply(planRevisionId: generatedPlan.planRevisionId, userId: profile.id.uuidString) else {
+            // The app that took it in can have been too old to read its half year.
+            profile.keepSeason(of: generatedPlan)
+            try? modelContext.save()
+            return (false, nil)
+        }
         // The proxy validates too, but the device is the last gate before the
         // athlete's schedule changes: a plan on rest days or today is dropped.
+        // It counts after all once its days are free again.
         let structure = validateGeneratedPlanStructure(generatedPlan, profile: profile)
         guard structure.status != .rejected else {
-            markApplied(planRevisionId: generatedPlan.planRevisionId, userId: profile.id.uuidString)
             return (false, "Skipped a coach plan that did not fit your training days: " + structure.messages.joined(separator: " "))
         }
 
@@ -335,12 +344,14 @@ enum AutoPlanCoordinator {
                 ? combinedWeek.summary
                 : combinedWeek.summary + " Watch: " + combinedWeek.safetyFlags.joined(separator: " ")
             try saveAtomically(in: modelContext) {
+                profile.keepSeason(of: generatedPlan)
                 try persist(plan: strengthPlan, in: modelContext, source: .ai, replacingFuturePlannedSessions: true)
                 stalePushedIds = try persist(runningWeek: combinedWeek.runningWeek, weekStart: generatedPlan.weekStart, in: modelContext, replacingFuturePlannedSessions: true)
             }
         } else if let strengthWeek = generatedPlan.strengthWeek {
             let plan = strengthWeek.weeklyPlan(weekStart: generatedPlan.weekStart)
             try saveAtomically(in: modelContext) {
+                profile.keepSeason(of: generatedPlan)
                 try persist(plan: plan, in: modelContext, source: .ai, replacingFuturePlannedSessions: true)
             }
         } else {
@@ -441,6 +452,8 @@ struct CoachPlanRequest: Codable, Equatable {
     /// Local midnight of the day the current plan block began, so the proxy
     /// can tell which week of the block it plans.
     var planBlockStartedAt: Date? = nil
+    /// Comes back with the plan (`UserProfile.planBlockId`).
+    var planBlockId: String? = nil
     /// When the coach generated the plan whose future sessions are sent, so
     /// the proxy can tell what changed since then.
     var currentPlanGeneratedAt: Date? = nil
@@ -623,6 +636,8 @@ struct CoachPlannedExercisePrescription: Codable, Equatable {
     var sets: Int
     var targetReps: Int
     var targetSeconds: Int
+    /// The rest between the sets; nil when none is planned.
+    var restSeconds: Int? = nil
     var plannedEffortLabel: String?
     var plannedEffortStimulus: String?
 }
@@ -987,6 +1002,9 @@ struct AutoPlanTriggerRequest: Codable, Equatable {
 
 struct AutoPlanGeneratedPlan: Codable, Equatable {
     var planRevisionId: String
+    /// The plan block of the request it was made from. Nil when an app without
+    /// it asked.
+    var planBlockId: String? = nil
     var generatedAt: String
     var localDate: String
     var weekStart: Date
@@ -995,6 +1013,9 @@ struct AutoPlanGeneratedPlan: Codable, Equatable {
     var strengthWeek: CoachPlanResponse?
     var runningWeek: RunningWeekResponse?
     var combinedWeek: CombinedWeekResponse?
+    /// The half year above it. Nil without a running goal, or when the coach has none tonight.
+    @IfReadable var seasonOutline: SeasonOutline? = nil
+    @IfReadable var sketch: [SketchDay]? = nil
 }
 
 struct AutoPlanStatusResponse: Codable, Equatable {
@@ -1837,8 +1858,13 @@ enum PlanRefreshRequest {
         defaults.set(true, forKey: key)
     }
 
+    /// True until the server has been asked: what it has was made without the change.
+    static func isPending(defaults: UserDefaults = .standard) -> Bool {
+        defaults.bool(forKey: key)
+    }
+
     static func consume(defaults: UserDefaults = .standard) -> Bool {
-        guard defaults.bool(forKey: key) else { return false }
+        guard isPending(defaults: defaults) else { return false }
         defaults.set(false, forKey: key)
         return true
     }
@@ -1946,7 +1972,7 @@ func makeCoachRequest(
         CoachRunningRequest(
             raceGoal: CoachRunningGoal(
                 name: goal.name,
-                raceDate: Calendar.current.startOfDay(for: goal.raceDate),
+                raceDate: goal.day(in: profile.season(for: goal)),
                 distanceKm: goal.distanceKm,
                 elevationGainM: goal.elevationGainM,
                 goalSeconds: goal.isSpeedGoal && goal.goalSeconds > 0 ? goal.goalSeconds : nil,
@@ -2050,6 +2076,7 @@ func makeCoachRequest(
                             sets: $0.sets,
                             targetReps: $0.targetReps,
                             targetSeconds: $0.targetSeconds,
+                            restSeconds: $0.restSeconds > 0 ? $0.restSeconds : nil,
                             plannedEffortLabel: $0.plannedEffortLabel?.rawValue,
                             plannedEffortStimulus: $0.plannedEffortStimulus?.rawValue
                         )
@@ -2064,7 +2091,8 @@ func makeCoachRequest(
                 steps: session.runSteps.isEmpty ? nil : session.runSteps
             )
         },
-        planBlockStartedAt: Calendar.current.startOfDay(for: profile.planBlockStartedAt),
+        planBlockStartedAt: profile.planStartDay(),
+        planBlockId: profile.planBlockId,
         currentPlanGeneratedAt: currentPlanGeneratedAt,
         running: running,
         timeZone: timeZone.identifier,

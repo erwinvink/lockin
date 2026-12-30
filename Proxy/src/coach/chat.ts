@@ -197,7 +197,7 @@ function answerForIntent(
       ].join(" ");
     case "unsupported":
       return [
-        "I can answer coach questions from your Lockin training data, but I do not have live weather, web lookup, or general chat tools in this chat yet.",
+        "I can answer coach questions from your Groove training data, but I do not have live weather, web lookup, or general chat tools in this chat yet.",
         "Ask me about today's training, your schedule, fatigue, pain, readiness, or your biggest improvement point and I can be specific."
       ].join(" ");
     case "general":

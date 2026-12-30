@@ -235,7 +235,8 @@ private struct LandscapePainter {
             let radius = cloud.width * (0.06 + 0.075 * sin(place * .pi)) * roll(0.85, 1.25)
             shape.addEllipse(in: CGRect(x: left + place * cloud.width - radius, y: middle - radius, width: radius * 2, height: radius * 1.7))
         }
-        context.fill(shape, with: .color(Color(trailHex: cloud.color).opacity(cloud.opacity)))
+        // On a low screen they are behind the white name of the month.
+        context.fill(shape, with: .color(Color(trailHex: cloud.color).opacity(height < 280 ? cloud.opacity * 0.35 : cloud.opacity)))
     }
 
     private mutating func paintBirds(_ context: GraphicsContext, around center: CGPoint) {

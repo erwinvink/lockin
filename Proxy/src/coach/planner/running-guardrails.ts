@@ -3,11 +3,15 @@ import { median, plural, round1 } from "./numbers";
 import { feltWorseThanUsual } from "./run-feel";
 import {
   HARD_RUN_KINDS,
+  mostQualityRuns,
   phaseWeeklyCap,
   QUALITY_RUN_KINDS,
-  qualityRunLimit,
+  qualityRunLimits,
+  recoveryRoom,
   runningPhaseLimits,
   runRuleFor,
+  type QualityRunLimit,
+  type RecoveryWeekRunLimits,
   type RunningPhaseLimits
 } from "./running-phase-limits";
 import {
@@ -127,8 +131,8 @@ export type RunningGuardrails = {
   easyReference: EasyRunReference | null;
   /** Recovery week and race window (taper, race week, post-race) rules. */
   phase: RunningPhaseLimits;
-  /** Most tempo, interval and hill runs this window allows (recovery week, taper), or null. */
-  qualityLimit: { max: number; reason: string } | null;
+  /** Most tempo, interval and hill runs: one limit per recovery week, one for the taper, or none. */
+  qualityLimits: QualityRunLimit[];
   /**
    * A tripped wellness gate: no tempo, interval or hill run on these offsets
    * (the next 48 hours). It lifts no floor; the week's quality run goes on a
@@ -166,19 +170,20 @@ export function runningGuardrails(context: CoachContext, options: RunningGuardra
   const recentLongest = recentLongestTrainingRunKm(context, anchorMs);
   const longRun = longRunLimit(context, anchorMs);
   const fallbackWeeklyKm = signals && running && running.recentRuns.length > 0 ? signals.running.fourWeekAvgKm : running?.baselineWeeklyKm ?? null;
-  const phase = runningPhaseLimits(context, recentLongest > 0 ? round1(recentLongest) : null, fallbackWeeklyKm);
+  const today = todayRun(context);
+  const phase = runningPhaseLimits(context, recentLongest > 0 ? round1(recentLongest) : null, fallbackWeeklyKm, today);
   const weeklyVolume = withPhaseCap(weeklyVolumeLimit(context, recentRunCountLast6Weeks), phase);
   const gate = wellnessGate(context.garmin?.wellness ?? [], context.profile.weekStart);
   const gateLimits = gate
     ? { offsets: gate.offsets, reason: `${gate.why} ${gate.reasons.length > 1 ? "keep" : "keeps"} the next ${WELLNESS_GATE_LIMITS.gateHours} hours easy`, detail: gate.reasons.join(" ") }
     : null;
   const relaxations = computedRelaxations(context, anchorMs, raceDayOffset);
-  if (phase.recoveryWeek) {
-    relaxations.push(relaxation("planned_recovery_week", phase.recoveryWeek.reason));
+  const recovery = phase.recoveryWeeks.find((week) => week.leads);
+  if (recovery) {
+    relaxations.push(relaxation("planned_recovery_week", recovery.reason));
   }
-  const today = todayRun(context);
   const frequency = running
-    ? feasibleFrequency(runFrequencyPolicy(context, availability.offsets.length, recentRunCountLast6Weeks), weeklyVolume, today, context.season?.speedBlock?.testDue === true)
+    ? feasibleFrequency(runFrequencyPolicy(context, availability.offsets.length, recentRunCountLast6Weeks), weeklyVolume, today, context.season?.speedBlock?.testDue === true, partialRecoveryWeeks({ phase }), availability.offsets)
     : null;
   return {
     anchor: now.toISOString(),
@@ -193,7 +198,7 @@ export function runningGuardrails(context: CoachContext, options: RunningGuardra
     recentRunCountLast6Weeks,
     easyReference: running ? easyRunReference(running.recentRuns, anchorMs) : null,
     phase,
-    qualityLimit: qualityRunLimit(phase),
+    qualityLimits: qualityRunLimits(phase),
     wellnessGate: gateLimits,
     today,
     floors: runningFloors(context, { relaxations, weeklyVolume, phase, availability, frequency, longRun, wellnessGate: gateLimits, today, recentRunCount: recentRunCountLast6Weeks })
@@ -279,17 +284,18 @@ export function runningGuardrailsForPrompt(guardrails: RunningGuardrails): Recor
     raceDayOffset: guardrails.raceDayOffset,
     recentRunCountLast6Weeks: guardrails.recentRunCountLast6Weeks,
     easyReference: guardrails.easyReference,
-    recoveryWeek: guardrails.phase.recoveryWeek
-      ? {
-          reason: guardrails.phase.recoveryWeek.reason,
-          weeklyKmCap: guardrails.phase.recoveryWeek.weeklyKmCap,
-          targetWeeklyKm: guardrails.phase.recoveryWeek.targetWeeklyKm,
-          longRunCapKm: guardrails.phase.recoveryWeek.longRunCapKm,
-          maxQualityRuns: guardrails.phase.recoveryWeek.maxQualityRuns,
-          rule:
-            "Planned recovery week: keep the run frequency, cut volume to targetWeeklyKm, shorten the long run to longRunCapKm or less, and keep intensity with at most one short quality session (or strides inside an easy run). Say in the summary that this is a planned recovery week and why."
-        }
-      : null,
+    recoveryWeeks: guardrails.phase.recoveryWeeks.map((week) => ({
+      reason: week.reason,
+      dayOffsets: week.dayOffsets,
+      weeklyKmCap: week.weeklyKmCap,
+      targetWeeklyKm: week.targetWeeklyKm,
+      kmDone: week.kmDone,
+      kmLeft: week.kmLeft,
+      longRunCapKm: week.longRunCapKm,
+      maxQualityRuns: week.maxQualityRuns,
+      ...(week.fitsTimed5K ? { fitsTimed5K: true } : {})
+    })),
+    recoveryWeekRule: guardrails.phase.recoveryWeeks.length > 0 ? recoveryWeekRule(guardrails.phase.recoveryWeeks) : null,
     raceWindow: guardrails.phase.race
       ? {
           raceName: guardrails.phase.race.raceName,
@@ -313,13 +319,23 @@ export function runningGuardrailsForPrompt(guardrails: RunningGuardrails): Recor
           ]
         }
       : null,
-    qualityLimit: guardrails.qualityLimit,
+    qualityLimits: guardrails.qualityLimits,
     targetBounds: {
       paceSecPerKm: [RUNNING_LIMITS.paceSecPerKm.min, RUNNING_LIMITS.paceSecPerKm.max],
       hrBpm: [RUNNING_LIMITS.hrBpm.min, RUNNING_LIMITS.hrBpm.max],
       rule: "Targets outside these bounds are dropped (the run becomes effort-based) or replaced with easyReference."
     }
   };
+}
+
+/** How the planner uses recoveryWeeks. Each one counts by itself, so what the first is over never comes off the second. */
+function recoveryWeekRule(weeks: RecoveryWeekRunLimits[]): string {
+  const lightDays = weeks.reduce((sum, week) => sum + week.dayOffsets.length, 0);
+  const which = weeks.length > 1 ? "Two planned recovery weeks follow each other, because the first was trained through: each has its own dayOffsets and limits" : "Planned recovery week: only its dayOffsets are in it";
+  const test = weeks.some((week) => week.fitsTimed5K)
+    ? ` With fitsTimed5K the timed 5K that is due fits on its days, as its one quality session and up to ${TEST_KM} km, also when kmLeft or maxQualityRuns has no room for it; no other run gets that room.`
+    : "";
+  return `${which}${lightDays < ALL_FUTURE_OFFSETS.length ? ", and the other days are normal training" : ""}. On its days keep the run frequency, plan at most kmLeft km in total (the whole week aims at targetWeeklyKm and has kmDone behind it), shorten the long run to longRunCapKm or less, and keep intensity with at most maxQualityRuns short quality session (or strides inside an easy run). With less than a short run left its days stay free of running.${test} Say in the summary which days are the planned recovery week and why.`;
 }
 
 export function maxHardRunsFor(runCount: number): number {
@@ -423,42 +439,66 @@ export function clampRunningWeek(
     });
   }
 
+  for (const recovery of partialRecoveryWeeks(guardrails)) {
+    const runs = recoveryDayRuns(sessions, recovery, guardrails);
+    const room = recoveryRoom(recovery, runs);
+    const total = shortenTo(runs, room.km, true, "Shortened to keep the recovery week inside its volume cap.");
+    if (total) adjustments.push(`Volume on the recovery week's days ${total.before} km was above ${room.text}; ${total.from} were shortened to ${total.after} km.`);
+  }
+
   if (guardrails.weeklyVolume.kind === "capped") {
     // The cap covers the 7 days: today's run (locked) uses part of it.
     const todayKm = guardrails.today?.distanceKm ?? 0;
     const cap = kmLeftAfterToday(guardrails.weeklyVolume, guardrails.today);
     const counted = sessions.filter((session) => !isRaceDaySession(session, guardrails));
-    const total = counted.reduce((sum, session) => sum + Math.max(0, session.distanceKm), 0);
-    const excess = total - cap;
-    if (excess > 0.05) {
-      const easy = counted.filter((session) => EASY_RUN_KINDS.has(session.kind) && session.distanceKm > 0);
-      const reducible = easy.reduce((sum, session) => sum + (session.distanceKm - easyFloor(session.distanceKm)), 0);
-      // In a recovery week or the race window the cut is large, so the long
-      // run and the quality session give up to 40% too once the easy runs
-      // are at their floor. A timed 5K keeps its length.
-      const others = guardrails.weeklyVolume.phase
-        ? counted.filter((session) => !EASY_RUN_KINDS.has(session.kind) && session.distanceKm > 0 && !isTimedRun(session))
-        : [];
-      const otherReducible = others.reduce((sum, session) => sum + (session.distanceKm - phaseFloor(session.distanceKm)), 0);
-      if (reducible + otherReducible >= excess) {
-        const fromEasy = Math.min(excess, reducible);
-        shortenProportionally(easy, fromEasy, reducible, easyFloor, "Shortened to keep this week inside the weekly volume cap.");
-        const rest = counted.reduce((sum, session) => sum + Math.max(0, session.distanceKm), 0) - cap;
-        if (rest > 0.05 && otherReducible > 0) {
-          shortenProportionally(others, Math.min(rest, otherReducible), otherReducible, phaseFloor, "Shortened to keep this lighter week inside its volume cap.");
-        }
-        const after = counted.reduce((sum, session) => sum + Math.max(0, session.distanceKm), 0);
-        const capText = todayKm > 0 ? `${cap} km left after today's ${todayKm} km run (cap ${guardrails.weeklyVolume.capKm} km)` : `${cap} km cap`;
-        adjustments.push(
-          `Weekly volume ${round1(total)} km was above the ${capText}; ${others.length > 0 && rest > 0.05 ? "easy runs, then the long run and quality session," : "easy and recovery runs"} were shortened to ${round1(after)} km total.`
-        );
-      }
+    const total = shortenTo(counted, cap, guardrails.weeklyVolume.phase === true, "Shortened to keep this week inside the weekly volume cap.");
+    if (total) {
+      const capText = todayKm > 0 ? `${cap} km left after today's ${todayKm} km run (cap ${guardrails.weeklyVolume.capKm} km)` : `${cap} km cap`;
+      adjustments.push(`Weekly volume ${total.before} km was above the ${capText}; ${total.from} were shortened to ${total.after} km total.`);
     }
   }
 
   clampWeeklyClimb(sessions, guardrails, adjustments);
 
   return { week: { ...week, sessions }, adjustments };
+}
+
+type Runs = RunningWeek["sessions"];
+
+/**
+ * Shortens runs to `cap` km together, or leaves them when they cannot give
+ * that much: the easy and recovery runs first. In a lighter week (a recovery
+ * week, the race window) the cut is large, so the long run and the quality
+ * session give up to 40% too once the easy runs are at their floor. A timed
+ * 5K keeps its length.
+ */
+function shortenTo(runs: Runs, cap: number, lighterWeek: boolean, note: string): { before: number; after: number; from: string } | null {
+  const total = () => runs.reduce((sum, session) => sum + Math.max(0, session.distanceKm), 0);
+  const before = total();
+  const excess = before - cap;
+  if (excess <= 0.05) return null;
+  const easy = runs.filter((session) => EASY_RUN_KINDS.has(session.kind) && session.distanceKm > 0);
+  const reducible = easy.reduce((sum, session) => sum + (session.distanceKm - easyFloor(session.distanceKm)), 0);
+  const others = lighterWeek ? runs.filter((session) => !EASY_RUN_KINDS.has(session.kind) && session.distanceKm > 0 && !isTimedRun(session)) : [];
+  const otherReducible = others.reduce((sum, session) => sum + (session.distanceKm - phaseFloor(session.distanceKm)), 0);
+  if (reducible + otherReducible < excess) return null;
+  shortenProportionally(easy, Math.min(excess, reducible), reducible, easyFloor, note);
+  const rest = total() - cap;
+  const cutsOthers = rest > 0.05 && otherReducible > 0;
+  if (cutsOthers) shortenProportionally(others, Math.min(rest, otherReducible), otherReducible, phaseFloor, "Shortened to keep this lighter week inside its volume cap.");
+  return { before: round1(before), after: round1(total()), from: cutsOthers ? "easy runs, then the long run and quality session," : "easy and recovery runs" };
+}
+
+type RecoveryBudget = RecoveryWeekRunLimits & { kmLeft: number };
+
+/** The recovery weeks that cover some of the seven days, so those days have a budget of their own. One that covers all of them has the weekly cap. */
+export function partialRecoveryWeeks(guardrails: Pick<RunningGuardrails, "phase">): RecoveryBudget[] {
+  return guardrails.phase.recoveryWeeks.filter((week): week is RecoveryBudget => !week.fillsPlan && week.kmLeft !== null);
+}
+
+/** The planned runs that count toward a partial recovery week. */
+export function recoveryDayRuns(sessions: Runs, recovery: Pick<RecoveryWeekRunLimits, "dayOffsets">, guardrails: RunningGuardrails): Runs {
+  return sessions.filter((session) => recovery.dayOffsets.includes(session.dayOffset) && !isRaceDaySession(session, guardrails));
 }
 
 /**
@@ -535,7 +575,7 @@ function countedClimb(sessions: RunningWeek["sessions"]): number {
  */
 function clampPhaseRules(sessions: RunningWeek["sessions"], guardrails: RunningGuardrails, adjustments: string[]) {
   const phase = guardrails.phase;
-  if (!phase.recoveryWeek && !phase.race) return;
+  if (phase.recoveryWeeks.length === 0 && !phase.race) return;
 
   sessions.forEach((session, index) => {
     const rule = runRuleFor(session, phase);
@@ -547,11 +587,10 @@ function clampPhaseRules(sessions: RunningWeek["sessions"], guardrails: RunningG
     }
   });
 
-  const limit = guardrails.qualityLimit;
-  if (limit) {
-    const quality = sessions.filter((session) => QUALITY_RUN_KINDS.has(session.kind) && !isRaceDaySession(session, guardrails));
+  for (const limit of guardrails.qualityLimits) {
+    const quality = limitedQualityRuns(sessions, limit, guardrails);
     // With one too many the timed 5K stays, then the earliest.
-    const kept = [...quality.filter(isTimedRun), ...quality.filter((session) => !isTimedRun(session))].slice(0, limit.max);
+    const kept = [...quality.filter(isTimedRun), ...quality.filter((session) => !isTimedRun(session))].slice(0, mostQualityRuns(limit, quality));
     sessions.forEach((session, index) => {
       if (!quality.includes(session) || kept.includes(session)) return;
       const before = session.kind;
@@ -576,6 +615,11 @@ function clampPhaseRules(sessions: RunningWeek["sessions"], guardrails: RunningG
       adjustments.push(`Run ${index + 1} (${session.title}): climbing lowered from ${before} m to ${rule.maxElevationM} m (${rule.elevationReason}).`);
     }
   });
+}
+
+/** The tempo, interval and hill runs that count toward a quality limit. */
+export function limitedQualityRuns(sessions: Runs, { dayOffsets: days }: QualityRunLimit, guardrails: RunningGuardrails): Runs {
+  return sessions.filter((session) => QUALITY_RUN_KINDS.has(session.kind) && !isRaceDaySession(session, guardrails) && (!days || days.includes(session.dayOffset)));
 }
 
 /** A tripped wellness gate: tempo, interval and hill runs in the next 48 hours become easy runs. */
@@ -769,13 +813,31 @@ function computedRelaxations(context: CoachContext, anchorMs: number, raceDayOff
  * runs of the minimum length must fit the budget today's run leaves, else
  * the floor drops to what fits. A timed 5K that is due takes its own length.
  */
-function feasibleFrequency(policy: RunFrequencyPolicy, weeklyVolume: WeeklyVolumeLimit, today: TodayRun | null, testDue: boolean): RunFrequencyPolicy {
+function feasibleFrequency(
+  policy: RunFrequencyPolicy,
+  weeklyVolume: WeeklyVolumeLimit,
+  today: TodayRun | null,
+  testDue: boolean,
+  recoveryWeeks: RecoveryBudget[],
+  runningDays: number[]
+): RunFrequencyPolicy {
   if (weeklyVolume.kind !== "capped") return policy;
   const budget = kmLeftAfterToday(weeklyVolume, today);
   const todayKm = today?.distanceKm ?? 0;
   const easyRunsIn = (km: number) => Math.max(0, Math.floor((km + 1e-9) / RUNNING_LIMITS.easyRunMinimumKm));
+  const runsWithTestIn = (km: number) => 1 + easyRunsIn(km - TEST_KM);
   const withTest = testDue && budget >= TEST_MIN_KM;
-  const fits = withTest ? 1 + easyRunsIn(budget - TEST_KM) : easyRunsIn(budget);
+  const fits = withTest ? runsWithTestIn(budget) : easyRunsIn(budget);
+  // A recovery week's days hold what is left of it, with the timed 5K in it or without; the other running days are normal.
+  const easier = recoveryWeeks.map((week) => {
+    const days = runningDays.filter((offset) => week.dayOffsets.includes(offset)).length;
+    const runs = week.fitsTimed5K ? Math.min(easyRunsIn(week.kmLeft), runsWithTestIn(week.kmLeft)) : easyRunsIn(week.kmLeft);
+    return { days, runs: Math.min(days, runs), kmLeft: week.kmLeft };
+  });
+  const daysHold = easier.reduce((sum, { days, runs }) => sum - days + runs, runningDays.length);
+  if (easier.length > 0 && Math.min(fits, daysHold) < policy.minRuns) {
+    return { ...policy, minRuns: Math.min(fits, daysHold), basis: `${policy.basis}; ${easier.map(({ kmLeft }) => `${kmLeft} km`).join(" and ")} are left for the recovery ${easier.length > 1 ? "weeks'" : "week's"} days` };
+  }
   if (policy.minRuns <= fits) return policy;
   const minRuns = fits;
   const where = todayKm > 0 ? `the ${round1(budget)} km left of the ${weeklyVolume.capKm} km cap after today's ${todayKm} km run` : `the ${weeklyVolume.capKm} km cap`;
@@ -807,7 +869,7 @@ function weeklyVolumeLimit(context: CoachContext, recentRunCount: number): Weekl
 
   if (running.recentRuns.length === 0) {
     if (baseline > 0) {
-      const cap = capFrom(baseline);
+      const cap = weeklyCapFrom(baseline);
       return {
         kind: "capped",
         referenceKm: round1(baseline),
@@ -833,7 +895,7 @@ function weeklyVolumeLimit(context: CoachContext, recentRunCount: number): Weekl
       returnWeek: true
     };
   }
-  const cap = capFrom(reference);
+  const cap = weeklyCapFrom(reference);
   if (sparse && cap < returnCap) {
     return {
       kind: "capped",
@@ -850,7 +912,8 @@ function weeklyVolumeLimit(context: CoachContext, recentRunCount: number): Weekl
   };
 }
 
-function capFrom(reference: number): number {
+/** The most a week may hold after this reference: 15% or 3 km more, whichever is larger. */
+export function weeklyCapFrom(reference: number): number {
   return round1(Math.max(reference * (1 + RUNNING_LIMITS.weeklyJumpRatio), reference + RUNNING_LIMITS.weeklyMinimumStepKm));
 }
 

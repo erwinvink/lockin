@@ -1,8 +1,11 @@
 import { isRaceRun } from "./compute-training-signals";
 import { highEffortOffPlan } from "./effort-flags";
+import { isGoalTest, prescriptionEffort } from "./goal-metrics";
 import { plural, round1 } from "./numbers";
+import { QUALITY_RUN_KINDS } from "./running-phase-limits";
 import { daysBetween, POST_RACE_STRENGTH_TEXT, postRaceDaysFor, SEASON_LIMITS } from "./season";
-import { isTimedRun } from "./speed-goal";
+import { isTimedRun, type TestWeeks } from "./speed-goal";
+import { dayOfMidnight, dayText, PLANNED_OFFSETS, trainingWeekAt, trainingWeekStarts } from "./training-weeks";
 import type {
   BlockWeekClassification,
   BlockWeekSummary,
@@ -10,12 +13,19 @@ import type {
   ContextState,
   PeriodizationContext,
   PlannedSession,
+  RecoveryWeek,
+  RecoveryWeekDone,
   RunSummary,
   TrainingLog
 } from "./types";
 
 /**
- * Planned recovery weeks on the plan-block calendar.
+ * Planned recovery weeks on the plan-block calendar. A block week is a calendar
+ * week, Monday to Sunday (training-weeks.ts). The nightly plan holds the six
+ * days after today, so it often reaches into the next week: that week is judged
+ * as well, with this week as it is planned, and each planned day follows the
+ * rules of its own week (recovery-days.ts). A recovery week that is trained
+ * through counts as a loading week, so the next one is a recovery week too.
  *
  * Rule (3:1): after three loading weeks in a row, counted from the block
  * start or the last unloading week, the next block week is a recovery week:
@@ -39,7 +49,9 @@ import type {
  * - simply low volume (illness, travel): running at or below 80% of the four
  *   weeks before, or (strength only) hard sets at or below 60%.
  * Only the block's own weeks count as loading weeks; the four weeks before
- * the block only serve as a volume reference.
+ * the block only serve as a volume reference. A first week that began up to
+ * three days before the plan is short by itself, so it never reads as low
+ * volume.
  */
 export const RECOVERY_CYCLE = {
   loadingWeeksBeforeRecovery: 3,
@@ -78,7 +90,6 @@ export const RECOVERY_CYCLE = {
 } as const;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const WEEK_MS = 7 * DAY_MS;
 const HARD_LABELS = new Set(["hard", "very_hard", "max_output"]);
 const EXECUTED_STATUSES = new Set(["completed", "partial", "deload"]);
 const UNLOADING: ReadonlySet<BlockWeekClassification> = new Set([
@@ -115,15 +126,21 @@ export type PeriodizationInput = {
   request: CoachRequest;
   readinessState: ContextState;
   now: Date;
-  /** This week has a timed 5K, still to come or already run (speed-goal.ts). */
-  holdsTest?: boolean;
+  /** Which weeks hold a timed 5K (speed-goal.ts). */
+  tests?: TestWeeks;
 };
 
-export function computePeriodization({ request, readinessState, holdsTest = false }: PeriodizationInput): PeriodizationContext {
-  const blockStart = typeof request.planBlockStartedAt === "string" ? Date.parse(request.planBlockStartedAt) : Number.NaN;
+/** The local midnight a block week starts on (training-weeks.ts). */
+type WeekStart = (week: number) => number;
+
+const NO_TESTS: TestWeeks = { thisWeek: false, nextWeek: false, beyondPlan: false };
+
+export function computePeriodization({ request, readinessState, tests = NO_TESTS }: PeriodizationInput): PeriodizationContext {
+  const startOf = trainingWeekStarts(request);
   const weekStart = Date.parse(request.weekStart);
-  const base = { cycle: "3:1" as const, recoveryWeek: null };
-  if (!Number.isFinite(blockStart) || !Number.isFinite(weekStart)) {
+  const current = trainingWeekAt(request, weekStart);
+  const base = { cycle: "3:1" as const };
+  if (startOf === null || current === null) {
     return {
       ...base,
       blockWeek: null,
@@ -132,11 +149,13 @@ export function computePeriodization({ request, readinessState, holdsTest = fals
       recoveryWeekDue: false,
       recoveryWeekReason: "No plan block start was sent, so planned recovery weeks are off; reactive offloads still apply.",
       lastLoadingWeekHardSets: null,
+      recoveryWeeks: [],
       recentWeeks: []
     };
   }
 
-  const currentWeek = blockWeekIndex(blockStart, weekStart);
+  const currentWeek = current.week;
+  const shortFirstWeek = Date.parse(request.planBlockStartedAt!) > startOf(1);
   const runs = (request.running?.recentRuns ?? []).filter((run) => Number.isFinite(Date.parse(run.completedAt)));
   const hybrid = Boolean(request.running);
   const runCoverage = Math.max(
@@ -152,7 +171,7 @@ export function computePeriodization({ request, readinessState, holdsTest = fals
   const dataFor = (index: number): WeekData => {
     let data = weekData.get(index);
     if (!data) {
-      data = collectWeek(index, blockStart, runs, request.plannedSessions, request.trainingLogs, runCoverage, sessionCoverage, raceDate, postRaceDays);
+      data = collectWeek(index, startOf, runs, request.plannedSessions, request.trainingLogs, runCoverage, sessionCoverage, raceDate, postRaceDays);
       weekData.set(index, data);
     }
     return data;
@@ -164,12 +183,12 @@ export function computePeriodization({ request, readinessState, holdsTest = fals
     const data = dataFor(index);
     if (hybrid ? !data.runningCovered : !data.strengthCovered) continue;
     const plannedRecovery = statusOf.get(index) === "recovery";
-    const summary = classifyWeek(data, dataFor, hybrid, plannedRecovery);
+    const summary = classifyWeek(data, dataFor, hybrid, plannedRecovery, shortFirstWeek && index === 1);
     summaries.push(summary);
     // Decide the next week from the weeks so far (planned recovery weeks are
     // recomputed this way, so past decisions are reproducible).
     const streak = loadingStreak(summaries);
-    statusOf.set(index + 1, streak >= RECOVERY_CYCLE.loadingWeeksBeforeRecovery && !inRaceWindow(raceDate, postRaceDays, index + 1, blockStart) ? "recovery" : "loading");
+    statusOf.set(index + 1, streak >= RECOVERY_CYCLE.loadingWeeksBeforeRecovery && !inRaceWindow(raceDate, postRaceDays, startOf(index + 1)) ? "recovery" : "loading");
   }
 
   const loadingWeeks = loadingStreak(summaries);
@@ -180,6 +199,7 @@ export function computePeriodization({ request, readinessState, holdsTest = fals
   const reference = referenceWeeks(currentWeek, dataFor, hybrid);
   const dueByCount = loadingWeeks >= RECOVERY_CYCLE.loadingWeeksBeforeRecovery;
 
+  const backsOff = hybrid ? "Running and strength both back off together this week." : "Strength backs off this week.";
   let due = false;
   let reason: string;
   const daysToRace = Number.isFinite(raceDate) ? daysBetween(weekStart, raceDate) : null;
@@ -195,12 +215,38 @@ export function computePeriodization({ request, readinessState, holdsTest = fals
     reason = `${loadingWeeks} loading weeks ${since}, but a computed recovery need (logged pain of 4 or more, or very weak feedback) already backs off this week.`;
   } else {
     due = true;
-    reason = `${loadingWeeks} loading weeks ${since}: block week ${currentWeek} is a planned recovery week (3:1). ${hybrid ? "Running and strength both back off together this week." : "Strength backs off this week."}`;
+    reason = `${loadingWeeks} loading weeks ${since}: block week ${currentWeek} is a planned recovery week (3:1). ${backsOff}`;
   }
 
-  const weekStartIso = new Date(blockStart + (currentWeek - 1) * WEEK_MS).toISOString();
-  const weekEndIso = new Date(blockStart + currentWeek * WEEK_MS).toISOString();
   const lastLoadingWeekHardSets = lastLoadingHardSets(dataFor, summaries);
+  const daysOf = (week: number) => PLANNED_OFFSETS.filter((offset) => currentWeek + Math.floor((current.dayOfWeek + offset) / 7) === week);
+  const recoveryWeeks: RecoveryWeek[] = due
+    ? [{
+        ...recoveryLimits(currentWeek, startOf, reference, dataFor, lastLoadingWeekHardSets, tests.thisWeek),
+        reason,
+        dayOffsets: daysOf(currentWeek),
+        done: doneThisWeek(request, startOf(currentWeek), weekStart)
+      }]
+    : [];
+
+  // The next week, with this one as it is planned: what is done, and what the plan in the app still holds.
+  const nextDays = daysOf(currentWeek + 1);
+  if (nextDays.length > 0) {
+    const planned = thisWeekAsPlanned(request, runs, startOf(currentWeek), weekStart);
+    weekData.set(currentWeek, collectWeek(currentWeek, startOf, planned.runs, planned.sessions, request.trainingLogs, runCoverage, sessionCoverage, raceDate, postRaceDays));
+    const withThisWeek = [...summaries, classifyWeek(dataFor(currentWeek), dataFor, hybrid, statusOf.get(currentWeek) === "recovery", shortFirstWeek && currentWeek === 1)];
+    const streak = loadingStreak(withThisWeek);
+    if (streak >= RECOVERY_CYCLE.loadingWeeksBeforeRecovery && !inRaceWindow(raceDate, postRaceDays, startOf(currentWeek + 1))) {
+      const monday = dayText(dayOfMidnight(startOf(currentWeek + 1), request.timeZone)!);
+      recoveryWeeks.push({
+        ...recoveryLimits(currentWeek + 1, startOf, referenceWeeks(currentWeek + 1, dataFor, hybrid), dataFor, lastLoadingHardSets(dataFor, withThisWeek), tests.nextWeek),
+        ...(tests.beyondPlan ? { testBeyondPlan: true as const } : {}),
+        reason: `${streak} loading weeks ${since}, this one included: block week ${currentWeek + 1}, from Monday ${monday}, is a planned recovery week (3:1). ${backsOff.replace("this week", "that week")}`,
+        dayOffsets: nextDays
+      });
+    }
+  }
+
   return {
     ...base,
     blockWeek: currentWeek,
@@ -211,30 +257,63 @@ export function computePeriodization({ request, readinessState, holdsTest = fals
     recoveryWeekDue: due,
     recoveryWeekReason: reason,
     lastLoadingWeekHardSets,
-    recoveryWeek: due ? recoveryLimits(weekStartIso, weekEndIso, reference, dataFor, lastLoadingWeekHardSets, holdsTest) : null,
+    recoveryWeeks,
     recentWeeks: summaries.slice(-6)
   };
 }
 
-function blockWeekIndex(blockStart: number, at: number): number {
-  const days = Math.max(0, Math.round((at - blockStart) / DAY_MS));
-  return Math.floor(days / 7) + 1;
+/** This week as it is going to be: the plan in the app for today and later counts as done, today's only when no run is done yet. */
+function thisWeekAsPlanned(request: CoachRequest, runs: RunSummary[], start: number, today: number): { runs: RunSummary[]; sessions: PlannedSession[] } {
+  const dayOf = (iso: string) => Math.round((Date.parse(iso) - today) / DAY_MS);
+  const ranToday = runs.some((run) => Date.parse(run.completedAt) >= today);
+  const isAhead = (session: PlannedSession) =>
+    session.status === "planned" && dayOf(session.scheduledDate) >= 0 && dayOf(session.scheduledDate) < 7 + Math.round((start - today) / DAY_MS);
+  const ahead = request.plannedSessions.filter(isAhead);
+  return {
+    runs: [
+      ...runs,
+      ...ahead
+        .filter((session) => (session.discipline === "running" || session.runKind) && !(ranToday && dayOf(session.scheduledDate) === 0))
+        // Read at noon: a clock change moves midnight across the edge of a week.
+        .map((session) => ({ completedAt: new Date(Date.parse(session.scheduledDate) + DAY_MS / 2).toISOString(), distanceKm: session.distanceKm ?? 0, movingSeconds: 0, elevationGainM: 0, kind: session.runKind }))
+    ],
+    sessions: request.plannedSessions.map((session) => (ahead.includes(session) ? { ...session, status: "completed" } : session))
+  };
 }
 
-function weekRange(index: number, blockStart: number): { start: number; end: number } {
-  return { start: blockStart + (index - 1) * WEEK_MS, end: blockStart + index * WEEK_MS };
+/** What this week already holds: the runs before today, and the hard strength up to today (today's session is locked). Tests stand outside the hard limits. */
+function doneThisWeek(request: CoachRequest, start: number, today: number): RecoveryWeekDone {
+  const ran = (request.running?.recentRuns ?? []).filter((run) => Date.parse(run.completedAt) >= start && Date.parse(run.completedAt) < today);
+  const hardSetsOf = (session: PlannedSession) =>
+    (session.exercises ?? [])
+      .filter((exercise) => HARD_LABELS.has(exercise.plannedEffortLabel ?? "") && !isGoalTest(prescriptionEffort(exercise)))
+      .reduce((sum, exercise) => sum + Math.max(0, exercise.sets), 0);
+  const hard = request.plannedSessions
+    .filter((session) => {
+      const at = Date.parse(session.scheduledDate);
+      const isToday = Math.round((at - today) / DAY_MS) === 0;
+      return at >= start && (isToday ? session.status !== "missed" : at < today && EXECUTED_STATUSES.has(session.status));
+    })
+    .map(hardSetsOf)
+    .filter((sets) => sets > 0);
+  return {
+    runningKm: round1(ran.reduce((sum, run) => sum + Math.max(0, run.distanceKm), 0)),
+    qualityRuns: ran.filter((run) => QUALITY_RUN_KINDS.has(run.kind ?? "") || run.kind === "race").length,
+    hardStrengthSets: hard.reduce((sum, sets) => sum + sets, 0),
+    hardStrengthSessions: hard.length
+  };
 }
 
 /** The week starts inside the taper (21 days out) or the race's post-race window. */
-function inRaceWindow(raceDate: number, postRaceDays: number, index: number, blockStart: number): boolean {
+function inRaceWindow(raceDate: number, postRaceDays: number, start: number): boolean {
   if (!Number.isFinite(raceDate)) return false;
-  const daysToRace = daysBetween(weekRange(index, blockStart).start, raceDate);
+  const daysToRace = daysBetween(start, raceDate);
   return daysToRace <= RECOVERY_CYCLE.taperDays && daysToRace >= -postRaceDays;
 }
 
 function collectWeek(
   index: number,
-  blockStart: number,
+  startOf: WeekStart,
   runs: RunSummary[],
   sessions: PlannedSession[],
   logs: TrainingLog[],
@@ -243,7 +322,7 @@ function collectWeek(
   raceDate: number,
   postRaceDays: number
 ): WeekData {
-  const { start, end } = weekRange(index, blockStart);
+  const [start, end] = [startOf(index), startOf(index + 1)];
   const raceDateIso = Number.isFinite(raceDate) ? new Date(raceDate).toISOString() : undefined;
   const within = (iso: string, from = start) => {
     const at = Date.parse(iso);
@@ -327,7 +406,8 @@ function classifyWeek(
   data: WeekData,
   dataFor: (index: number) => WeekData,
   hybrid: boolean,
-  plannedRecovery: boolean
+  plannedRecovery: boolean,
+  short: boolean
 ): BlockWeekSummary {
   const reference = referenceWeeks(data.index, dataFor, hybrid);
   const summary = (classification: BlockWeekClassification, note: string): BlockWeekSummary => ({
@@ -360,13 +440,13 @@ function classifyWeek(
   }
 
   if (runningRef !== null) {
-    if (data.runningKm <= RECOVERY_CYCLE.lowVolumeRatio * runningRef) {
+    if (!short && data.runningKm <= RECOVERY_CYCLE.lowVolumeRatio * runningRef) {
       return summary("low_volume", `${data.runningKm} km, at or below 80% of the ${runningRef} km average before it`);
     }
     return summary("loading", plannedRecovery ? `planned recovery week trained through (${data.runningKm} km)` : `${data.runningKm} km`);
   }
   if (!hybrid && strengthRef !== null) {
-    if (data.executedHardSets <= RECOVERY_CYCLE.strengthLowVolumeRatio * strengthRef) {
+    if (!short && data.executedHardSets <= RECOVERY_CYCLE.strengthLowVolumeRatio * strengthRef) {
       return summary("low_volume", `${data.executedHardSets} hard sets, at or below 60% of the ${strengthRef} average before it`);
     }
     return summary("loading", `${data.executedHardSets} hard sets`);
@@ -404,20 +484,20 @@ function recoveryKm(referenceKm: number, holdsTest: boolean): number {
 }
 
 function recoveryLimits(
-  startsAt: string,
-  endsAt: string,
+  index: number,
+  startOf: WeekStart,
   reference: Reference,
   dataFor: (index: number) => WeekData,
   referenceHardSets: number | null,
   holdsTest: boolean
-): NonNullable<PeriodizationContext["recoveryWeek"]> {
+): RecoveryWeek {
   const { running, strength } = RECOVERY_CYCLE;
   const referenceKm = reference.runningKm !== null && reference.runningKm > 0 ? reference.runningKm : null;
   const roomForTest = referenceKm !== null && recoveryKm(referenceKm, holdsTest) > recoveryKm(referenceKm, false);
-  const longest = Math.max(0, ...reference.weeks.map((index) => dataFor(index).longestRunKm));
+  const longest = Math.max(0, ...reference.weeks.map((week) => dataFor(week).longestRunKm));
   return {
-    startsAt,
-    endsAt,
+    startsAt: new Date(startOf(index)).toISOString(),
+    endsAt: new Date(startOf(index + 1)).toISOString(),
     referenceWeeklyKm: referenceKm,
     weeklyKmCap: referenceKm === null ? null : round1(recoveryKm(referenceKm, holdsTest)),
     targetWeeklyKm:

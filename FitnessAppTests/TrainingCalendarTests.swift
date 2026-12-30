@@ -115,6 +115,17 @@ final class TrainingCalendarTests: XCTestCase {
         XCTAssertEqual(words.distance(of: nothingRunYet.weeks[0])?.text, "0 of 12 km")
     }
 
+    /// A training week starts on Monday, also where the calendar starts on Sunday.
+    func testTheNameOfAWeekDoesNotDependOnTheFirstDayOfTheCalendar() {
+        for firstWeekday in [1, 2, 7] {
+            calendar.firstWeekday = firstWeekday
+            func name(_ month: Int, _ day: Int) -> String? {
+                relativeWeekName(date(month == 12 ? 2026 : 2027, month, day), today: date(2027, 1, 3, hour: 20), calendar: calendar)
+            }
+            XCTAssertEqual([name(12, 14), name(12, 21), name(12, 28), name(1, 4), name(1, 11)], [nil, "Last week", "This week", "Next week", nil], "\(firstWeekday)")
+        }
+    }
+
     func testAMonthIsSixWholeWeeks() {
         let training = make([session("First", on: -20, status: .completed)], race: RaceGoal(name: "5K", raceDate: date(2027, 4, 11, hour: 9)))
         XCTAssertEqual(training.months, [date(2026, 11, 1), date(2026, 12, 1), date(2027, 1, 1), date(2027, 2, 1), date(2027, 3, 1), date(2027, 4, 1)])
@@ -271,13 +282,12 @@ final class TrainingCalendarTests: XCTestCase {
         XCTAssertEqual(make(normalWeeks(), runs: [run(nil, on: 30, km: 7, minutes: 45, rpe: 10)]).day(today).intensity?.level, 5)
     }
 
-    func testWhatTheScoreMeans() {
+    func testTheScoreOfADayIsReadAloudWithIt() {
         let ran = session("Easy Run", on: 30, status: .completed, km: 6, minutes: 40, rpe: 6)
         let missed = session("Core", on: 29, status: .missed, minutes: 90, rpe: 6)
         let words = CalendarWords(training: make(normalWeeks() + [ran, missed]))
-        XCTAssertEqual(words.training.day(today).intensity.map(words.meaning(of:)), "a normal day for you")
-        XCTAssertEqual(words.training.day(date(2026, 12, 29)).intensity.map(words.meaning(of:)), "missed")
         XCTAssertTrue(words.spokenText(words.training.day(today)).hasSuffix("Easy Run, done. Intensity 3 of 5"))
+        XCTAssertTrue(words.spokenText(words.training.day(date(2026, 12, 29))).hasSuffix("Core, missed. Intensity 5 of 5"))
     }
 
     // MARK: The top of the month
@@ -295,36 +305,6 @@ final class TrainingCalendarTests: XCTestCase {
         // Nothing for an empty month: the text under its days says so already.
         XCTAssertEqual(words.summary(ofMonth: date(2027, 2, 1)), "")
         XCTAssertEqual(words.summary(ofMonth: date(2026, 11, 1)), "")
-    }
-
-    func testTheCountdownToTheNextTimedFiveK() {
-        let goal = RaceGoal(name: "5K", raceDate: date(2028, 12, 23), distanceKm: 5, goalSeconds: 1_050, currentSeconds: 1_725, createdAt: date(2026, 12, 23))
-        func countdown(_ sessions: [WorkoutSession] = [], blockStart: Date, race: RaceGoal?) -> String? {
-            CalendarWords(training: make(sessions, race: race, planStart: today)).countdown(blockStart: blockStart, longRunDay: .saturday)
-        }
-        // The fourth week of the block runs from 14 to 20 January, and the long run is on Saturday.
-        let block = date(2026, 12, 24, hour: 15)
-        XCTAssertEqual(countdown(blockStart: block, race: goal), "17 days to your first timed 5K")
-
-        // Once the coach has planned it, the plan knows best.
-        func test(on day: Int, _ status: SessionStatus = .planned) -> WorkoutSession { session("5K test", on: day, status: status, km: 8, kind: .tempo) }
-        XCTAssertEqual(countdown([test(on: 33)], blockStart: block, race: goal), "3 days to your first timed 5K")
-        XCTAssertEqual(countdown([test(on: 31)], blockStart: block, race: goal), "Tomorrow: your first timed 5K")
-        XCTAssertEqual(countdown([test(on: 30)], blockStart: block, race: goal), "Today: your first timed 5K")
-        // Its week is planned without one: then it is a week later.
-        XCTAssertEqual(countdown(blockStart: date(2026, 12, 9), race: goal), "10 days to your first timed 5K")
-
-        // Measured on 19 December: the next one ends the block of twelve weeks.
-        goal.currentMeasuredAt = date(2026, 12, 19)
-        XCTAssertEqual(countdown([test(on: 19, .completed)], blockStart: date(2026, 11, 28), race: goal), "45 days to your next timed 5K")
-
-        // Any other race has its own day.
-        let trail = RaceGoal(name: "Trail 50", raceDate: date(2027, 4, 11, hour: 9), distanceKm: 50)
-        XCTAssertEqual(countdown(blockStart: block, race: trail), "102 days to Trail 50")
-        trail.raceDate = date(2026, 12, 1)
-        XCTAssertNil(countdown(blockStart: block, race: trail), "It is behind you")
-        XCTAssertNil(countdown(blockStart: block, race: nil))
-        XCTAssertNil(CalendarWords(training: make([], race: goal)).countdown(blockStart: block, longRunDay: .saturday), "Without a plan nothing is certain")
     }
 
     // MARK: Fixtures

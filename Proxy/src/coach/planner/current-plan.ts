@@ -7,6 +7,7 @@ import { NORMAL_READINESS_STATES, readinessStateAt } from "./readiness-state";
 import { describeSteps } from "./run-steps";
 import { computeSpeedBlock, daysSinceTest, isSpeedGoal, isTimedRun, speedFocusAt, speedFocusText } from "./speed-goal";
 import { computeSeason, daysBetween, postRaceDaysFor, seasonPhaseText } from "./season";
+import { PLAN_WEEK_OFFSET, planWeekOf, trainingWeekAt } from "./training-weeks";
 import type {
   CoachContext,
   CoachRequest,
@@ -77,6 +78,7 @@ export function currentPlanFromRequest(request: CoachRequest): Pick<CurrentPlanC
             exercise: exercise.exercise,
             sets: exercise.sets,
             target: exercise.exercise === "plank" ? exercise.targetSeconds : exercise.targetReps,
+            ...restOf(exercise),
             effort: exercise.plannedEffortLabel ?? null,
             stimulus: exercise.plannedEffortStimulus ?? null
           }))
@@ -87,6 +89,8 @@ export function currentPlanFromRequest(request: CoachRequest): Pick<CurrentPlanC
   strengthSessions.sort((a, b) => a.dayOffset - b.dayOffset);
   return { runs, strengthSessions };
 }
+
+const restOf = ({ restSeconds }: { restSeconds?: number }) => (restSeconds !== undefined && restSeconds > 0 ? { restSeconds } : {});
 
 /**
  * Runs the app's plan has for today (offset 0, locked) and that are not done
@@ -123,6 +127,7 @@ function planRunFromStored(run: RunningWeek["sessions"][number], dayOffset: numb
 }
 
 export type StoredPlan = {
+  planBlockId?: string;
   generatedAt: string;
   weekStart: string;
   runningWeek?: RunningWeek;
@@ -154,6 +159,7 @@ export function currentPlanFromStoredPlan(plan: StoredPlan, weekStart: string): 
           exercise: exercise.exercise,
           sets: exercise.sets,
           target: exercise.exercise === "plank" ? exercise.seconds : exercise.reps,
+          ...restOf(exercise),
           effort: exercise.plannedEffort?.label ?? null,
           stimulus: exercise.plannedEffort?.stimulus ?? null
         }))
@@ -188,11 +194,27 @@ export function buildCurrentPlanContext(
 }
 
 /**
+ * The context as a planner reads it. The pipeline has the last word on keeping
+ * the plan (the week's own limits can call for a change as well), so the plan
+ * made earlier says the same.
+ */
+export function contextForPlanner(
+  context: CoachContext,
+  continuity: Pick<CurrentPlanContext, "keepUnlessChanged" | "changeSignals"> | null | undefined
+): CoachContext {
+  if (!context.currentPlan || !continuity) return context;
+  const { keepUnlessChanged, changeSignals } = continuity;
+  return { ...context, currentPlan: { ...context.currentPlan, keepUnlessChanged, changeSignals } };
+}
+
+/**
  * Swap in a newer plan from the auto-plan store (the app may not have applied
- * it yet), with its runs for today.
+ * it yet), with its runs for today. One that was made for the plan block
+ * before this one is no plan to keep.
  */
 export function withStoredCurrentPlan(context: CoachContext, request: CoachRequest, stored: StoredPlan | null | undefined, now: Date): CoachContext {
   if (!stored || !Number.isFinite(Date.parse(stored.generatedAt))) return context;
+  if (request.planBlockId && stored.planBlockId && request.planBlockId !== stored.planBlockId) return context;
   const appPlanAt = Date.parse(request.currentPlanGeneratedAt ?? "");
   if (Number.isFinite(appPlanAt) && appPlanAt >= Date.parse(stored.generatedAt)) return context;
   const plan = currentPlanFromStoredPlan(stored, request.weekStart);
@@ -308,16 +330,20 @@ export function planChangeSignals(
     signals.push("Readiness changed from recovery needed to overreaching.");
   }
 
+  // From Friday on a plan belongs to the next training week (training-weeks.ts), so that is the night a
+  // recovery week makes it lighter, and the night the week after it builds again.
   const periodization = base.periodization;
   const blockStart = Date.parse(request.planBlockStartedAt ?? "");
-  if (periodization?.blockWeek && Number.isFinite(blockStart) && since >= blockStart) {
-    const sinceWeek = Math.floor(Math.max(0, Math.round((since - blockStart) / DAY_MS)) / 7) + 1;
-    if (sinceWeek !== periodization.blockWeek) {
-      // Only a planned recovery week ends: the post-race weeks or a low-volume week are no recovery week.
-      const previousWeek = periodization.blockWeek - 1;
-      const lastWeek = periodization.recentWeeks.find((week) => week.blockWeek === previousWeek);
-      if (periodization.recoveryWeekDue) signals.push(`A planned recovery week starts (block week ${periodization.blockWeek}).`);
-      else if (lastWeek?.plannedRecovery) signals.push("The recovery week is over.");
+  const madeOn = trainingWeekAt(request, planMidnight(since, weekStart));
+  const today = trainingWeekAt(request, weekStart);
+  if (periodization?.blockWeek && madeOn && today && since >= blockStart) {
+    const planWeek = planWeekOf(today);
+    if (planWeek !== planWeekOf(madeOn)) {
+      const wasRecovery = planWeek === periodization.blockWeek
+        ? periodization.recentWeeks.find((week) => week.blockWeek === planWeek - 1)?.plannedRecovery === true
+        : periodization.recoveryWeekDue;
+      if (periodization.recoveryWeeks.some((week) => week.dayOffsets?.includes(PLAN_WEEK_OFFSET))) signals.push(`The plan now belongs to a planned recovery week (block week ${planWeek}).`);
+      else if (wasRecovery) signals.push("The recovery week is over for this plan: the coming days build again.");
     }
   }
 
@@ -333,15 +359,15 @@ export function planChangeSignals(
     // window, general preparation needs a quality run and the weekly-km
     // floor), so the plan made in the old phase may change.
     if (Number.isFinite(since)) {
-      const planDay = new Date(weekStart + Math.floor((since - weekStart) / DAY_MS) * DAY_MS).toISOString();
+      const planDay = new Date(planMidnight(since, weekStart)).toISOString();
       const then = computeSeason(raceGoal, planDay).phase;
       const current = computeSeason(raceGoal, request.weekStart).phase;
       if (then !== current) {
         signals.push(`The season moved from ${seasonPhaseText(then)} to ${seasonPhaseText(current)} since the plan was made.`);
       }
       // A speed goal's 12-week block asks for other quality work in each part.
-      const focusThen = speedFocusAt(request.planBlockStartedAt, planDay);
-      const focusNow = speedFocusAt(request.planBlockStartedAt, request.weekStart);
+      const focusThen = speedFocusAt(request, planDay);
+      const focusNow = speedFocusAt(request, request.weekStart);
       if (isSpeedGoal(raceGoal.distanceKm) && current === "general_preparation" && focusThen && focusNow && focusThen.focus !== focusNow.focus) {
         signals.push(`The 5K training block moved from ${speedFocusText(focusThen.focus)} to ${speedFocusText(focusNow.focus)} since the plan was made.`);
       }
@@ -365,6 +391,11 @@ export function planChangeSignals(
     signals.push("Running days changed.");
   }
   return [...new Set(signals)];
+}
+
+/** Local midnight of the day the plan was made. */
+function planMidnight(since: number, weekStart: number): number {
+  return weekStart + Math.floor((since - weekStart) / DAY_MS) * DAY_MS;
 }
 
 /**

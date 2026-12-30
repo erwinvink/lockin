@@ -1,0 +1,6 @@
+interface:
+  display_name: "Season coach"
+  short_description: "Plan the next half year of running and strength"
+  default_prompt: "Use $season-coach-planner to plan my next 26 weeks of running, pull-ups, push-ups and plank."
+policy:
+  allow_implicit_invocation: true

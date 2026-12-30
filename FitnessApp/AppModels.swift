@@ -388,6 +388,8 @@ final class UserProfile {
     /// Set by "Start a new plan". Nil on profiles from before that existed,
     /// which read as their creation date (see `planBlockStartedAt`).
     var planBlockStartedAtRaw: Date? = nil
+    /// The half year the coach wrote (`SeasonPlan`) as JSON; nil when there is none.
+    var seasonData: Data? = nil
 
     init(
         id: UUID = UUID(),
@@ -447,6 +449,10 @@ final class UserProfile {
         get { planBlockStartedAtRaw ?? createdAt }
         set { planBlockStartedAtRaw = newValue }
     }
+
+    /// Which plan block this is. The server gives it back with every plan it
+    /// makes, so one that was made for the plan before never counts for this one.
+    var planBlockId: String { String(Int(planBlockStartedAt.timeIntervalSince1970)) }
 
     var trainingDays: Set<TrainingWeekday> {
         get {

@@ -496,7 +496,7 @@ function recoveryWeekContext(): CoachContext {
     lastUnloadingWeek: null,
     recoveryWeekDue: true,
     recoveryWeekReason: "3 loading weeks since the block start: block week 4 is a planned recovery week (3:1).",
-    recoveryWeek: {
+    recoveryWeeks: [{
       startsAt: WEEK_START,
       endsAt: "2026-05-18T00:00:00Z",
       referenceWeeklyKm: 45,
@@ -508,7 +508,7 @@ function recoveryWeekContext(): CoachContext {
       hardStrengthSetCap: 8,
       maxHardStrengthSessions: 1,
       maxGoalSetsPerExercise: 3
-    },
+    }],
     recentWeeks: []
   };
   return context;

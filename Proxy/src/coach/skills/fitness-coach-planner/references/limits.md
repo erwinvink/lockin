@@ -1,6 +1,6 @@
 # Strength limits
 
-For planning without Lockin's computed data. When the request holds `strengthGuardrails`, those values win: they are these rules, worked out for the athlete.
+For planning without Groove's computed data. When the request holds `strengthGuardrails`, those values win: they are these rules, worked out for the athlete.
 
 "Best" is the best strict set at the current level: the latest test or baseline, plus results since then.
 
@@ -21,7 +21,7 @@ For planning without Lockin's computed data. When the request holds `strengthGua
 - Normally at least 3 strength sessions when 3 days are free, with each goal exercise as useful work in at least 2 sessions.
 - At most 2 hard sessions beside running, 3 without, and never on more than 2 consecutive days.
 - One day a week without running or strength.
-- No hard strength on a long, tempo, interval, hill or race day. Nothing very hard and no test on the day before a long run or race.
+- No hard strength on a long, tempo, interval, hill or race day. Nothing very hard and no test on the day before a long run or race, and nothing hard on the day before a timed 5K or time trial.
 - After 2 or more missed sessions in 14 days, plan one session fewer.
 
 ## Tests
@@ -35,7 +35,7 @@ A test is one all-out strict set, after a warm-up, on fresh legs, with 3-5 minut
 | 2 of the last 5 sessions done as planned but 2 or more RPE above plan | Hold the exercises involved; the others go on |
 | The same plus a second sign within 14 days: a result below an earlier clean target, 3 of the last 5 above plan, or 2 of the last 5 felt weak | 3-7 days: hold or one step back, one set fewer per block, at most 70% of the usual hard sets, no tests |
 | Pain 4 or more, or very weak feedback, in the last 7 days | No hard work or tests; leave out what hurts |
-| Recovery week, after three loading weeks | At most 60% of the usual hard sets, 1 hard session, 2-3 sets per goal exercise, no higher targets; a due test only on the last 2 days |
+| Recovery week, Monday to Sunday, after three loading weeks | At most 60% of the usual hard sets, 1 hard session, 2-3 sets per goal exercise, no higher targets; a due test only on the last 2 days |
 | Last 10 days before a race | Light, at most 1 hard session, 2-3 sets; nothing hard in the last 4 days |
 | Days 1-2 after a race | Light or medium |
 | Days 3-7 after a race | At most hard |

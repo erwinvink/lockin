@@ -2,13 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { runCombinedWeekPipeline, type RunningPlannerGuidance } from "../plan-pipeline";
 import { buildCoachContext } from "./build-coach-context";
-import { continuityState, keepRunningContinuity, startsFreshPlan, strengthContinuityNotes, withoutCurrentPlan, withStoredCurrentPlan } from "./current-plan";
+import { contextForPlanner, continuityState, currentPlanFromStoredPlan, keepRunningContinuity, startsFreshPlan, strengthContinuityNotes, withoutCurrentPlan, withStoredCurrentPlan } from "./current-plan";
 import type { CoachRequest, PlannedSession, RunKind, RunningWeek, RunSummary, TrainingLog, WeeklyPlan } from "./types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const WEEK_START = "2026-05-12T00:00:00.000Z"; // a Tuesday; the plan was made last night
 const NOW = new Date("2026-05-12T01:30:00.000Z");
 const GENERATED_AT = "2026-05-11T01:30:00.000Z";
+/** A plan from before Monday 11 May, when a new training week started. */
 
 function at(dayOffset: number, hour = 0): string {
   return new Date(Date.parse(WEEK_START) + dayOffset * DAY_MS + hour * 60 * 60 * 1000).toISOString();
@@ -121,6 +122,31 @@ test("the planned future sessions reach the context as the current plan", () => 
   assert.equal(plan.generatedAt, GENERATED_AT);
   assert.deepEqual(plan.changeSignals, []);
   assert.equal(plan.keepUnlessChanged, true);
+});
+
+test("the rests of the goal sets come along when they are known, so a block of shorter rests has a starting point", () => {
+  const rested = request();
+  rested.plannedSessions = rested.plannedSessions.map((session) => ({ ...session, exercises: session.exercises?.map((exercise) => ({ ...exercise, restSeconds: 120 })) }));
+  const fromApp = buildCoachContext(rested, NOW).currentPlan!;
+  assert.deepEqual(fromApp.strengthSessions[0].goalWork, [{ exercise: "pullUp", sets: 4, target: 7, restSeconds: 120, effort: "hard", stimulus: "strength" }]);
+
+  const effort = { label: "medium", targetRPE: 6, repsInReserve: 4, stimulus: "strength", reason: "Steady." } as const;
+  const pull = { exercise: "pullUp", sets: 4, reps: 7, seconds: 0, restSeconds: 90, intensity: "Medium", plannedEffort: effort } as const;
+  const session = { dayOffset: 2, title: "Pull", focus: "pull", durationMinutes: 30, intensity: "Medium", plannedEffort: effort, rationale: "", exercises: [pull], loggingFieldsRequired: ["pullUps"] } as const;
+  const stored = currentPlanFromStoredPlan(
+    { generatedAt: GENERATED_AT, weekStart: rested.weekStart, strengthWeek: { summary: "", contextState: "calibrate", safetyFlags: [], sessions: [session] } as unknown as WeeklyPlan },
+    rested.weekStart
+  );
+  assert.deepEqual(stored.strengthSessions[0].goalWork, [{ exercise: "pullUp", sets: 4, target: 7, restSeconds: 90, effort: "medium", stimulus: "strength" }]);
+});
+
+test("a planner reads one answer on keeping the plan, also when the week's own limits call for a change", () => {
+  const context = buildCoachContext(request(), NOW);
+  assert.equal(context.currentPlan!.keepUnlessChanged, true);
+  const seen = contextForPlanner(context, { keepUnlessChanged: false, changeSignals: ["The planned week has no tempo run."] }).currentPlan!;
+  assert.deepEqual([seen.keepUnlessChanged, seen.changeSignals], [false, ["The planned week has no tempo run."]]);
+  assert.deepEqual([seen.runs, seen.rule], [context.currentPlan!.runs, context.currentPlan!.rule]);
+  assert.equal(contextForPlanner(context, null), context);
 });
 
 test("new logs, misses, runs off plan, and readiness changes since the plan are change signals", () => {
@@ -240,11 +266,18 @@ test("the race window and a recovery week starting are change signals", () => {
   const nearRace = request({ running: { ...request().running!, raceGoal: { ...request().running!.raceGoal, raceDate: "2026-05-30T00:00:00Z" } } });
   assert.deepEqual(buildCoachContext(nearRace, NOW).currentPlan?.changeSignals, ["Race window: 18 days to the race, so the limits move day by day."]);
 
-  // Block start three weeks ago today: block week 4 starts today and is a recovery week.
-  const recovery = request({ planBlockStartedAt: new Date(Date.parse(WEEK_START) - 21 * DAY_MS).toISOString() });
-  const context = buildCoachContext(recovery, NOW);
-  assert.equal(context.periodization?.recoveryWeekDue, true);
-  assert.deepEqual(context.currentPlan?.changeSignals, ["A planned recovery week starts (block week 4)."]);
+  // Block week 4 is the recovery week. From Friday on a plan belongs to the week after its own, so the plan of Friday
+  // night (made on Friday 8 May, for the days from Saturday) is the first one that is an easier plan.
+  const friday = "2026-05-08T00:00:00.000Z";
+  const recovery = request({ weekStart: friday, planBlockStartedAt: "2026-04-20T00:00:00.000Z", currentPlanGeneratedAt: "2026-05-07T01:30:00.000Z" });
+  const now = new Date("2026-05-08T01:30:00.000Z");
+  const context = buildCoachContext(recovery, now);
+  assert.equal(context.periodization?.recoveryWeekDue, false, "today is still week 3");
+  assert.deepEqual(context.periodization?.recoveryWeeks[0].dayOffsets, [3, 4, 5, 6]);
+  assert.deepEqual(context.currentPlan?.changeSignals, ["The plan now belongs to a planned recovery week (block week 4)."]);
+  const saturday = { ...recovery, weekStart: "2026-05-09T00:00:00.000Z", currentPlanGeneratedAt: "2026-05-08T01:30:00.000Z" };
+  const saturdaySignals = buildCoachContext(saturday, new Date("2026-05-09T01:30:00.000Z")).currentPlan?.changeSignals ?? [];
+  assert.ok(!saturdaySignals.some((signal) => /recovery week/.test(signal)), "the plan of Friday was made for it");
 });
 
 test("a timed 5K that is due and missing from the plan is a change signal", () => {
@@ -289,26 +322,32 @@ test("the app's own plan says whether the timed 5K is today, also when a newer p
 });
 
 // Final review item 7: "The recovery week is over." fired after any lighter
-// week, such as the post-race weeks. It now follows a planned recovery week only.
+// week, such as the post-race weeks. It now follows a planned recovery week only,
+// on the Friday from which a plan belongs to the week after it.
 test("the recovery week is over only after a planned recovery week, not after the post-race weeks", () => {
-  // Day 15 after a 54 km race; block week 3 starts today, block week 2 held post-race days 8-14.
-  const afterPostRace = buildCoachContext({ ...lastWindowDayRequest(), planBlockStartedAt: new Date(Date.parse(WEEK_START) - 14 * DAY_MS).toISOString() }, NOW);
-  assert.equal(afterPostRace.periodization?.lastUnloadingWeek?.blockWeek, 2);
-  assert.equal(afterPostRace.periodization?.lastUnloadingWeek?.classification, "taper_or_race");
-  const postRaceSignals = afterPostRace.currentPlan?.changeSignals ?? [];
-  assert.ok(!postRaceSignals.includes("The recovery week is over."), JSON.stringify(postRaceSignals));
+  const friday = "2026-05-08T00:00:00.000Z";
+  const now = new Date("2026-05-08T01:30:00.000Z");
+  const thursdaysPlan = { weekStart: friday, currentPlanGeneratedAt: "2026-05-07T01:30:00.000Z" };
+  const runsSoFar = (runs: RunSummary[]) => runs.filter((run) => Date.parse(run.completedAt) < Date.parse(friday));
+  const over = "The recovery week is over for this plan: the coming days build again.";
 
-  // Eight steady weeks; block week 5 starts today and block week 4 was the planned recovery week (3:1), run lighter.
-  const weekStart = Date.parse(WEEK_START);
-  const eightWeeks = [...steadyRuns(), ...steadyRuns().map((run) => ({ ...run, completedAt: new Date(Date.parse(run.completedAt) - 28 * DAY_MS).toISOString() }))]
-    .map((run) => (Date.parse(run.completedAt) >= weekStart - 7 * DAY_MS ? { ...run, distanceKm: Math.round(run.distanceKm * 0.6) } : run));
-  const afterRecovery = buildCoachContext(request({
-    planBlockStartedAt: new Date(weekStart - 28 * DAY_MS).toISOString(),
-    running: { ...request().running!, recentRuns: eightWeeks }
-  }), NOW);
-  assert.equal(afterRecovery.periodization?.recoveryWeekDue, false);
-  assert.equal(afterRecovery.periodization?.lastUnloadingWeek?.blockWeek, 4);
-  assert.ok(afterRecovery.currentPlan?.changeSignals.includes("The recovery week is over."), JSON.stringify(afterRecovery.currentPlan?.changeSignals));
+  // Day 11 after a 54 km race, in block week 2: post-race days 7-13.
+  const running = { ...lastWindowDayRequest().running!, recentRuns: runsSoFar(steadyRuns()) };
+  const afterPostRace = buildCoachContext(request({ ...thursdaysPlan, running, planBlockStartedAt: "2026-04-27T00:00:00.000Z" }), now);
+  assert.equal(afterPostRace.periodization?.blockWeek, 2);
+  assert.equal(afterPostRace.periodization?.recoveryWeekDue, false);
+  const postRaceSignals = afterPostRace.currentPlan?.changeSignals ?? [];
+  assert.ok(!postRaceSignals.includes(over), JSON.stringify(postRaceSignals));
+
+  // Eight steady weeks; block week 4 (4-10 May) is the planned recovery week (3:1).
+  const eightWeeks = runsSoFar([...steadyRuns(), ...steadyRuns().map((run) => ({ ...run, completedAt: new Date(Date.parse(run.completedAt) - 28 * DAY_MS).toISOString() }))]);
+  const recovery = request({ ...thursdaysPlan, planBlockStartedAt: "2026-04-13T00:00:00.000Z", running: { ...request().running!, recentRuns: eightWeeks } });
+  const lastDays = buildCoachContext(recovery, now);
+  assert.equal(lastDays.periodization?.recoveryWeekDue, true, "today is still in it");
+  assert.deepEqual(lastDays.periodization?.recoveryWeeks[0].dayOffsets, [1, 2]);
+  assert.ok(lastDays.currentPlan?.changeSignals.includes(over), JSON.stringify(lastDays.currentPlan?.changeSignals));
+  const thursday = buildCoachContext({ ...recovery, weekStart: "2026-05-07T00:00:00.000Z", currentPlanGeneratedAt: "2026-05-06T01:30:00.000Z" }, new Date("2026-05-07T01:30:00.000Z"));
+  assert.ok(!thursday.currentPlan?.changeSignals.includes(over), "Thursday's plan still belongs to the recovery week");
 });
 
 test("the race-window signal lasts as long as the race's post-race rules", () => {
@@ -479,6 +518,13 @@ test("a newer plan from the auto-plan store replaces the app's older planned ses
   assert.deepEqual(swapped.currentPlan?.runs.map((r) => [r.dayOffset, r.kind, r.distanceKm]), [[1, "easy", 9], [5, "long", 21]]);
   const older = withStoredCurrentPlan(context, req, { ...stored, generatedAt: "2026-05-10T20:00:00.000Z" }, NOW);
   assert.equal(older.currentPlan?.source, "app", "the app's own plan is newer");
+
+  // "Start a new plan" did not get through, so the night still planned for the one before it.
+  const source = (asked?: string, made?: string) =>
+    withStoredCurrentPlan(context, { ...req, planBlockId: asked }, { ...stored, planBlockId: made }, NOW).currentPlan?.source;
+  assert.equal(source("new", "old"), "app");
+  assert.equal(source("new", "new"), "auto_plan");
+  assert.deepEqual([source("new", undefined), source(undefined, "old")], ["auto_plan", "auto_plan"], "an older app or plan does not say");
 });
 
 test("the coach sees what each planned run holds, from the app and from the stored plan", () => {

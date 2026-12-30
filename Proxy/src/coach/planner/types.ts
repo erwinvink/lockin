@@ -61,6 +61,12 @@ export type CoachRequest = {
   plannedSessions: PlannedSession[];
   /** Local midnight the current plan block began (ISO-8601); optional for old clients. */
   planBlockStartedAt?: string;
+  /**
+   * Which plan block this is, in the app's own words (newer apps). The plan
+   * that is made carries it back, so the app never takes in one that was made
+   * for the block before.
+   */
+  planBlockId?: string;
   /** When the plan whose future sessions are in plannedSessions was generated (newer apps). */
   currentPlanGeneratedAt?: string;
   running?: RunningRequest;
@@ -119,6 +125,8 @@ export type PlannedExercisePrescription = {
   sets: number;
   targetReps: number;
   targetSeconds: number;
+  /** Rest between the sets (newer apps). */
+  restSeconds?: number;
   plannedEffortLabel?: EffortLabel;
   plannedEffortStimulus?: EffortStimulus;
 };
@@ -366,7 +374,7 @@ export type CurrentPlanStrengthSession = {
   title: string;
   focus: SessionFocus;
   hardestEffort: EffortLabel | null;
-  goalWork: Array<{ exercise: string; sets: number; target: number; effort: string | null; stimulus: string | null }>;
+  goalWork: Array<{ exercise: string; sets: number; target: number; restSeconds?: number; effort: string | null; stimulus: string | null }>;
 };
 
 export type CurrentPlanContext = {
@@ -412,26 +420,44 @@ export type PeriodizationContext = {
    * cap. Absent in hand-built contexts (no reference).
    */
   lastLoadingWeekHardSets?: number | null;
-  /** The limits of this recovery week, when one is due. */
-  recoveryWeek: {
-    startsAt: string;
-    endsAt: string;
-    /** Average weekly km of the four block weeks before this one. */
-    referenceWeeklyKm: number | null;
-    weeklyKmCap: number | null;
-    targetWeeklyKm: { low: number; high: number } | null;
-    /** The km were raised above 75% so that the timed 5K of this week fits. */
-    roomForTest?: true;
-    longRunCapKm: number | null;
-    maxQualityRuns: number;
-    /** Hard strength sets prescribed in the last loading week. */
-    referenceHardStrengthSets: number | null;
-    hardStrengthSetCap: number | null;
-    maxHardStrengthSessions: number;
-    maxGoalSetsPerExercise: number;
-  } | null;
+  /**
+   * The recovery weeks that today or the planned days are in, the earliest
+   * first: none or one, and two when this one was trained through and the next
+   * one is light as well. The limits of each hold on its own days only.
+   */
+  recoveryWeeks: RecoveryWeek[];
   recentWeeks: BlockWeekSummary[];
 };
+
+/** One planned recovery week with its limits. */
+export type RecoveryWeek = {
+  startsAt: string;
+  endsAt: string;
+  /** Why it is one, for the planners (recoveryWeekReason when it is this week). */
+  reason?: string;
+  /** The planned offsets (1-6) inside it; none on its last day. Absent in hand-built contexts: all of them. */
+  dayOffsets?: number[];
+  /** What it already holds, when it is this week. */
+  done?: RecoveryWeekDone;
+  /** Average weekly km of the four block weeks before this one. */
+  referenceWeeklyKm: number | null;
+  weeklyKmCap: number | null;
+  targetWeeklyKm: { low: number; high: number } | null;
+  /** The km were raised above 75% so that the timed 5K of this week fits. */
+  roomForTest?: true;
+  /** Its timed 5K lies after the planned days, which leave room for it. */
+  testBeyondPlan?: true;
+  longRunCapKm: number | null;
+  maxQualityRuns: number;
+  /** Hard strength sets prescribed in the last loading week. */
+  referenceHardStrengthSets: number | null;
+  hardStrengthSetCap: number | null;
+  maxHardStrengthSessions: number;
+  maxGoalSetsPerExercise: number;
+};
+
+/** What a recovery week that is under way already holds: running and quality runs before today, hard strength with today's session. */
+export type RecoveryWeekDone = { runningKm: number; qualityRuns: number; hardStrengthSets: number; hardStrengthSessions: number };
 
 /** Where the planned week sits in the athlete's current plan block. */
 export type PlanBlockContext = {
@@ -449,6 +475,8 @@ export type PlannedGoalTrend = {
   latestWorkingTarget?: number | null;
   latestWorkingSets?: number | null;
   latestWorkingDate?: string | null;
+  /** Absent when the app did not send it. */
+  latestWorkingRestSeconds?: number;
 };
 
 export type RecentGoalPerformance = {

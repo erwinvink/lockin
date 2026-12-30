@@ -1,4 +1,5 @@
 import { GOAL_EXERCISE, GOAL_METRICS, isGoalTest, isHardLabel, METRIC_LABEL, METRIC_PLURAL, type GoalMetric } from "./goal-metrics";
+import { orList } from "./numbers";
 import { NORMAL_READINESS_STATES } from "./readiness-state";
 import { contextSeason, daysBetween, SEASON_LIMITS } from "./season";
 import { isBlocked, type MetricProgression } from "./strength-limits";
@@ -24,8 +25,9 @@ import { freeOffsets, isHardRun, PLANNED_OFFSETS } from "./week-schedule";
  *   test (judged per planned day), and a planned recovery week takes one on
  *   its last 2 days only.
  * - The validator requires the test only when a legal day exists: a training
- *   day that is not a hard-run day, the day before a long run or the race, or
- *   the week's only run-free day (the full rest day). Otherwise it waits.
+ *   day that is not a hard-run day, the day before a long run, a timed 5K or
+ *   the race, or the week's only run-free day (the full rest day). Otherwise it
+ *   waits.
  * - Fresh first: days that follow a hard run, a long run or hard strength are
  *   listed only when the week has no fresher legal day (the reason says so).
  */
@@ -55,7 +57,7 @@ export const ASSESSMENT_PROTOCOL = `Test at the start of the session after a war
 /** The protocol when every day that can take the test follows hard work. */
 export const ASSESSMENT_PROTOCOL_AFTER_HARD_WORK = `Test at the start of the session after a warm-up, as rested as this week allows (keep the day before easy): ${ASSESSMENT_PROTOCOL_TAIL}`;
 
-export type AssessmentRun = { dayOffset: number; kind: string };
+export type AssessmentRun = { dayOffset: number; kind: string; /** A timed 5K or time trial (speed-goal.ts). */ timedRun?: boolean };
 export type AssessmentOptions = {
   /** The fixed running week (combined plans); without it the long-run day from the request counts. */
   runs?: AssessmentRun[];
@@ -146,7 +148,7 @@ export type TestDays = {
 
 /**
  * Days a test may sit on: a training day; not a hard-run day, the day before
- * a long run or the race, or the race day; not a day of the taper phase (the
+ * a long run, a timed 5K or the race, or the race day; not a day of the taper phase (the
  * last 21 days before the race); not post-race days 1-7; not the
  * week's only run-free day (it stays the full rest day); in a recovery week
  * only its last 2 days. Days after hard work (a hard run, a long run, or hard
@@ -158,7 +160,7 @@ export function testDays(context: CoachContext, options: AssessmentOptions = {})
   const longRunDay = context.running?.longRunDayOffset;
   const runs = options.runs ?? (typeof longRunDay === "number" ? [{ dayOffset: longRunDay, kind: "long" }] : []);
   const hardRuns = new Set(runs.filter((run) => isHardRun(run.kind)).map((run) => run.dayOffset));
-  const longRuns = new Set(runs.filter((run) => run.kind === "long").map((run) => run.dayOffset));
+  const freshLegRuns = new Set(runs.filter((run) => run.kind === "long" || run.timedRun).map((run) => run.dayOffset));
   const raceDay = context.running ? daysBetween(context.profile.weekStart, context.running.raceGoal.raceDate) : Number.NaN;
   // With the runs fixed, the week's only run-free day is the full rest day.
   const runFree = freeOffsets(runs.map((run) => run.dayOffset));
@@ -180,7 +182,7 @@ export function testDays(context: CoachContext, options: AssessmentOptions = {})
       else if (rule.source === "recovery_week") recovery = true;
       return false;
     }
-    if (hardRuns.has(offset) || longRuns.has(offset + 1)) return false;
+    if (hardRuns.has(offset) || freshLegRuns.has(offset + 1)) return false;
     if (offset === raceDay || offset + 1 === raceDay) return false;
     return offset !== restDay;
   });
@@ -310,9 +312,4 @@ export function assessmentChangeSignals(context: CoachContext, assessment: Asses
   if (missing.length === 0) return [];
   const which = missing.map((metric) => METRIC_LABEL[metric]).join(" and ");
   return [`A ${which} test is due and the plan made earlier holds none: add it (one max set) and keep the rest.`];
-}
-
-/** "2", "2 or 5", "2, 3 or 5". */
-export function orList(values: number[]): string {
-  return values.length <= 1 ? values.join("") : `${values.slice(0, -1).join(", ")} or ${values[values.length - 1]}`;
 }

@@ -1,6 +1,7 @@
 import { plainExerciseName } from "./exercise-catalog";
 import { EFFORT_ORDER, EFFORT_WORD, effortLabelOf, goalField, goalValue, hardestOf, isGoalTest, isHardLabel, loweredEffort, metricForExercise, type GoalMetric } from "./goal-metrics";
 import { plural } from "./numbers";
+import { recoveryDays, type RecoveryDays } from "./recovery-days";
 import { contextSeason, daysBetween, raceDayOffsetOf, raceNameText, SEASON_LIMITS } from "./season";
 import { ceilingOf, percent, STRENGTH_LIMITS, type MetricProgression } from "./strength-limits";
 import type { CoachContext, EffortLabel, PlannedEffort, WeeklyPlan } from "./types";
@@ -9,7 +10,8 @@ import { PLANNED_OFFSETS } from "./week-schedule";
 /**
  * Strength in a planned recovery week and in the last 10 days before the
  * race. Both disciplines back off together:
- * - Recovery week: hard strength volume cut 40-60% (at most 60% of the hard
+ * - Recovery week, on the planned days inside it (recovery-days.ts), counting
+ *   what it already holds: hard strength volume cut 40-60% (at most 60% of the hard
  *   sets prescribed in the last loading week), at most one hard session, no
  *   tests except on its last 2 days (the athlete is freshest there; a test
  *   there is outside the week's hard limits), no very_hard or max_output
@@ -51,16 +53,27 @@ export const STRENGTH_PHASE_LIMITS = {
   }
 } as const;
 
+export type StrengthRecoveryWeek = {
+  reason: string;
+  /** The planned offsets (1-6) inside it; its rules hold on these days only. */
+  dayOffsets: number[];
+  /** The plan belongs to it, so the plan as a whole is an offload (recovery-days.ts). */
+  leads: boolean;
+  /** "11 January" when it starts after today. */
+  startsOn: string | null;
+  /** Hard sets and hard sessions that still fit on dayOffsets, with what the week already holds taken off. */
+  hardSetCap: number | null;
+  maxHardSessions: number;
+  hardSetsDone: number;
+  referenceHardSets: number | null;
+  maxGoalSets: number;
+  /** Offsets (1-6) on the recovery week's last 2 days, where a goal test is allowed. */
+  testDayOffsets: number[];
+};
+
 export type StrengthPhase = {
-  recoveryWeek: {
-    reason: string;
-    hardSetCap: number | null;
-    referenceHardSets: number | null;
-    maxHardSessions: number;
-    maxGoalSets: number;
-    /** Offsets (1-6) on the recovery week's last 2 days, where a goal test is allowed. */
-    testDayOffsets: number[];
-  } | null;
+  /** The recovery weeks with planned days in them, each with its own limits (recovery-days.ts). */
+  recoveryWeeks: StrengthRecoveryWeek[];
   /** The race's day offset when a planned day (1-6) falls inside its last 10 days. */
   raceTaper: RaceDay | null;
   /**
@@ -93,18 +106,6 @@ export type StrengthSessionRule =
 const NO_RULE: StrengthSessionRule = { light: false, noHard: false, maxGoalSets: null, reason: null, testsAllowed: true, source: null };
 
 export function strengthPhase(context: CoachContext): StrengthPhase {
-  const periodization = context.periodization;
-  const recovery = periodization?.recoveryWeekDue
-    ? {
-        reason: periodization.recoveryWeekReason,
-        hardSetCap: periodization.recoveryWeek?.hardStrengthSetCap ?? null,
-        referenceHardSets: periodization.recoveryWeek?.referenceHardStrengthSets ?? null,
-        maxHardSessions: periodization.recoveryWeek?.maxHardStrengthSessions ?? STRENGTH_PHASE_LIMITS.recovery.maxHardSessions,
-        maxGoalSets: periodization.recoveryWeek?.maxGoalSetsPerExercise ?? STRENGTH_PHASE_LIMITS.recovery.maxGoalSets,
-        testDayOffsets: recoveryTestOffsets(context.profile.weekStart, periodization.recoveryWeek?.endsAt)
-      }
-    : null;
-
   // Both read the race's day offset from the season (null without a readable race).
   const season = contextSeason(context);
   const raceDayOffset = raceDayOffsetOf(season);
@@ -112,10 +113,38 @@ export function strengthPhase(context: CoachContext): StrengthPhase {
   const inTaper = (offset: number) => raceDayOffset !== null && raceDayOffset - offset >= 0 && raceDayOffset - offset <= STRENGTH_PHASE_LIMITS.race.lightWithinDays;
   const afterRace = (offset: number) => raceDayOffset !== null && postRaceDay(offset, raceDayOffset) !== null;
   return {
-    recoveryWeek: recovery,
+    recoveryWeeks: recoveryDays(context).map((days) => recoveryWeekRules(days, context)),
     raceTaper: PLANNED_OFFSETS.some(inTaper) ? raceDay : null,
     postRace: PLANNED_OFFSETS.some(afterRace) ? raceDay : null
   };
+}
+
+function recoveryWeekRules({ limits: week, reason, dayOffsets, leads, startsOn }: RecoveryDays, context: CoachContext): StrengthRecoveryWeek {
+  const { recovery } = STRENGTH_PHASE_LIMITS;
+  const hardSetsDone = week?.done?.hardStrengthSets ?? 0;
+  const left = (limit: number, done: number) => Math.max(0, limit - done);
+  return {
+    reason,
+    dayOffsets,
+    leads,
+    startsOn,
+    hardSetCap: typeof week?.hardStrengthSetCap === "number" ? left(week.hardStrengthSetCap, hardSetsDone) : null,
+    maxHardSessions: left(week?.maxHardStrengthSessions ?? recovery.maxHardSessions, week?.done?.hardStrengthSessions ?? 0),
+    hardSetsDone,
+    referenceHardSets: week?.referenceHardStrengthSets ?? null,
+    maxGoalSets: week?.maxGoalSetsPerExercise ?? recovery.maxGoalSets,
+    testDayOffsets: recoveryTestOffsets(context.profile.weekStart, week?.endsAt).filter((offset) => dayOffsets.includes(offset))
+  };
+}
+
+/** The recovery week a planned day is in. */
+export function recoveryWeekOf(phase: StrengthPhase, dayOffset: unknown): StrengthRecoveryWeek | undefined {
+  return phase.recoveryWeeks.find((week) => week.dayOffsets.some((offset) => offset === dayOffset));
+}
+
+/** The recovery week the plan as a whole belongs to. */
+export function leadingRecoveryWeek(phase: StrengthPhase): StrengthRecoveryWeek | undefined {
+  return phase.recoveryWeeks.find((week) => week.leads);
 }
 
 /** The planned day's post-race day while the post-race rule applies (1-7), else null. */
@@ -142,25 +171,44 @@ function recoveryTestOffsets(weekStart: string, endsAt: string | undefined): num
   return PLANNED_OFFSETS.filter((offset) => offset <= lastDay && offset > lastDay - STRENGTH_PHASE_LIMITS.recovery.testDays);
 }
 
+/** The plan as a whole is lighter: it belongs to a recovery week, or reaches the race taper. */
 export function strengthPhaseActive(phase: StrengthPhase): boolean {
-  return phase.recoveryWeek !== null || phase.raceTaper !== null;
+  return leadingRecoveryWeek(phase) !== undefined || phase.raceTaper !== null;
 }
 
-/** Any per-day effort rule this week: a recovery week, the race taper, or post-race days. */
+/** Any per-day effort rule in this plan: days in a recovery week, the race taper, or post-race days. */
 export function hasStrengthDayRules(phase: StrengthPhase): boolean {
-  return strengthPhaseActive(phase) || phase.postRace !== null;
+  return phase.recoveryWeeks.length > 0 || phase.raceTaper !== null || phase.postRace !== null;
+}
+
+/** A recovery week's day in a plan that belongs to a normal week: its targets hold, and nothing the normal week asks for has to be on it. */
+export function isEasierDay(phase: StrengthPhase, dayOffset: unknown): boolean {
+  return leadingRecoveryWeek(phase) === undefined && recoveryWeekOf(phase, dayOffset) !== undefined;
+}
+
+/** Every planned day is in a recovery week: in this one, the next one, or some in each. */
+export function everyDayIsLight(phase: StrengthPhase): boolean {
+  return phase.recoveryWeeks.reduce((sum, week) => sum + week.dayOffsets.length, 0) === PLANNED_OFFSETS.length;
+}
+
+/** One recovery week holds every planned day: its limits are the limits of the whole plan. */
+export function recoveryFillsPlan(phase: StrengthPhase): boolean {
+  return phase.recoveryWeeks.some((week) => week.dayOffsets.length === PLANNED_OFFSETS.length);
 }
 
 /**
  * The week's lighter strength phase as one plain clause (sentence start, no
  * closing stop), or null in a week without one: "This is a planned recovery
- * week", "Ridge Ultra is 8 days away: this week is inside the 10-day
- * strength taper", "Ridge Ultra is 16 days away: the 10-day strength taper
- * starts this week". The coach read, the offload note and the safety flag
- * all say it this way.
+ * week", "The week from 11 January is a planned recovery week", "Ridge Ultra
+ * is 8 days away: this week is inside the 10-day strength taper", "Ridge Ultra
+ * is 16 days away: the 10-day strength taper starts this week". The coach
+ * read, the offload note and the safety flag all say it this way.
  */
 export function lighterPhaseText(phase: StrengthPhase): string | null {
-  if (phase.recoveryWeek) return "This is a planned recovery week";
+  const recovery = leadingRecoveryWeek(phase);
+  if (recovery) {
+    return recovery.startsOn ? `The week from ${recovery.startsOn} is a planned recovery week` : "This is a planned recovery week";
+  }
   if (!phase.raceTaper) return null;
   const { raceName, raceDayOffset } = phase.raceTaper;
   const days = STRENGTH_PHASE_LIMITS.race.lightWithinDays;
@@ -219,13 +267,14 @@ function phaseSessionRule(dayOffset: number, phase: StrengthPhase): StrengthSess
       };
     }
   }
-  if (phase.recoveryWeek) {
+  const recovery = recoveryWeekOf(phase, dayOffset);
+  if (recovery) {
     return {
       light: true,
       noHard: false,
-      maxGoalSets: phase.recoveryWeek.maxGoalSets,
+      maxGoalSets: recovery.maxGoalSets,
       reason: "planned recovery week",
-      testsAllowed: phase.recoveryWeek.testDayOffsets.includes(dayOffset),
+      testsAllowed: recovery.testDayOffsets.includes(dayOffset),
       source: "recovery_week"
     };
   }
@@ -238,10 +287,9 @@ function phaseSessionRule(dayOffset: number, phase: StrengthPhase): StrengthSess
  * the athlete is freshest).
  */
 export function isAllowedPhaseTest(phase: StrengthPhase, dayOffset: unknown, effort: { label?: unknown; stimulus?: unknown } | null | undefined): boolean {
-  return phase.recoveryWeek !== null &&
-    typeof dayOffset === "number" &&
-    isGoalTest(effort) &&
-    strengthSessionRule(dayOffset, phase).testsAllowed;
+  if (typeof dayOffset !== "number" || !isGoalTest(effort)) return false;
+  const rule = strengthSessionRule(dayOffset, phase);
+  return rule.source === "recovery_week" && rule.testsAllowed;
 }
 
 /** The session's hardest hard label for the hard-session limits (a test allowed at the end of a recovery week left out). */
@@ -253,9 +301,9 @@ export function phaseHardestLabel(session: Pick<WeeklyPlan["sessions"][number], 
   return hardest !== null && isHardLabel(hardest) ? hardest : null;
 }
 
-/** Hard sets (hard, very_hard, max_output) for the hard-set caps (a test allowed at the end of a recovery week left out). */
-export function phaseHardSetCount(plan: Pick<WeeklyPlan, "sessions">, phase: StrengthPhase): number {
-  return plan.sessions.reduce(
+/** Hard sets (hard, very_hard, max_output) for the hard-set caps, on `dayOffsets` when given (a test allowed at the end of a recovery week left out). */
+export function phaseHardSetCount(plan: Pick<WeeklyPlan, "sessions">, phase: StrengthPhase, dayOffsets: readonly number[] = PLANNED_OFFSETS): number {
+  return plan.sessions.filter((session) => dayOffsets.includes(session.dayOffset)).reduce(
     (total, session) =>
       total +
       (Array.isArray(session.exercises) ? session.exercises : [])
@@ -265,18 +313,19 @@ export function phaseHardSetCount(plan: Pick<WeeklyPlan, "sessions">, phase: Str
   );
 }
 
-/** Most sets per goal exercise this phase allows (recovery week, or the last 10 days), or null. */
+/** Most sets per goal exercise in a lighter plan (recovery week, or the last 10 days), or null. */
 export function phaseMaxGoalSets(phase: StrengthPhase): number | null {
   const limits: number[] = [];
-  if (phase.recoveryWeek) limits.push(phase.recoveryWeek.maxGoalSets);
+  const recovery = leadingRecoveryWeek(phase);
+  if (recovery) limits.push(recovery.maxGoalSets);
   if (phase.raceTaper) limits.push(STRENGTH_PHASE_LIMITS.race.maxGoalSets);
   return limits.length > 0 ? Math.min(...limits) : null;
 }
 
-/** Most hard sessions this phase allows (recovery week, or the last 10 days), or null. */
+/** Most hard sessions the phase allows in the whole plan (every day of it in a recovery week, or the last 10 days), or null. */
 export function phaseMaxHardSessions(phase: StrengthPhase): number | null {
   const limits: number[] = [];
-  if (phase.recoveryWeek) limits.push(phase.recoveryWeek.maxHardSessions);
+  if (everyDayIsLight(phase)) limits.push(phase.recoveryWeeks.reduce((sum, week) => sum + week.maxHardSessions, 0));
   if (phase.raceTaper) limits.push(STRENGTH_PHASE_LIMITS.race.maxHardSessions);
   return limits.length > 0 ? Math.min(...limits) : null;
 }
@@ -284,19 +333,17 @@ export function phaseMaxHardSessions(phase: StrengthPhase): number | null {
 /** Text for the strength planner prompt. */
 export function strengthPhaseForPrompt(phase: StrengthPhase): Record<string, unknown> | null {
   if (!hasStrengthDayRules(phase)) return null;
-  const { recovery } = STRENGTH_PHASE_LIMITS;
   return {
-    recoveryWeek: phase.recoveryWeek
-      ? {
-          reason: phase.recoveryWeek.reason,
-          maxHardSessions: phase.recoveryWeek.maxHardSessions,
-          maxGoalSetsPerExercise: phase.recoveryWeek.maxGoalSets,
-          hardSetCap: phase.recoveryWeek.hardSetCap,
-          referenceHardSets: phase.recoveryWeek.referenceHardSets,
-          testDayOffsets: phase.recoveryWeek.testDayOffsets,
-          rule: `Planned recovery week: summary starts with Offload:. Cut hard strength volume ${percent(1 - recovery.hardSetRatio)}-${percent(recovery.hardSetCutUpTo)}% (hard, very_hard and max_output working sets at most hardSetCap, about ${percent(recovery.hardSetRatio)}% of last loading week's referenceHardSets), at most maxHardSessions hard session, no very_hard or max_output, at most maxGoalSetsPerExercise sets per goal exercise. No tests, except on the week's last ${recovery.testDays} days (testDayOffsets): a due test (strengthGuardrails.assessment) goes there, and it does not count toward hardSetCap or maxHardSessions. Keep the habit with medium or light technique work; no progression is required and targets do not rise.`
-        }
-      : null,
+    recoveryWeeks: phase.recoveryWeeks.map((week) => ({
+      reason: week.reason,
+      dayOffsets: week.dayOffsets,
+      maxHardSessions: week.maxHardSessions,
+      maxGoalSetsPerExercise: week.maxGoalSets,
+      hardSetCap: week.hardSetCap,
+      referenceHardSets: week.referenceHardSets,
+      testDayOffsets: week.testDayOffsets
+    })),
+    recoveryWeekRule: phase.recoveryWeeks.length > 0 ? recoveryWeekRule(phase) : null,
     raceTaper: phase.raceTaper
       ? {
           raceName: phase.raceTaper.raceName,
@@ -306,6 +353,18 @@ export function strengthPhaseForPrompt(phase: StrengthPhase): Record<string, unk
       : null,
     postRace: phase.postRace ? postRaceForPrompt(phase.postRace) : null
   };
+}
+
+/** How the planner uses recoveryWeeks. Each one counts by itself. */
+function recoveryWeekRule(phase: StrengthPhase): string {
+  const { recovery } = STRENGTH_PHASE_LIMITS;
+  const which = phase.recoveryWeeks.length > 1
+    ? "Two planned recovery weeks follow each other, because the first was trained through: each has its own dayOffsets and limits"
+    : `Planned recovery week, on its dayOffsets only${everyDayIsLight(phase) ? "" : " (the other days are normal training)"}`;
+  const plan = leadingRecoveryWeek(phase)
+    ? "The summary starts with Offload:."
+    : "The plan as a whole is a normal week, so the summary does not start with Offload:, and progression, session count and exposures are judged on the other days.";
+  return `${which}. ${plan} On its days: cut hard strength volume ${percent(1 - recovery.hardSetRatio)}-${percent(recovery.hardSetCutUpTo)}% (hard, very_hard and max_output working sets at most hardSetCap: about ${percent(recovery.hardSetRatio)}% of last loading week's referenceHardSets, less what the week already holds), at most maxHardSessions hard session, no very_hard or max_output, at most maxGoalSetsPerExercise sets per goal exercise. No tests, except on the week's last ${recovery.testDays} days (testDayOffsets): a due test (strengthGuardrails.assessment) goes there, and it does not count toward hardSetCap or maxHardSessions. Keep the habit with medium or light technique work; no progression is required and targets do not rise.`;
 }
 
 function postRaceForPrompt(postRace: RaceDay): Record<string, unknown> {
@@ -358,8 +417,9 @@ export function testAsWorkingSets(exercise: ClampExercise, metric: GoalMetric | 
 }
 
 /**
- * At most `maxHard` hard sessions: keep the earliest, lower the rest to
- * medium (a test allowed at the end of a recovery week stays outside it).
+ * At most `maxHard` hard sessions, on `dayOffsets` when given: keep the
+ * earliest, lower the rest to medium (a test allowed at the end of a recovery
+ * week stays outside it).
  */
 export function limitHardSessions(
   sessions: ClampSession[],
@@ -367,27 +427,28 @@ export function limitHardSessions(
   maxHard: number,
   when: string,
   adjustments: string[],
-  sessionNotes: string[][]
+  sessionNotes: string[][],
+  dayOffsets: readonly number[] = PLANNED_OFFSETS
 ): boolean {
   let kept = 0;
   let changed = false;
   sessions.forEach((session, index) => {
-    if (phaseHardestLabel(session, phase) === null) return;
+    if (!dayOffsets.includes(session.dayOffset) || phaseHardestLabel(session, phase) === null) return;
     kept += 1;
     if (kept <= maxHard) return;
     lowerSessionToMedium(session, `at most ${plural(maxHard, "hard strength session")} ${when}`, (effort) => isAllowedPhaseTest(phase, session.dayOffset, effort));
     adjustments.push(`Session ${index + 1} (${session.title}): lowered to medium (at most ${maxHard} hard strength session ${when}).`);
-    sessionNotes[index].push(`effort lowered to medium (${maxHard === 1 ? "one hard session" : `${maxHard} hard sessions`} this week)`);
+    sessionNotes[index].push(`effort lowered to medium (${maxHard === 0 ? "the week's hard session is already done" : `${maxHard === 1 ? "one hard session" : `${maxHard} hard sessions`} this week`})`);
     changed = true;
   });
   return changed;
 }
 
 /**
- * Hard sets (hard, very_hard, max_output) above `cap`: trim sets on hard
- * exercises, latest sessions first, keeping 2 sets of goal work and 1 of
- * support work; still over, lower hard exercises to medium, latest first.
- * A test allowed at the end of a recovery week is left alone.
+ * Hard sets (hard, very_hard, max_output) above `cap`, on `dayOffsets` when
+ * given: trim sets on hard exercises, latest sessions first, keeping 2 sets of
+ * goal work and 1 of support work; still over, lower hard exercises to medium,
+ * latest first. A test allowed at the end of a recovery week is left alone.
  */
 export function trimHardSets(
   sessions: ClampSession[],
@@ -395,13 +456,15 @@ export function trimHardSets(
   cap: number,
   owner: string,
   adjustments: string[],
-  sessionNotes: string[][]
+  sessionNotes: string[][],
+  dayOffsets: readonly number[] = PLANNED_OFFSETS
 ): boolean {
   const plan = { sessions };
-  const before = phaseHardSetCount(plan, phase);
+  const before = phaseHardSetCount(plan, phase, dayOffsets);
   let excess = before - cap;
   if (excess <= 0) return false;
   for (let index = sessions.length - 1; index >= 0 && excess > 0; index -= 1) {
+    if (!dayOffsets.includes(sessions[index].dayOffset)) continue;
     for (const exercise of [...(sessions[index].exercises ?? [])].reverse()) {
       if (excess <= 0) break;
       if (!isHardLabel(exercise.plannedEffort?.label) || isAllowedPhaseTest(phase, sessions[index].dayOffset, exercise.plannedEffort)) continue;
@@ -415,6 +478,7 @@ export function trimHardSets(
     }
   }
   for (let index = sessions.length - 1; index >= 0 && excess > 0; index -= 1) {
+    if (!dayOffsets.includes(sessions[index].dayOffset)) continue;
     for (const exercise of [...(sessions[index].exercises ?? [])].reverse()) {
       if (excess <= 0) break;
       if (!isHardLabel(exercise.plannedEffort?.label) || !exercise.plannedEffort) continue;
@@ -426,7 +490,7 @@ export function trimHardSets(
     }
     syncSessionEffort(sessions[index], "hard", `${owner} hard-set cap`);
   }
-  adjustments.push(`Hard strength sets ${before} were above ${owner} cap of ${cap}; trimmed to ${phaseHardSetCount(plan, phase)}.`);
+  adjustments.push(`Hard strength sets ${before} were above ${owner} cap of ${cap}; trimmed to ${phaseHardSetCount(plan, phase, dayOffsets)}.`);
   return true;
 }
 

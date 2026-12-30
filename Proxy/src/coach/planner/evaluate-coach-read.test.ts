@@ -370,7 +370,7 @@ test("the read follows a planned recovery week: lighter on purpose, hold, not ah
 
   const recovery = evaluateCoachRead({
     ...earnedPushUps(context({ adherenceScorePct: 100 })),
-    periodization: { recoveryWeekDue: true, recoveryWeekReason: "3 loading weeks: a planned recovery week (3:1).", recoveryWeek: null } as unknown as CoachContext["periodization"]
+    periodization: { recoveryWeekDue: true, recoveryWeekReason: "3 loading weeks: a planned recovery week (3:1).", recoveryWeeks: [] } as unknown as CoachContext["periodization"]
   }, null, NOW);
 
   assert.equal(recovery.status, "on_track");
@@ -413,7 +413,7 @@ test("after a race the read keeps progression and names the effort cap", () => {
 test("the verdict prompt's flat goal metrics follow the strength phase too", () => {
   const recovery = {
     ...earnedPushUps(context({ adherenceScorePct: 100 })),
-    periodization: { recoveryWeekDue: true, recoveryWeekReason: "3:1", recoveryWeek: null } as unknown as CoachContext["periodization"]
+    periodization: { recoveryWeekDue: true, recoveryWeekReason: "3:1", recoveryWeeks: [] } as unknown as CoachContext["periodization"]
   } as CoachContext;
   assert.deepEqual(flatGoalMetricsRequiringProgression(recovery), []);
   assert.deepEqual(flatGoalMetricsRequiringProgression(earnedPushUps(context({ adherenceScorePct: 100 }))).map((entry) => entry.metric), ["pushUps"]);

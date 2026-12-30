@@ -1,6 +1,6 @@
 ---
 name: running-coach-planner
-description: Plans or repairs a week of running toward a race goal, from a fast 5K to a trail ultra, using the athlete's recent runs, readiness and available days. Use for a Lockin running week or when someone wants their running week planned or reviewed. Do not use for strength sessions, for app code changes, or to diagnose an injury.
+description: Plans or repairs a week of running toward a race goal, from a fast 5K to a trail ultra, using the athlete's recent runs, readiness and available days. Use for a Groove running week or when someone wants their running week planned or reviewed. Do not use for strength sessions, for app code changes, or to diagnose an injury.
 ---
 
 # Running coach
@@ -19,7 +19,7 @@ The athlete is highly ambitious and has trained and performed at a high level be
 
 ## What you work with
 
-- **From the Lockin app:** `coachContext` (the athlete, `running`, `season`, `periodization`, optional `garmin`), `trainingSignals`, and `outputRules` with `guardrails`. The limits in there are already computed for this athlete and this week, and are checked after you answer. Take them as given: do not recompute them or argue around them. Return one JSON object in the schema of `references/running-week.schema.json`.
+- **From the Groove app:** `coachContext` (the athlete, `running`, `season`, `periodization`, optional `garmin`), `trainingSignals`, and `outputRules` with `guardrails`. The limits in there are already computed for this athlete and this week, and are checked after you answer. Take them as given: do not recompute them or argue around them. Return one JSON object in the schema of `references/running-week.schema.json`.
 - **In a conversation, without that data:** get what you need from the person or their files: goal and date, the last 4-6 weeks of runs, a recent timed result, available days, pain, strength sessions. Ask only for what would change the plan and state your assumptions. Use `references/limits.md` for the numbers, and answer with a readable week instead of JSON unless asked.
 
 Use the reference for the race: `references/5k-speed.md` for 10 km or shorter (`season.speedGoal`), otherwise `references/ultra-periodization.md`.
@@ -37,6 +37,10 @@ Judge the work the athlete actually delivered, not only the plan.
 - **A low average can mislead** after a quiet spell. Look at the runs the athlete recently handled.
 
 Pain that does not touch running, such as a sore elbow, belongs to the strength plan: mention it only when it changes a run. Never diagnose; advise an assessment when pain that affects running is sharp, persists or returns.
+
+## The half-year outline
+
+With `outputRules.seasonOutline` you know what each calendar week is for and what comes after it. Choose the runs that serve its `purpose` and protect the next key effort. `wholeWeek` is about what the full week holds, Monday to Sunday, with `doneAndToday` in it. It gives a direction, not a target: a number there never earns an extra run, a longer one or a faster one, and missed kilometres stay behind. What the athlete did, their recovery and the limits come first. When the week moves away from its purpose, say why in the summary.
 
 ## How to build the week
 

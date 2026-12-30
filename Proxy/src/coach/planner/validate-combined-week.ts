@@ -2,6 +2,7 @@ import { hardestLabel, isNearLimitLabel } from "./goal-metrics";
 import { round1 } from "./numbers";
 import { loadBeforeToday, todayRun } from "./running-floors";
 import { contextSeason, raceNameText, raceTimingText } from "./season";
+import { isTimedRun } from "./speed-goal";
 import { percent } from "./strength-limits";
 import type { CoachContext, RunningWeek, WeeklyPlan } from "./types";
 import { freeOffsets, isHardRun } from "./week-schedule";
@@ -9,6 +10,7 @@ import { freeOffsets, isHardRun } from "./week-schedule";
 export function validateCombinedWeek(running: RunningWeek, strength: WeeklyPlan, context?: CoachContext): string[] {
   const hardRunOffsets = new Set(running.sessions.filter((s) => isHardRun(s.kind)).map((s) => s.dayOffset));
   const longRunOffsets = new Set(running.sessions.filter((s) => s.kind === "long").map((s) => s.dayOffset));
+  const timedRunOffsets = new Set(running.sessions.filter(isTimedRun).map((s) => s.dayOffset));
   const raceDayOffset = context ? raceOffset(context) : null;
   const messages: string[] = [];
   for (const session of strength.sessions) {
@@ -21,8 +23,16 @@ export function validateCombinedWeek(running: RunningWeek, strength: WeeklyPlan,
       continue;
     }
 
-    const hardest = hardestLabel(session);
     const nextDay = session.dayOffset + 1;
+    // A timed 5K sets the paces of the next weeks, so it is run on fresh legs.
+    if (hardStrengthLabel && timedRunOffsets.has(nextDay)) {
+      messages.push(
+        `Strength session "${session.title}" is ${hardStrengthLabel} on offset ${session.dayOffset}, the day before the timed run on offset ${nextDay}. Keep hard, very_hard and max_output strength (tests included) off the day before a timed 5K or time trial: lower it to medium or light, or move it.`
+      );
+      continue;
+    }
+
+    const hardest = hardStrengthLabel;
     const beforeRace = raceDayOffset !== null && nextDay === raceDayOffset;
     if (hardest && isNearLimitLabel(hardest) && (longRunOffsets.has(nextDay) || beforeRace)) {
       messages.push(

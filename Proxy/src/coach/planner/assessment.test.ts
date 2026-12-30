@@ -381,6 +381,20 @@ test("a test prefers a day that does not follow hard work, and says so when none
   assert.deepEqual(assessmentOf(hybrid([todayStrength]), { runs }).testDayOffsets, [1, 3, 6]);
 });
 
+test("a strength test stays off the day before a timed 5K", () => {
+  const context = contextOf(request(PUSH_UPS_DUE, {
+    running: {
+      raceGoal: { name: "Fast 5K", raceDate: "2027-12-01T00:00:00Z", distanceKm: 5, elevationGainM: 0 },
+      baselineWeeklyKm: 20, longestRecentRunKm: 8, runningDays: [], runningDayOffsets: [], recentRuns: []
+    }
+  }));
+  const days = (timedRun?: true) =>
+    assessmentOf(context, { runs: [{ dayOffset: 1, kind: "easy" }, { dayOffset: 3, kind: "easy" }, { dayOffset: 5, kind: "intervals", timedRun }] }).testDayOffsets;
+
+  assert.deepEqual(days(), [1, 2, 3, 4], "an ordinary interval day");
+  assert.deepEqual(days(true), [1, 2, 3]);
+});
+
 test("when the only free strength day is the day before the long run, the test waits", () => {
   const context = contextOf(request(PUSH_UPS_DUE, {
     weeklySessions: 1,
@@ -632,7 +646,7 @@ function withRecoveryWeek(context: CoachContext, daysIn: number): CoachContext {
       lastUnloadingWeek: null,
       recoveryWeekDue: true,
       recoveryWeekReason: "3 loading weeks: block week 4 is a planned recovery week (3:1).",
-      recoveryWeek: {
+      recoveryWeeks: [{
         startsAt,
         endsAt: new Date(Date.parse(startsAt) + 7 * DAY_MS).toISOString(),
         referenceWeeklyKm: null,
@@ -644,7 +658,7 @@ function withRecoveryWeek(context: CoachContext, daysIn: number): CoachContext {
         hardStrengthSetCap: 6,
         maxHardStrengthSessions: 1,
         maxGoalSetsPerExercise: 3
-      },
+      }],
       recentWeeks: []
     }
   };

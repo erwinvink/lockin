@@ -184,7 +184,7 @@ function choosePlanDecision(
   lighterWeek: string | null
 ): CoachEvaluation["planDecision"] {
   if (context.adherence.planned === 0) {
-    return decision("update_plan", true, "No current sessions are planned, so Lockin should create the next useful week.");
+    return decision("update_plan", true, "No current sessions are planned, so Groove should create the next useful week.");
   }
   if (status === "needs_recovery") {
     return decision("recovery_first", true, "Readiness is the limiter, so recovery comes before more load.");
@@ -217,7 +217,7 @@ function chooseNextAction(
       : "Take recovery today and return to the next planned session only if readiness improves.";
   }
   if (planDecision === "update_plan" && context.adherence.planned === 0) {
-    return "Hold steady while Lockin prepares the next week; do not add random extra work.";
+    return "Hold steady while Groove prepares the next week; do not add random extra work.";
   }
   if (status === "behind") {
     return today
