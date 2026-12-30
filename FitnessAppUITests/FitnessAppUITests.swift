@@ -417,8 +417,18 @@ final class FitnessAppUITests: XCTestCase {
     func testOnboardingScreenShowsGoalSetup() {
         let app = launchFreshApp()
 
-        XCTAssertTrue(app.staticTexts["Set up lockin"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Set up Groove"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Create profile"].exists)
+    }
+
+    func testOpeningScreenShowsAndLeaves() {
+        let app = XCUIApplication()
+        app.launchArguments = ["UITesting", "ShowOpening"]
+        app.launch()
+
+        XCTAssertTrue(app.buttons["Create profile"].waitForExistence(timeout: 8))
+        XCTAssertTrue(app.descendants(matching: .any)["opening-screen"].waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Set up Groove"].isHittable)
     }
 
     func testMainShellAndCoachGeneratorSurfaceAfterOnboarding() {
@@ -631,7 +641,7 @@ final class FitnessAppUITests: XCTestCase {
         tapWhenReady(app.buttons["Wipe all app data"], in: app)
         XCTAssertTrue(app.alerts["Wipe all app data?"].waitForExistence(timeout: 5))
         app.alerts["Wipe all app data?"].buttons["Wipe everything"].tap()
-        XCTAssertTrue(app.staticTexts["Set up lockin"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Set up Groove"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Create profile"].exists)
     }
 
@@ -669,7 +679,7 @@ final class FitnessAppUITests: XCTestCase {
         confirm.buttons["Start new plan"].tap()
 
         XCTAssertTrue(app.staticTexts["Waiting for the coach"].waitForExistence(timeout: 10))
-        XCTAssertTrue(staticText(app, "Your new goals are saved and the old open sessions are gone. lockin can't reach the coach right now, so it asks again the next time you open the app. You can also plan the week from Coach.").exists)
+        XCTAssertTrue(staticText(app, "Your new goals are saved and the old open sessions are gone. Groove can't reach the coach right now, so it asks again the next time you open the app. You can also plan the week from Coach.").exists)
         XCTAssertTrue(app.buttons["Try again"].exists)
         app.buttons["Done"].tap()
         XCTAssertTrue(app.buttons["start-new-plan-button"].waitForExistence(timeout: 5))

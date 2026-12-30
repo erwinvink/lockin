@@ -37,6 +37,7 @@
 		AA00000000000000000001A3 /* RunBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A3 /* RunBlocks.swift */; };
 		AA00000000000000000001A4 /* TrainingCalendar.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A4 /* TrainingCalendar.swift */; };
 		AA00000000000000000001A6 /* MonthLandscape.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A6 /* MonthLandscape.swift */; };
+		AA00000000000000000001A8 /* OpeningView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A8 /* OpeningView.swift */; };
 		AA000000000000000000011F /* CoachChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000023B /* CoachChatView.swift */; };
 /* End PBXBuildFile section */
 
@@ -92,6 +93,7 @@
 		AA00000000000000000002A3 /* RunBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunBlocks.swift; sourceTree = "<group>"; };
 		AA00000000000000000002A4 /* TrainingCalendar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingCalendar.swift; sourceTree = "<group>"; };
 		AA00000000000000000002A6 /* MonthLandscape.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonthLandscape.swift; sourceTree = "<group>"; };
+		AA00000000000000000002A8 /* OpeningView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpeningView.swift; sourceTree = "<group>"; };
 		AA000000000000000000023B /* CoachChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachChatView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -157,6 +159,7 @@
 				AA00000000000000000002A3 /* RunBlocks.swift */,
 				AA00000000000000000002A4 /* TrainingCalendar.swift */,
 				AA00000000000000000002A6 /* MonthLandscape.swift */,
+				AA00000000000000000002A8 /* OpeningView.swift */,
 				AA0000000000000000000209 /* Assets.xcassets */,
 				AA0000000000000000000213 /* FitnessApp.entitlements */,
 			);
@@ -346,6 +349,7 @@
 				AA00000000000000000001A3 /* RunBlocks.swift in Sources */,
 				AA00000000000000000001A4 /* TrainingCalendar.swift in Sources */,
 				AA00000000000000000001A6 /* MonthLandscape.swift in Sources */,
+				AA00000000000000000001A8 /* OpeningView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -1,6 +1,6 @@
-# lockin
+# Groove
 
-lockin is a native iOS training app for strict calisthenics goals. It starts from the athlete's current numbers, builds an exact weekly plan, tracks completed and missed sessions, and uses a hosted AI coach proxy to generate future workouts without putting an OpenAI API key in the mobile app. Alongside the strength goals it can coach toward a running goal, from a fast 5K to an ultra, with two-way Garmin sync through a small server-side sidecar.
+Groove (called lockin until December 2026; the code, the server and this repository keep that name) is a native iOS training app for strict calisthenics goals. It starts from the athlete's current numbers, builds an exact weekly plan, tracks completed and missed sessions, and uses a hosted AI coach proxy to generate future workouts without putting an OpenAI API key in the mobile app. Alongside the strength goals it can coach toward a running goal, from a fast 5K to an ultra, with two-way Garmin sync through a small server-side sidecar.
 
 The app is currently iOS only. This repository should be treated as the reference implementation for an Android client: copy the product behavior and API contract, not the SwiftUI code.
 

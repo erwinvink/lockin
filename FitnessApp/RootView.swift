@@ -5,6 +5,7 @@ struct RootView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \UserProfile.createdAt) private var profiles: [UserProfile]
     @AppStorage(ModelContainerFactory.recoveredStoreBackupKey) private var recoveredStoreBackupPath = ""
+    @State private var showsOpening = OpeningView.isShownAtLaunch
     #if DEBUG
     @State private var didSeedPreviewData = false
     #endif
@@ -18,6 +19,16 @@ struct RootView: View {
             } else {
                 OnboardingView()
             }
+            if showsOpening {
+                OpeningView()
+                    .transition(.opacity)
+                    .zIndex(1)
+            }
+        }
+        .statusBarHidden(showsOpening)
+        .task {
+            try? await Task.sleep(for: OpeningView.duration)
+            withAnimation(.easeOut(duration: 0.3)) { showsOpening = false }
         }
         .foregroundStyle(AppTheme.text)
         .font(.lockinBody)
@@ -31,7 +42,7 @@ struct RootView: View {
         )) {
             Button("OK", role: .cancel) { recoveredStoreBackupPath = "" }
         } message: {
-            Text("lockin started with an empty store so it doesn't crash. The old data was kept as a backup on this iPhone: \(recoveredStoreBackupPath)")
+            Text("Groove started with an empty store so it doesn't crash. The old data was kept as a backup on this iPhone: \(recoveredStoreBackupPath)")
         }
         .task {
             #if DEBUG

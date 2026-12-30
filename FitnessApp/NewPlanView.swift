@@ -247,7 +247,7 @@ struct NewPlanView: View {
         case .editing, .planning: ""
         case .ready(let summary): summary
         case .offline:
-            "Your new goals are saved and the old open sessions are gone. lockin can't reach the coach right now, so it asks again the next time you open the app. You can also plan the week from Coach."
+            "Your new goals are saved and the old open sessions are gone. Groove can't reach the coach right now, so it asks again the next time you open the app. You can also plan the week from Coach."
         case .failed:
             "Your new goals are saved and the old open sessions are gone, but the coach didn't send a plan. Try again, or plan the week from Coach later."
         }
