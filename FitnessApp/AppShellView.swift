@@ -5,7 +5,7 @@ enum AppTab: Hashable {
     case today
     case progress
     case coach
-    case log
+    case calendar
     case profile
 }
 
@@ -69,6 +69,21 @@ func isDay(_ date: Date, daysFrom today: Date, offset: Int = 0, calendar: Calend
     return calendar.isDate(date, inSameDayAs: day)
 }
 
+/// A white clock and battery, over the sky of the calendar. It has to be on the
+/// tabs: from inside one of them the light look of the app wins. Before iOS 27
+/// they stay black.
+private struct WhiteStatusBar: ViewModifier {
+    var isOn: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 27.0, *) {
+            content.toolbarColorScheme(isOn ? .dark : nil, for: .statusBar)
+        } else {
+            content
+        }
+    }
+}
+
 struct AppShellView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(\.currentDay) private var today
@@ -85,6 +100,7 @@ struct AppShellView: View {
     @AppStorage(AutoPlanCoordinator.lastContextSyncKey) private var autoPlanLastContextSyncAt: Double = 0
     @State private var isSyncingGarmin = false
     @State private var isSyncingAutoPlan = false
+    @State private var calendarTabTaps = 0
     @State private var selectedTab: AppTab = .today
 
     private static let autoPlanContextInterval: TimeInterval = 30 * 60
@@ -92,7 +108,7 @@ struct AppShellView: View {
     var profile: UserProfile
 
     var body: some View {
-        TabView(selection: $selectedTab) {
+        TabView(selection: tabSelection) {
             TodayView(profile: profile)
                 .tabItem { Label("Today", systemImage: "signpost.right.fill") }
                 .tag(AppTab.today)
@@ -105,15 +121,16 @@ struct AppShellView: View {
                 .tabItem { Label("Coach", systemImage: "bubble.left.and.bubble.right.fill") }
                 .tag(AppTab.coach)
 
-            CalendarView()
-                .tabItem { Label("Log", systemImage: "list.bullet") }
-                .tag(AppTab.log)
+            CalendarView(tabTaps: calendarTabTaps)
+                .tabItem { Label("Calendar", systemImage: "calendar") }
+                .tag(AppTab.calendar)
 
             SettingsView(profile: profile)
                 .tabItem { Label("Profile", systemImage: "person.crop.circle.fill") }
                 .tag(AppTab.profile)
         }
         .tint(AppTheme.accent)
+        .modifier(WhiteStatusBar(isOn: selectedTab == .calendar))
         .environment(\.openTab) { selectedTab = $0 }
         .onAppear {
             ensureCurrentUserProfile(profile, in: modelContext)
@@ -130,6 +147,14 @@ struct AppShellView: View {
                 refreshTrainingPlanState()
             }
         }
+    }
+
+    /// Counts the taps on the calendar's tab while it is open: they go to today.
+    private var tabSelection: Binding<AppTab> {
+        Binding(get: { selectedTab }, set: { tab in
+            if tab == .calendar, selectedTab == .calendar { calendarTabTaps += 1 }
+            selectedTab = tab
+        })
     }
 
     private func refreshTrainingPlanState() {

@@ -356,6 +356,25 @@ This file is the durable human-readable test list for the lockin app. It records
   - `testTodayShowsTheRunThatWasFinishedToday`: the last finished run of today goes on Today, steady runs too.
   - `testTheWatchGivesTheTimeOfAFiveKTest`: one timed block of 5 km fills in the test's time; other runs do not.
 
+### Training Calendar
+
+- `testADayHasItsSessionsWithWhatBecameOfThem`: runs first, then runs outside the plan, then strength; each with its log and open, done or missed.
+- `testTheListRunsForwardToTheEndOfThePlan`: weeks and days in one direction; empty days only from today to the end of the plan, and an empty week stays.
+- `testAnEmptyDayIsOnlyARestDayInsideThePlan`: rest day, not planned yet, no training, and nothing planned at all.
+- `testAWeekCountsEveryRunOnce`: the week total has runs outside the plan, not the same run twice, and what is still open apart.
+- `testTheRunningAtTheEndOfAWeek`: what was run, what of the planned running this week, what is planned later; 0 when every run was missed and nothing for a week without runs.
+- `testAMonthIsSixWholeWeeks`: also around a change of the clocks; the months run from the first training to the next month, or to race day.
+- `testTheLinesUnderAWorkoutThatIsOpen`, `testTheLinesUnderAWorkoutThatIsDone`: distance, time, effort and sets of what is planned; pace, best sets and effort against the plan of what was done.
+- `testARunWithoutARatingAsksForOne`: a run without an effort, and a 5K test without its time.
+- `testADayIsTimeTimesEffortComparedWithTheSixWeeksBefore`, `testRunningAndStrengthOfADayCountTogether`: the intensity of a day from 1 to 5, everything on it together.
+- `testAfterTrainingYourOwnRatingAndTimeCount`: the plan until it is done, then the athlete's own rating and the time they ran.
+- `testTheSameTrainingWeighsLessTheMoreYouHaveDone`: the fitter, the lower the score; what was missed or is older than six weeks does not count.
+- `testTheStepsSayWhatIsDoneAndWhatIsStillToCome`: done before open; a day that was missed altogether has the steps it would have had.
+- `testADayAlwaysHasAScoreWhenThereIsTraining`: also without a time in the plan or a rating.
+- `testWhatTheScoreMeans`: "3 of 5, a normal day for you".
+- `testTheLineUnderTheNameOfTheMonth`: what was done, or what is planned in a month to come; nothing for an empty month.
+- `testTheCountdownToTheNextTimedFiveK`: the planned test, or else the next week the coach will have one in; another race has its own day. `speed-goal.test.ts` in the proxy checks that the app counts with the same weeks as the coach.
+
 - `testZeroBaselineThreeWeekJourneyWithMissesAndCompletedDaysUpdatesRewards`
   - Creates a zero-baseline `ZeroPlan` profile.
   - Sets custom goals 3 weeks in advance.
@@ -421,9 +440,22 @@ This file is the durable human-readable test list for the lockin app. It records
   - Opens Coach.
   - Verifies Coach shows the coach read, the ready-for-the-first-week status, automatic plan status, no `Plan my week` action, and no manual coach-read refresh action.
 
-- `testLogShowsEmptyAIOnlyStateAfterOnboarding`
+- `testCalendarShowsEmptyAIOnlyStateAfterOnboarding`
   - Completes onboarding.
-  - Verifies Log starts empty until an AI plan is generated.
+  - Verifies the month and the list both have the name of the month, say once that nothing is planned yet, and call no day a rest day.
+
+- `testCalendarMonthShowsTheChosenDay`
+  - Uses launch arguments `UITesting`, `SeedTwoWeeksActivity`, `SeedSpeedGoal` and `SeedMonthsOfTraining`.
+  - Verifies the month starts with the workouts of today and how heavy they are, what the month adds up to, the countdown to the first timed 5K, and a total of the running at the end of each week.
+  - Taps another day: its workouts replace those of today, and one of them opens.
+  - Pages two months back: the name and the totals of that month. The Today button, a second tap on the tab, and another tab in between lead back.
+
+- `testCalendarListOpensAtTodayAndFindsItsWayBack`
+  - With months of training above it, the list opens with today near the top.
+  - Verifies the Today button appears once today is out of sight, and that the header names the month in sight. The button, a second tap on the tab, and another tab in between bring today and its month back to the same place.
+
+- `testFinishedStrengthSessionShowsWhatWasLogged`
+  - Verifies the row of a finished strength session has its best sets and effort against the plan, and that a tap shows everything that was logged.
 
 - `testProgressScreenAfterOnboarding`
   - Completes onboarding.
@@ -441,15 +473,15 @@ This file is the durable human-readable test list for the lockin app. It records
   - Launches with the seeded two-week activity fixture and opens Profile > Start a new plan.
   - Verifies the form is pre-filled (race name, kept current numbers 8 / 28 / 1:35), picks a session length and confirms.
   - Planning takes the offline path (UI tests never call the proxy) and shows "Waiting for the coach".
-  - Verifies Log keeps history with nothing coming up, Coach shows "Coach read needed" instead of the old read, and Progress keeps its data.
+  - Verifies Calendar keeps history with nothing planned, Coach shows "Coach read needed" instead of the old read, and Progress keeps its data.
 
 - `testTwoWeekSeedPreviewDataSurfaces`
   - Launches with the seeded two-week activity fixture.
   - Verifies the seeded Garmin run does not render a feedback button.
-  - Verifies Log history, the future workout preview, Progress readiness and running volume (longest run), and the coach read headline plus last-updated timestamp.
+  - Verifies the calendar list with a rest day, the details of a workout to come, Progress readiness and running volume (longest run), and the coach read headline plus last-updated timestamp.
 
 - `testFinishedRunShowsItsGarminRatingAndRepetitions`
-  - Launches with the seeded 5K goal and opens a finished interval run from Log.
+  - Launches with the seeded 5K goal and opens a finished interval run from Calendar.
   - Verifies the repetitions with their time and pace, their average against the plan, and the effort and feel that came from Garmin.
   - Opens a run nobody rated and verifies the screen suggests no rating.
 
@@ -496,10 +528,10 @@ This file is the durable human-readable test list for the lockin app. It records
   - Covered in unit tests: technical AI output validation and accepted AI conversion.
   - Still useful: UI-level proxy unavailable and missing API key messages.
 
-- Log/Calendar
-  - Covered: empty history before AI generation.
-  - Still useful: session history and completed status after AI generation.
-  - Still useful: deload status row and multi-week date ordering.
+- Calendar
+  - Covered: empty before AI generation, the month with the chosen day, the list and its way back to today, finished runs and strength sessions.
+  - Covered in unit tests: order of days and weeks, rest days, totals, months, and the lines under a workout, deload included.
+  - `DesignScreenshotTour/testCaptureCalendar` captures both views with months of training.
 
 - Profile/Settings
   - Covered: profile screen, fallback controls absent, reminder toggle/time picker presence, destructive reset alert.
@@ -571,6 +603,6 @@ When doing manual QA on the simulator, use this sequence:
 8. Verify `Week processed`.
 9. Inspect Progress overview, embedded lift rings, and Consistency.
 10. Inspect Coach generator, Context, Rules.
-11. Inspect Log session history.
+11. Inspect Calendar, as a month and as a list.
 12. Inspect Profile/Settings and reset.
 13. Rerun the full automated test suite.

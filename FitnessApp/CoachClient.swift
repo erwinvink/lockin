@@ -534,7 +534,7 @@ struct CoachModelsResponse: Codable, Equatable {
 
 enum CoachSkillDisplay {
     static let relationship = """
-    The AI week shown in Today and Log comes from the hosted proxy's validated fitness-coach-planner skill output.
+    The AI week shown in Today and Calendar comes from the hosted proxy's validated fitness-coach-planner skill output.
     """
 
     static let bundleContents = """

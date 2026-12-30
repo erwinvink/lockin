@@ -22,6 +22,7 @@ enum AppTheme {
     static let markerRed = Color(trailHex: 0xD3262E)
     static let markerRedText = Color(trailHex: 0xB81F27)
     static let markerBlue = Color(trailHex: 0x1F5FA8)
+    static let markerGreen = Color(trailHex: 0x2B8A4B)  // Done
     static let runHard = markerBlue                    // The blocks of a run
     static let runEasy = Color(trailHex: 0x8FB2DA)
     static let runUnknown = Color(trailHex: 0xC5CCD0)
@@ -126,20 +127,23 @@ enum TrailFont {
 // MARK: - Type scale
 
 extension Font {
-    /// Signika at a fixed design size that still follows Dynamic Type.
+    /// Signika at a fixed design size that still follows Dynamic Type, up to
+    /// `maximum` where the layout cannot grow with it.
     static func trail(
         _ size: CGFloat,
         _ weight: TrailFont.Weight = .regular,
-        relativeTo style: UIFont.TextStyle = .body
+        relativeTo style: UIFont.TextStyle = .body,
+        maximum: CGFloat? = nil
     ) -> Font {
         let base = TrailFont.uiFont(size: size, weight: weight)
-        let scaled = UIFontMetrics(forTextStyle: style).scaledFont(for: base)
+        let metrics = UIFontMetrics(forTextStyle: style)
+        let scaled = maximum.map { metrics.scaledFont(for: base, maximumPointSize: $0) } ?? metrics.scaledFont(for: base)
         return Font(scaled as CTFont)
     }
 
     /// Sign title: the one big answer on a screen (today's session).
     static var lockinDisplay: Font { .trail(31, .bold, relativeTo: .largeTitle) }
-    /// Screen titles rendered in content (Progress, Log, Profile).
+    /// Screen titles rendered in content (Progress, Profile).
     static var lockinScreenTitle: Font { .trail(32, .bold, relativeTo: .largeTitle) }
     /// Section titles inside a screen ("Route", "This week").
     static var lockinSection: Font { .trail(22, .bold, relativeTo: .title2) }

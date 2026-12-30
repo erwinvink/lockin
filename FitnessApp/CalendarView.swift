@@ -1,522 +1,1244 @@
 import SwiftData
 import SwiftUI
 
+enum CalendarStyle: String, CaseIterable {
+    case month
+    case list
+
+    var title: String { rawValue.capitalized }
+    var icon: String { self == .month ? "calendar" : "list.bullet" }
+}
+
+/// What was done and what is planned, by day: as a month, or as one list that
+/// runs from the first training to the end of the plan.
 struct CalendarView: View {
+    @Environment(\.currentDay) private var today
     @Query(sort: \WorkoutSession.scheduledDate) private var sessions: [WorkoutSession]
     @Query(sort: \WorkoutBlock.orderIndex) private var blocks: [WorkoutBlock]
     @Query(sort: \SetPrescription.orderIndex) private var prescriptions: [SetPrescription]
     @Query(sort: \PerformanceLog.completedAt, order: .reverse) private var logs: [PerformanceLog]
     @Query(sort: \RunLog.completedAt, order: .reverse) private var runLogs: [RunLog]
     @Query(sort: \RaceGoal.createdAt) private var raceGoals: [RaceGoal]
+    @Query(sort: \CoachPlan.generatedAt, order: .reverse) private var plans: [CoachPlan]
     @Query(sort: \UserProfile.createdAt) private var profiles: [UserProfile]
-    @State private var historyPage = 0
-    @State private var selectedSession: WorkoutSession?
-    @State private var openRun: RunLog?
-
-    private let historyPageSize = 25
-
-    private var openSessions: [WorkoutSession] {
-        sessions
-            .filter { $0.status == .planned }
-            .sorted { $0.scheduledDate < $1.scheduledDate }
-    }
-
-    private var historySessions: [WorkoutSession] {
-        sessions
-            .filter { $0.status != .planned }
-            .sorted { $0.scheduledDate > $1.scheduledDate }
-    }
-
-    private var historyTotalPages: Int {
-        max(1, (historySessions.count + historyPageSize - 1) / historyPageSize)
-    }
-
-    private var pagedHistorySessions: [WorkoutSession] {
-        let safePage = min(historyPage, historyTotalPages - 1)
-        let start = safePage * historyPageSize
-        return Array(historySessions.dropFirst(start).prefix(historyPageSize))
-    }
-
-    private struct HistoryWeek: Identifiable {
-        let weekStart: Date
-        let weekNumber: Int
-        let sessions: [WorkoutSession]
-        var id: Date { weekStart }
-    }
-
-    /// History grouped into calendar weeks — runners read their past in
-    /// weekly blocks, not in flat rows.
-    private var pagedHistoryWeeks: [HistoryWeek] {
-        let calendar = Calendar.current
-        var weeks: [HistoryWeek] = []
-        for session in pagedHistorySessions {
-            guard let interval = calendar.dateInterval(of: .weekOfYear, for: session.scheduledDate) else { continue }
-            if let index = weeks.firstIndex(where: { $0.weekStart == interval.start }) {
-                weeks[index] = HistoryWeek(
-                    weekStart: interval.start,
-                    weekNumber: weeks[index].weekNumber,
-                    sessions: weeks[index].sessions + [session]
-                )
-            } else {
-                weeks.append(HistoryWeek(
-                    weekStart: interval.start,
-                    weekNumber: calendar.component(.weekOfYear, from: session.scheduledDate),
-                    sessions: [session]
-                ))
-            }
-        }
-        return weeks
-    }
-
-    /// Confirmed running volume in the week — the number behind each header.
-    private func weekVolumeText(for week: HistoryWeek) -> String? {
-        let calendar = Calendar.current
-        guard let interval = calendar.dateInterval(of: .weekOfYear, for: week.weekStart) else { return nil }
-        let confirmed = confirmedRunLogs(from: runLogs)
-            .filter { interval.start <= $0.completedAt && $0.completedAt < interval.end }
-        let km = confirmed.reduce(0) { $0 + $1.distanceKm }
-        guard km > 0 else { return nil }
-        return runDistanceText(km: km)
-    }
+    @State private var openEntry: CalendarEntry?
+    /// Goes up when the tab is tapped while it is open.
+    var tabTaps = 0
 
     var body: some View {
-        NavigationStack {
-            ScreenBackground(title: "Log") {
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionHeader("Coming up")
-                    if openSessions.isEmpty {
-                        Text("Nothing planned yet. Your coach plans the week from Coach.")
-                            .font(.lockinBody)
-                            .foregroundStyle(AppTheme.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        VStack(spacing: 0) {
-                            ForEach(Array(openSessions.prefix(7).enumerated()), id: \.element.id) { index, session in
-                                if index > 0 {
-                                    Hairline()
-                                }
-                                ComingUpRow(
-                                    session: session,
-                                    durationMinutes: durationMinutes(for: session),
-                                    onSelect: { selectedSession = session }
-                                )
-                            }
-                        }
-                        .padding(.leading, 14)
-                        .card(padding: 0)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 10) {
-                    SectionHeader("History")
-                    if historySessions.isEmpty {
-                        Text("No history yet.")
-                            .font(.lockinBody)
-                            .foregroundStyle(AppTheme.muted)
-                    } else {
-                        VStack(alignment: .leading, spacing: 18) {
-                            ForEach(pagedHistoryWeeks) { week in
-                                VStack(alignment: .leading, spacing: 8) {
-                                    HStack(alignment: .firstTextBaseline) {
-                                        Text("Week \(week.weekNumber)")
-                                            .font(.trail(14, .semibold, relativeTo: .subheadline))
-                                            .foregroundStyle(AppTheme.muted)
-                                        Spacer()
-                                        if let volume = weekVolumeText(for: week) {
-                                            Text("\(volume) run")
-                                                .font(.lockinMeta.monospacedDigit())
-                                                .foregroundStyle(AppTheme.muted)
-                                        }
-                                    }
-                                    .padding(.horizontal, 2)
-
-                                    VStack(spacing: 0) {
-                                        ForEach(Array(week.sessions.enumerated()), id: \.element.id) { index, session in
-                                            if index > 0 {
-                                                Hairline()
-                                            }
-                                            let runLog = runLogForSession(session)
-                                            HistoryRow(
-                                                session: session,
-                                                log: logForSession(session),
-                                                runLog: runLog,
-                                                needsRating: runLog.map { needsRating($0, session: session) } ?? false,
-                                                onOpen: runLog.map { run in { openRun = run } }
-                                            )
-                                        }
-                                    }
-                                    .padding(.leading, 14)
-                                    .card(padding: 0)
-                                }
-                            }
-                        }
-                        if historyTotalPages > 1 {
-                            HistoryPager(
-                                page: min(historyPage + 1, historyTotalPages),
-                                totalPages: historyTotalPages,
-                                onPrevious: { historyPage = max(0, historyPage - 1) },
-                                onNext: { historyPage = min(historyTotalPages - 1, historyPage + 1) }
-                            )
-                        }
-                    }
-                }
-            }
-            .onChange(of: historySessions.count) { _, _ in
-                historyPage = min(historyPage, historyTotalPages - 1)
-            }
-            .sheet(item: $openRun) { log in
-                if let profile = profiles.first {
-                    LogRunView(mode: .rate(log, sessions.first { $0.id == log.sessionId }), profile: profile)
-                }
-            }
-            .sheet(item: $selectedSession) { session in
-                FutureWorkoutPreviewSheet(
+        let words = CalendarWords(training: TrainingCalendar(
+            sessions: sessions,
+            prescriptions: prescriptions,
+            runLogs: runLogs,
+            strengthLogs: logs,
+            race: raceGoals.first,
+            planStart: latestAIPlan(from: plans)?.weekStart,
+            today: today
+        ))
+        CalendarScreen(
+            words: words,
+            countdown: profiles.first.flatMap { words.countdown(blockStart: $0.planBlockStartedAt, longRunDay: $0.longRunDay) },
+            tabTaps: tabTaps,
+            onOpen: { openEntry = $0 }
+        )
+        .sheet(item: $openEntry) { entry in
+            if let log = entry.runLog, let profile = profiles.first {
+                LogRunView(mode: .rate(log, entry.session), profile: profile)
+            } else if let session = entry.session {
+                WorkoutDetailsSheet(
                     session: session,
-                    blocks: blocksForSession(session),
-                    prescriptions: prescriptionsForSession(session)
+                    blocks: blocks.filter { $0.sessionId == session.id },
+                    prescriptions: prescriptions.filter { $0.sessionId == session.id },
+                    log: entry.strengthLog
                 )
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
             }
         }
     }
-
-    private func durationMinutes(for session: WorkoutSession) -> Int {
-        session.isRun
-            ? session.estimatedDurationMinutes
-            : estimatedWorkoutDurationMinutes(for: session, prescriptions: prescriptionsForSession(session))
-    }
-
-    private func blocksForSession(_ session: WorkoutSession) -> [WorkoutBlock] {
-        blocks
-            .filter { $0.sessionId == session.id }
-            .sorted { $0.orderIndex < $1.orderIndex }
-    }
-
-    private func prescriptionsForSession(_ session: WorkoutSession) -> [SetPrescription] {
-        prescriptions
-            .filter { $0.sessionId == session.id }
-            .sorted { $0.orderIndex < $1.orderIndex }
-    }
-
-    private func logForSession(_ session: WorkoutSession) -> PerformanceLog? {
-        logs.first { $0.sessionId == session.id }
-    }
-
-    private func needsRating(_ runLog: RunLog, session: WorkoutSession) -> Bool {
-        runLog.rpe == 0 || needsFiveKResult(session: session, runLog: runLog, goal: raceGoals.first)
-    }
-
-    private func runLogForSession(_ session: WorkoutSession) -> RunLog? {
-        guard session.isRun else { return nil }
-        return runLogs.first { $0.sessionId == session.id }
-    }
 }
 
-// MARK: - Rows
+/// The landscape of the month in sight, with its name in the sky. The training
+/// lies over it on a sheet: below the mountains in the month, up to the sky in
+/// the list and when the month is scrolled.
+private struct CalendarScreen: View {
+    @AppStorage("calendarStyle") private var style = CalendarStyle.month
+    @State private var month: Date?
+    private let words: CalendarWords
+    private let countdown: String?
+    private let tabTaps: Int
+    private let onOpen: (CalendarEntry) -> Void
 
-/// "Thu" over "11 Jun": the date column every Log row starts with.
-private struct DayColumn: View {
-    static let width: CGFloat = 46
-    var date: Date
+    private static let headerHeight: CGFloat = 82
+    /// How far the landscape goes on under the edge of the sheet.
+    private static let overlap: CGFloat = 54
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(date, format: .dateTime.weekday(.abbreviated))
-                .font(.trail(15, .bold, relativeTo: .subheadline))
-                .foregroundStyle(AppTheme.text)
-            Text(date, format: .dateTime.day().month(.abbreviated))
-                .font(.trail(12, .regular, relativeTo: .caption1).monospacedDigit())
-                .foregroundStyle(AppTheme.muted)
-        }
-        .frame(width: Self.width, alignment: .leading)
-    }
-}
-
-/// A row of the plan or the history, with its run in blocks from the title to the edge.
-private struct RunBlocksRow<Content: View>: View {
-    var blocks: [RunBlock]
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .center, spacing: 12) {
-                content
-            }
-            if !blocks.isEmpty {
-                RunBlocksStrip(blocks: blocks)
-                    .padding(.leading, DayColumn.width + 12)
-            }
-        }
-    }
-}
-
-/// An open session: when, what, how long and how hard. Opens the preview.
-private struct ComingUpRow: View {
-    @Environment(\.currentDay) private var today
-    var session: WorkoutSession
-    var durationMinutes: Int
-    var onSelect: () -> Void
-
-    private var isToday: Bool {
-        isDay(session.scheduledDate, daysFrom: today)
-    }
-
-    private var metaText: String {
-        var parts: [String] = []
-        if session.isRun, session.plannedDistanceKm > 0 {
-            parts.append(runDistanceText(km: session.plannedDistanceKm))
-        }
-        if durationMinutes > 0 {
-            parts.append(signDurationText(minutes: durationMinutes))
-        }
-        if let effort = session.plannedEffortLabel {
-            let rpe = session.plannedEffortTargetRPE
-            parts.append(rpe > 0 ? "\(effort.title.lowercased()), RPE \(rpe)" : effort.title.lowercased())
-        }
-        return parts.joined(separator: ", ")
+    init(words: CalendarWords, countdown: String?, tabTaps: Int, onOpen: @escaping (CalendarEntry) -> Void) {
+        self.words = words
+        self.countdown = countdown
+        self.tabTaps = tabTaps
+        self.onOpen = onOpen
+        _month = State(initialValue: words.training.month(of: words.training.today))
     }
 
     var body: some View {
-        Button(action: onSelect) {
-            RunBlocksRow(blocks: session.isRun ? plannedRunBlocks(for: session) : []) {
-                DayColumn(date: session.scheduledDate)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(session.title)
-                            .font(.lockinRowTitle)
-                            .foregroundStyle(AppTheme.text)
-                            .lineLimit(1)
-                        if isToday {
-                            Text("Today")
-                                .font(.trail(12, .semibold, relativeTo: .caption1))
-                                .foregroundStyle(AppTheme.text)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 2)
-                                .background(RoundedRectangle(cornerRadius: 4).fill(AppTheme.sign))
-                        }
+        let thisMonth = words.training.month(of: words.training.today)
+        let month = month ?? thisMonth
+        GeometryReader { screen in
+            // The same share of a small phone as of a large one.
+            let sky = min(200, screen.size.height * 0.275)
+            ZStack(alignment: .top) {
+                CalendarLandscape(month: month, isSkyOnly: style == .list, height: screen.safeAreaInsets.top + sky + Self.overlap)
+                    .ignoresSafeArea(edges: .top)
+                VStack(spacing: 0) {
+                    CalendarHeader(month: month, isThisYear: words.training.isThisYear(month), summary: words.summary(ofMonth: month), style: style) { style in
+                        self.month = thisMonth
+                        self.style = style
                     }
-                    if !metaText.isEmpty {
-                        HStack(spacing: 7) {
-                            if let effort = session.plannedEffortLabel {
-                                TrailMark(grade: TrailGrade(effort), width: 18, height: 12)
-                            }
-                            Text(metaText)
-                                .font(.lockinMeta.monospacedDigit())
-                                .foregroundStyle(AppTheme.muted)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                        }
+                    .frame(height: Self.headerHeight, alignment: .top)
+                    switch style {
+                    case .month:
+                        CalendarMonth(
+                            words: words, countdown: countdown, mountains: sky - Self.headerHeight, tabTaps: tabTaps, onOpen: onOpen, visibleMonth: $month
+                        )
+                    case .list:
+                        CalendarList(words: words, tabTaps: tabTaps, onOpen: onOpen, visibleMonth: $month)
                     }
                 }
-                Spacer(minLength: 8)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(AppTheme.post)
+            }
+        }
+        .background(AppTheme.background.ignoresSafeArea())
+    }
+}
+
+/// Fades from one month into the next. The sheet of the list comes up to the
+/// sky; tips of mountains above it would only be in the way.
+private struct CalendarLandscape: View {
+    var month: Date
+    var isSkyOnly: Bool
+    var height: CGFloat
+
+    var body: some View {
+        let look = MonthLook.of(month: Calendar.current.component(.month, from: month))
+        VStack(spacing: 0) {
+            MonthLandscape(look: look, isSkyOnly: isSkyOnly)
+                .frame(height: height)
+            // In sight when the sheet is pulled down.
+            look.ground
+                .frame(height: 240)
+        }
+        .id(look.seed)
+        .transition(.opacity)
+        .animation(.easeInOut(duration: 0.45), value: look.seed)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The name of the month in its sky, what the month adds up to, and the two views.
+private struct CalendarHeader: View {
+    var month: Date
+    var isThisYear: Bool
+    var summary: String
+    var style: CalendarStyle
+    var onStyle: (CalendarStyle) -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            VStack(alignment: .leading, spacing: -3) {
+                HStack(alignment: .firstTextBaseline, spacing: 7) {
+                    Text(month, format: .dateTime.month(.wide))
+                        .font(.trail(42, .bold, relativeTo: .largeTitle, maximum: 46))
+                    if !isThisYear {
+                        Text(month, format: .dateTime.year())
+                            .font(.trail(22, .semibold, relativeTo: .title2, maximum: 24))
+                    }
+                }
+                Text(summary)
+                    .font(.trail(16, .semibold, relativeTo: .subheadline, maximum: 19).monospacedDigit())
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.6)
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.35), radius: 6)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+
+            Spacer(minLength: 0)
+            HStack(spacing: 2) {
+                ForEach(CalendarStyle.allCases, id: \.self) { option in
+                    let isSelected = option == style
+                    Button { onStyle(option) } label: {
+                        Image(systemName: option.icon)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(isSelected ? AppTheme.text : .white)
+                            .frame(width: 44, height: 38)
+                            .background {
+                                if isSelected {
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white)
+                                }
+                            }
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(option.title)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                }
+            }
+            .padding(3)
+            .background(RoundedRectangle(cornerRadius: 13, style: .continuous).fill(.black.opacity(0.28)))
+            .padding(.top, 5)
+        }
+        .padding(.horizontal, AppTheme.screenMargin)
+    }
+}
+
+/// Snow with round corners at the top. It goes on under the tab bar.
+private struct CalendarSheet: Shape {
+    func path(in rect: CGRect) -> Path {
+        UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous)
+            .path(in: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 200))
+    }
+}
+
+// MARK: - List
+
+/// One timeline, a card per week. It opens at today: what was done is above it,
+/// what comes is below it.
+private struct CalendarList: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private let weeks: [CalendarWeek]
+    private let today: Date
+    private let words: CalendarWords
+    private let tabTaps: Int
+    private let onOpen: (CalendarEntry) -> Void
+    @Binding private var visibleMonth: Date?
+
+    /// The day at the anchor. Only to read which way today is, and which month.
+    @State private var position: Date?
+    @State private var isTodayInSight = true
+    @State private var isOpen = false
+
+    /// Today stands a little below the top, so that the day before it shows
+    /// that the list goes on upwards. Very large text leaves no room for that.
+    private var anchor: UnitPoint { dynamicTypeSize.isAccessibilitySize ? .top : UnitPoint(x: 0.5, y: 0.22) }
+    private var pinnedViews: PinnedScrollableViews { dynamicTypeSize.isAccessibilitySize ? [] : .sectionHeaders }
+
+    init(words: CalendarWords, tabTaps: Int, onOpen: @escaping (CalendarEntry) -> Void, visibleMonth: Binding<Date?>) {
+        weeks = words.training.weeks
+        today = words.training.today
+        self.words = words
+        self.tabTaps = tabTaps
+        self.onOpen = onOpen
+        _visibleMonth = visibleMonth
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0, pinnedViews: pinnedViews) {
+                    ForEach(weeks) { week in
+                        Section {
+                            ForEach(week.days) { day in
+                                CalendarDayRow(day: day, isToday: day.date == today, words: words, onOpen: onOpen)
+                                    .modifier(CardSlice(isFirst: day.id == week.days.first?.id, isLast: day.id == week.days.last?.id))
+                                    .id(day.date)
+                                    .onAppear { if day.date == today { isTodayInSight = true } }
+                                    .onDisappear { if day.date == today { isTodayInSight = false } }
+                            }
+                            if week.days.isEmpty {
+                                QuietText("No training")
+                                    .padding(.vertical, 6)
+                            }
+                        } header: {
+                            CalendarWeekHeader(week: week, today: today, distance: words.distance(of: week)?.text ?? "")
+                        }
+                    }
+                    if let end = words.listEnd {
+                        QuietText(end)
+                            .padding(.top, 14)
+                    }
+                }
+                .scrollTargetLayout()
+                .padding(.horizontal, AppTheme.screenMargin)
+                .padding(.bottom, 64)
+            }
+            .scrollPosition(id: $position, anchor: anchor)
+            .scrollIndicators(.hidden)
+            .background(CalendarSheet().fill(AppTheme.background))
+            .clipShape(CalendarSheet())
+            .onChange(of: position) {
+                let month = words.training.month(of: position ?? today)
+                if month != visibleMonth { visibleMonth = month }
+            }
+            .overlay(alignment: .bottom) {
+                if !isTodayInSight {
+                    TodayButton(icon: (position ?? today) < today ? "arrow.down" : "arrow.up") { glideToToday(proxy) }
+                    .padding(.bottom, 12)
+                }
+            }
+            .onAppear { proxy.scrollTo(today, anchor: anchor) }
+            // Back from another tab, or a second tap on this one. Then iOS scrolls
+            // to the top; this comes after it.
+            .task(id: tabTaps) {
+                if isOpen { glideToToday(proxy) }
+                isOpen = true
+            }
+            .onChange(of: today) { glideToToday(proxy) }
+            // Older training came in above it, from Garmin for one.
+            .onChange(of: weeks.first?.start) { glideToToday(proxy) }
+        }
+    }
+
+    /// Always with an animation, however short: without one, a list that is still
+    /// coasting just goes on. Setting the position does stop it, but then the rows
+    /// of different heights make it land a few hundred points off now and then.
+    private func glideToToday(_ proxy: ScrollViewProxy) {
+        withAnimation(.smooth(duration: reduceMotion ? 0.01 : 0.4)) { proxy.scrollTo(today, anchor: anchor) }
+        // The position is only kept up to date while a finger scrolls.
+        visibleMonth = words.training.month(of: today)
+    }
+}
+
+/// "This week, 28 Dec – 3 Jan": which week, and the running in it.
+private struct CalendarWeekHeader: View {
+    var week: CalendarWeek
+    var today: Date
+    var distance: String
+
+    var body: some View {
+        let name = relativeWeekName(week.start, today: today)
+        let range = weekRangeText(week.start)
+        ViewThatFits(in: .horizontal) {
+            line(name ?? range, dates: name == nil ? nil : range)
+            line(name ?? range, dates: nil)
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 2)
+        .padding(.top, 18)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(AppTheme.background.padding(.horizontal, -AppTheme.screenMargin))
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+
+    private func line(_ title: String, dates: String?) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(title)
+                .font(.trail(18, .bold, relativeTo: .headline))
+                .foregroundStyle(AppTheme.text)
+            if let dates {
+                Text(dates)
+                    .font(.lockinMeta.monospacedDigit())
+                    .foregroundStyle(AppTheme.muted)
+            }
+            Spacer(minLength: 8)
+            Text(distance)
+                .font(.lockinMeta.monospacedDigit())
+                .foregroundStyle(AppTheme.muted)
+        }
+    }
+}
+
+/// A day of the list: its date once, and everything on it.
+private struct CalendarDayRow: View {
+    var day: CalendarDay
+    var isToday: Bool
+    var words: CalendarWords
+    var onOpen: (CalendarEntry) -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(spacing: 5) {
+                DayPlate(date: day.date, isToday: isToday, isQuiet: day.isEmpty)
+                if let intensity = day.intensity {
+                    IntensitySteps(intensity: intensity)
+                }
             }
             .padding(.vertical, 10)
-            .padding(.trailing, 14)
-            .frame(minHeight: 64)
+            if day.isEmpty {
+                QuietText(words.emptyText(on: day.date))
+                    .frame(maxHeight: .infinity)
+            } else {
+                CalendarDayEntries(day: day, words: words, onOpen: onOpen)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 10)
+    }
+}
+
+/// "Wed" over "30". Today is on a yellow plate: you are here.
+private struct DayPlate: View {
+    @ScaledMetric(relativeTo: .title3) private var width = 42
+    var date: Date
+    var isToday: Bool
+    var isQuiet: Bool
+
+    var body: some View {
+        VStack(spacing: -2) {
+            Text(date, format: .dateTime.weekday(.abbreviated))
+                .font(.trail(12, .semibold, relativeTo: .caption1))
+                .foregroundStyle(isToday ? AppTheme.text : AppTheme.muted)
+            Text(date, format: .dateTime.day())
+                .font(.trail(21, .bold, relativeTo: .title3).monospacedDigit())
+                .foregroundStyle(isQuiet && !isToday ? AppTheme.muted : AppTheme.text)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .frame(width: width)
+        .padding(.vertical, 3)
+        .background {
+            if isToday {
+                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(AppTheme.sign)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel((isToday ? "Today, " : "") + longDayText(date))
+    }
+}
+
+// MARK: - Month
+
+/// Six weeks at a time, and under them the workouts of the chosen day.
+private struct CalendarMonth: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let training: TrainingCalendar
+    private let months: [Date]
+    private let thisMonth: Date
+    private let words: CalendarWords
+    private let countdown: String?
+    /// How much of the landscape stays in sight between the sky and the sheet.
+    private let mountains: CGFloat
+    private let tabTaps: Int
+    private let onOpen: (CalendarEntry) -> Void
+
+    @Binding private var visibleMonth: Date?
+    @State private var tappedDay: Date?
+
+    init(
+        words: CalendarWords, countdown: String?, mountains: CGFloat, tabTaps: Int, onOpen: @escaping (CalendarEntry) -> Void, visibleMonth: Binding<Date?>
+    ) {
+        training = words.training
+        months = training.months
+        thisMonth = training.month(of: training.today)
+        self.words = words
+        self.countdown = countdown
+        self.mountains = mountains
+        self.tabTaps = tabTaps
+        self.onOpen = onOpen
+        _visibleMonth = visibleMonth
+    }
+
+    private var month: Date { visibleMonth ?? thisMonth }
+
+    var body: some View {
+        let weeks = training.weeks(ofMonth: month)
+        let chosenDay = chosenDay(in: weeks)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 0) {
+                    if month != thisMonth {
+                        TodayButton(action: showToday)
+                    } else if let countdown {
+                        HStack(spacing: 10) {
+                            RaceIcon()
+                            Text(countdown)
+                                .font(.trail(16, .semibold, relativeTo: .headline))
+                                .foregroundStyle(AppTheme.text)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.7)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
+                    Spacer(minLength: 8)
+                    monthButton("chevron.left", label: "Previous month", offset: -1)
+                    monthButton("chevron.right", label: "Next month", offset: 1)
+                }
+                .frame(minHeight: 44)
+                .padding(.leading, AppTheme.screenMargin)
+                .padding(.trailing, 6)
+                .padding(.top, 7)
+
+                WeekdayNames(days: weeks.first?.days.map(\.date) ?? [])
+                    .padding(.horizontal, MonthGrid.margin)
+
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 0) {
+                        ForEach(months, id: \.self) { page in
+                            MonthGrid(month: page, chosenDay: chosenDay, words: words) { tappedDay = $0 }
+                                .padding(.horizontal, MonthGrid.margin)
+                                .containerRelativeFrame(.horizontal)
+                                // The months next to it have some of the same days.
+                                .accessibilityHidden(page != month)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .scrollTargetBehavior(.paging)
+                .scrollPosition(id: $visibleMonth)
+                .scrollIndicators(.hidden)
+
+                Group {
+                    if let chosenDay {
+                        ChosenDay(day: training.day(chosenDay), words: words, onOpen: onOpen)
+                    } else if let lastDay = training.days(ofMonth: month).last, training.days(ofMonth: month).allSatisfy(\.isEmpty) {
+                        QuietText(words.emptyText(on: lastDay.date))
+                    }
+                }
+                .padding(.horizontal, AppTheme.screenMargin)
+                .padding(.top, 14)
+            }
+            .padding(.bottom, 48)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(CalendarSheet().fill(AppTheme.background))
+            .padding(.top, mountains)
+        }
+        .scrollIndicators(.hidden)
+        .clipShape(CalendarSheet())
+        .onChange(of: training.today, showToday)
+        .onChange(of: tabTaps, showToday)
+        .onDisappear {
+            // The next time it opens at today, like the list.
+            tappedDay = nil
+            visibleMonth = thisMonth
+        }
+    }
+
+    /// The tapped day as long as it is in sight. Or else today in its own month,
+    /// and the day of the race in that one.
+    private func chosenDay(in weeks: [CalendarWeek]) -> Date? {
+        let days = weeks.flatMap(\.days)
+        if let tappedDay, days.contains(where: { $0.date == tappedDay }) { return tappedDay }
+        return month == thisMonth ? training.today : days.first { $0.race != nil }?.date
+    }
+
+    private func show(_ month: Date) {
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) { visibleMonth = month }
+    }
+
+    private func showToday() {
+        tappedDay = nil
+        show(thisMonth)
+    }
+
+    private func monthButton(_ icon: String, label: String, offset: Int) -> some View {
+        let target = months.firstIndex(of: month).map { $0 + offset }.flatMap { months.indices.contains($0) ? months[$0] : nil }
+        return Button {
+            target.map(show)
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(target == nil ? AppTheme.post : AppTheme.text)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(target == nil)
+        .accessibilityLabel(label)
+    }
+}
+
+private struct WeekdayNames: View {
+    var days: [Date]
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(days, id: \.self) { day in
+                Text(day, format: .dateTime.weekday(.abbreviated))
+                    .frame(maxWidth: .infinity)
+            }
+            Text("km")
+                .frame(width: WeekTotal.width)
+        }
+        .font(.trail(12, .semibold, relativeTo: .caption1, maximum: 14))
+        .foregroundStyle(AppTheme.muted)
+        .padding(.bottom, 2)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The days of six weeks, and at the end of each week its running.
+private struct MonthGrid: View {
+    static let margin: CGFloat = 14
+    var month: Date
+    var chosenDay: Date?
+    var words: CalendarWords
+    var onTap: (Date) -> Void
+
+    var body: some View {
+        let training = words.training
+        VStack(spacing: 0) {
+            ForEach(training.weeks(ofMonth: month)) { week in
+                HStack(spacing: 0) {
+                    ForEach(week.days) { day in
+                        MonthCell(
+                            day: day,
+                            isInMonth: training.month(of: day.date) == month,
+                            isToday: day.date == training.today,
+                            isChosen: day.date == chosenDay,
+                            onTap: { onTap(day.date) }
+                        )
+                        .accessibilityLabel(words.spokenText(day))
+                    }
+                    WeekTotal(distance: words.distance(of: week))
+                }
+            }
+        }
+    }
+}
+
+/// A day of the month: its number, a runner or a dumbbell for what is on it, and
+/// how heavy it is.
+private struct MonthCell: View {
+    static let height: CGFloat = 56
+    var day: CalendarDay
+    var isInMonth: Bool
+    var isToday: Bool
+    var isChosen: Bool
+    var onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            VStack(spacing: 2) {
+                Text(day.date, format: .dateTime.day())
+                    .font(.trail(13, isToday ? .bold : .semibold, relativeTo: .footnote, maximum: 16).monospacedDigit())
+                    .foregroundStyle(isInMonth || isToday ? AppTheme.text : AppTheme.faint)
+                    .frame(minWidth: 24, minHeight: 18)
+                    .background {
+                        if isToday {
+                            RoundedRectangle(cornerRadius: 5, style: .continuous).fill(AppTheme.sign)
+                        }
+                    }
+                HStack(spacing: 1) {
+                    // Two next to each other fit inside the line around a chosen day.
+                    let shown = day.entries.prefix(3)
+                    let size: CGFloat = shown.count > 2 ? 11 : 18
+                    if day.race != nil {
+                        Image(systemName: "flag.checkered")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(AppTheme.text)
+                    }
+                    ForEach(shown) { entry in
+                        TrainingIcon(isRun: entry.isRun, state: entry.state, size: size)
+                    }
+                }
+                .frame(height: 19)
+                if let intensity = day.intensity {
+                    IntensitySteps(intensity: intensity)
+                        .padding(.top, 1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 4)
+            .frame(maxWidth: .infinity)
+            .frame(height: Self.height)
+            .overlay {
+                // Today has its yellow plate.
+                if isChosen && !isToday {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(AppTheme.text, lineWidth: 2)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityHint("Open workout details")
-        .accessibilityIdentifier("week-plan-row-\(session.title)")
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
     }
 }
 
-/// A past session: how it went against the plan, and its outcome. A run opens
-/// what the watch recorded and its rating.
-private struct HistoryRow: View {
-    var session: WorkoutSession
-    var log: PerformanceLog?
-    var runLog: RunLog?
-    /// A run without an RPE (Garmin completed it), or a 5K test without its time.
-    var needsRating: Bool
-    /// Set for a run that was logged.
-    var onOpen: (() -> Void)?
+/// What was run in a week, or what the plan has for it, at the end of its row.
+private struct WeekTotal: View {
+    static let width: CGFloat = 50
+    var distance: WeekDistance?
 
-    /// What the athlete ran per repetition; empty for a run in one block.
-    private var repetitions: [RunLap] {
-        runLog.map { repetitionLaps($0.laps, plannedKind: session.runKind) } ?? []
+    var body: some View {
+        VStack(spacing: -1) {
+            if let distance {
+                Text(distance.km)
+                    .font(.trail(16, .bold, relativeTo: .subheadline, maximum: 18).monospacedDigit())
+                    .foregroundStyle(distance.isPlanned ? AppTheme.muted : AppTheme.text)
+                if !distance.note.isEmpty {
+                    Text(distance.note)
+                        .font(.trail(11, .regular, relativeTo: .caption2, maximum: 13).monospacedDigit())
+                        .foregroundStyle(AppTheme.muted)
+                }
+            }
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .frame(width: Self.width, height: MonthCell.height)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(distance.map { "Week total, \($0.text)" } ?? "")
+        .accessibilityHidden(distance == nil)
+    }
+}
+
+/// The day under the month, with the same rows as the list.
+private struct ChosenDay: View {
+    var day: CalendarDay
+    var words: CalendarWords
+    var onOpen: (CalendarEntry) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                let name = relativeDayName(day.date, today: words.training.today)
+                Text(name ?? longDayText(day.date))
+                    .font(.trail(18, .bold, relativeTo: .headline))
+                    .foregroundStyle(AppTheme.text)
+                if name != nil {
+                    Text(longDayText(day.date))
+                        .font(.lockinMeta)
+                        .foregroundStyle(AppTheme.muted)
+                }
+            }
+            .padding(.horizontal, 2)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+
+            if day.isEmpty {
+                QuietText(words.emptyText(on: day.date))
+            } else {
+                VStack(spacing: 0) {
+                    if let intensity = day.intensity {
+                        IntensityRow(level: intensity.level, meaning: words.meaning(of: intensity))
+                        SoftLine()
+                    }
+                    CalendarDayEntries(day: day, words: words, onOpen: onOpen)
+                }
+                .padding(.leading, 14)
+                .card(padding: 0)
+            }
+        }
+    }
+}
+
+// MARK: - Intensity
+
+/// Five small steps, filled as far as the day is heavy: green is done, grey is
+/// still to come, red was missed.
+private struct IntensitySteps: View {
+    var intensity: DayIntensity
+
+    var body: some View {
+        HStack(spacing: 1.5) {
+            ForEach(0..<DayIntensity.highest, id: \.self) { step in
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(step < intensity.level ? intensity.steps[step].stepTint : AppTheme.divider)
+                    .frame(width: 6, height: 6.5)
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// "3 of 5, a normal day for you", and where that comes from.
+private struct IntensityRow: View {
+    var level: Int
+    var meaning: String
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            HStack(alignment: .bottom, spacing: 1.5) {
+                ForEach(1...DayIntensity.highest, id: \.self) { step in
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .fill(step <= level ? AppTheme.text : AppTheme.divider)
+                        .frame(width: 4, height: 4 + CGFloat(step) * 3)
+                }
+            }
+            .frame(width: TrainingIcon.rowSize, height: 21, alignment: .bottom)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(level) of \(DayIntensity.highest)")
+                    .font(.trail(17, .bold, relativeTo: .headline).monospacedDigit())
+                    .foregroundStyle(AppTheme.text)
+                    + Text(", \(meaning)")
+                    .font(.trail(17, .regular, relativeTo: .headline))
+                    .foregroundStyle(AppTheme.text)
+                Text("Time × effort, compared with your last 6 weeks")
+                    .font(.lockinMeta)
+                    .foregroundStyle(AppTheme.muted)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 12)
+        .padding(.trailing, 12)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Intensity \(level) of \(DayIntensity.highest), \(meaning)")
+        .accessibilityHint("Time times effort, compared with your last 6 weeks")
+    }
+}
+
+// MARK: - Workouts
+
+/// Everything on one day, the race first.
+private struct CalendarDayEntries: View {
+    var day: CalendarDay
+    var words: CalendarWords
+    var onOpen: (CalendarEntry) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let race = day.race {
+                HStack(alignment: .top, spacing: 10) {
+                    RaceIcon()
+                    WorkoutText(title: words.raceName(race), lines: [words.raceLine(race)])
+                }
+                .padding(.vertical, 12)
+                .padding(.trailing, 12)
+                .accessibilityElement(children: .combine)
+            }
+            ForEach(Array(day.entries.enumerated()), id: \.element.id) { index, entry in
+                if index > 0 || day.race != nil {
+                    SoftLine()
+                }
+                CalendarEntryRow(entry: entry, date: day.date, words: words, onOpen: { onOpen(entry) })
+            }
+        }
+    }
+}
+
+/// What it is, how much, and what became of it.
+private struct CalendarEntryRow: View {
+    var entry: CalendarEntry
+    var date: Date
+    var words: CalendarWords
+    var onOpen: () -> Void
+
+    private var blocks: [RunBlock] {
+        guard entry.isRun, entry.state != .missed else { return [] }
+        if let log = entry.runLog { return finishedRunBlocks(of: log, plannedKind: entry.session?.runKind) }
+        return entry.session.map(plannedRunBlocks) ?? []
     }
 
     var body: some View {
-        if let onOpen {
-            Button(action: onOpen) {
-                row.contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(needsRating ? "Rate \(session.title)" : session.title)
-            .accessibilityValue("\(session.scheduledDate.formatted(.dateTime.weekday(.wide).day().month(.wide))), \(runDetail)")
-        } else {
-            row.accessibilityElement(children: .combine)
-        }
-    }
-
-    private var row: some View {
-        RunBlocksRow(blocks: runLog.map { finishedRunBlocks(of: $0, plannedKind: session.runKind) } ?? []) {
-            DayColumn(date: session.scheduledDate)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(session.title)
-                        .font(.lockinRowTitle)
-                        .foregroundStyle(AppTheme.text)
-                        .lineLimit(1)
-                    if onOpen != nil {
+        let lines = words.lines(for: entry)
+        let needsRating = words.needsRating(entry)
+        Button(action: onOpen) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .top, spacing: 10) {
+                    TrainingIcon(isRun: entry.isRun, state: entry.state)
+                    WorkoutText(title: entry.title, lines: lines, isProblem: entry.state == .missed)
+                    if needsRating {
+                        Text("Rate")
+                            .font(.trail(14, .semibold, relativeTo: .subheadline))
+                            .foregroundStyle(AppTheme.text)
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 32)
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(AppTheme.text, lineWidth: 2))
+                    } else {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(AppTheme.post)
+                            .frame(width: 22, height: TrainingIcon.rowSize)
                     }
                 }
-                detail
+                if !blocks.isEmpty {
+                    RunBlocksStrip(blocks: blocks)
+                        .padding(.leading, TrainingIcon.rowSize + 10)
+                }
+            }
+            .padding(.vertical, 12)
+            .padding(.trailing, 12)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(needsRating ? "Rate \(entry.title)" : entry.title)
+        .accessibilityValue(([longDayText(date), entry.state.title] + lines).joined(separator: ", "))
+        .accessibilityHint(entry.runLog == nil ? "Open workout details" : "Open the run")
+        .accessibilityIdentifier(entry.state == .open ? "week-plan-row-\(entry.title)" : "calendar-row-\(entry.title)")
+    }
+}
+
+private struct WorkoutText: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    var title: String
+    var lines: [String]
+    var isProblem = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.lockinRowTitle)
+                .foregroundStyle(AppTheme.text)
+            ForEach(lines, id: \.self) { line in
+                Text(dynamicTypeSize.isAccessibilitySize ? line : wrappingAtCommas(line))
                     .font(.lockinMeta.monospacedDigit())
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            if needsRating {
-                Text("Rate")
-                    .font(.trail(14, .semibold, relativeTo: .subheadline))
-                    .foregroundStyle(AppTheme.text)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: 36)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(AppTheme.text, lineWidth: 2)
-                    )
-            }
-            if session.status == .deload {
-                Text("Deload")
-                    .font(.trail(12, .semibold, relativeTo: .caption1))
-                    .foregroundStyle(AppTheme.bodyText)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(AppTheme.post, lineWidth: 1))
-            } else {
-                WorkoutStatusIcon(status: session.status)
+                    .foregroundStyle(isProblem ? AppTheme.markerRedText : AppTheme.muted)
             }
         }
-        .padding(.vertical, 10)
-        .padding(.trailing, 14)
-        .frame(minHeight: 62)
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    @ViewBuilder
-    private var detail: some View {
-        if session.status == .missed {
-            Text("Missed")
-                .fontWeight(.semibold)
-                .foregroundStyle(AppTheme.markerRedText)
-        } else if session.isRun {
-            Text(runDetail)
-                .foregroundStyle(AppTheme.muted)
-        } else if let log {
-            rpeDetail(log)
-        } else if session.status == .deload {
-            Text("Deloaded by the coach")
-                .foregroundStyle(AppTheme.muted)
+    /// Keeps "Push-up 5 x 18" on one line, also at its hyphen.
+    private func wrappingAtCommas(_ line: String) -> String {
+        line.components(separatedBy: ", ")
+            .map { $0.replacingOccurrences(of: " ", with: "\u{A0}").replacingOccurrences(of: "-", with: "-\u{2060}") }
+            .joined(separator: ", ")
+    }
+}
+
+/// A runner or a dumbbell says what it is, the colour what became of it. Only a
+/// missed one is on a disc, so that it is the first thing to see.
+private struct TrainingIcon: View {
+    static let rowSize: CGFloat = 26
+    var isRun: Bool
+    var state: CalendarEntry.State
+    var size = rowSize
+
+    var body: some View {
+        let isMissed = state == .missed
+        Image(systemName: isRun ? "figure.run" : "dumbbell.fill")
+            .font(.system(size: size * (isRun ? 0.84 : 0.66) * (isMissed ? 0.74 : 1), weight: .semibold))
+            .foregroundStyle(isMissed ? .white : state.tint)
+            .frame(width: size, height: size)
+            .background {
+                if isMissed {
+                    Circle().fill(state.tint)
+                }
+            }
+            .accessibilityHidden(true)
+    }
+}
+
+private struct RaceIcon: View {
+    var body: some View {
+        Image(systemName: "flag.checkered")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(AppTheme.text)
+            .frame(width: TrainingIcon.rowSize, height: TrainingIcon.rowSize)
+            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(AppTheme.sign))
+            .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Small parts
+
+/// Rows of a card that is drawn piece by piece, so that a long list only makes
+/// the days in sight.
+private struct CardSlice: ViewModifier {
+    var isFirst: Bool
+    var isLast: Bool
+
+    func body(content: Content) -> some View {
+        let top = isFirst ? AppTheme.cardRadius : 0
+        let bottom = isLast ? AppTheme.cardRadius : 0
+        let shape = UnevenRoundedRectangle(
+            topLeadingRadius: top, bottomLeadingRadius: bottom, bottomTrailingRadius: bottom, topTrailingRadius: top,
+            style: .continuous
+        )
+        content
+            .background(shape.fill(AppTheme.surface))
+            .overlay(shape.strokeBorder(AppTheme.divider, lineWidth: 1))
+            // Two borders that meet are one line.
+            .padding(.top, isFirst ? 0 : -1)
+    }
+}
+
+/// Back to today. Over the list it is dark, with an arrow that says which way.
+private struct TodayButton: View {
+    var icon: String?
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 13, weight: .bold))
+                        .accessibilityHidden(true)
+                }
+                Text("Today")
+                    .font(.trail(15, .semibold, relativeTo: .subheadline))
+            }
+            .foregroundStyle(icon == nil ? AppTheme.text : .white)
+            .padding(.horizontal, 14)
+            .frame(minHeight: icon == nil ? 32 : 44)
+            .background(Capsule().fill(icon == nil ? AppTheme.surface : AppTheme.text))
+            .overlay(Capsule().strokeBorder(icon == nil ? AppTheme.divider : .clear, lineWidth: 1))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("calendar-today-button")
+    }
+}
+
+private struct SoftLine: View {
+    var body: some View {
+        Rectangle().fill(AppTheme.dividerSoft).frame(height: 1)
+    }
+}
+
+private struct QuietText: View {
+    var text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.lockinBody)
+            .foregroundStyle(AppTheme.muted)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 2)
+    }
+}
+
+// MARK: - Words
+
+private func longDayText(_ date: Date) -> String {
+    date.formatted(.dateTime.weekday(.wide).day().month(.wide))
+}
+
+private func relativeDayName(_ date: Date, today: Date) -> String? {
+    if isDay(date, daysFrom: today) { return "Today" }
+    if isDay(date, daysFrom: today, offset: 1) { return "Tomorrow" }
+    if isDay(date, daysFrom: today, offset: -1) { return "Yesterday" }
+    return nil
+}
+
+private func relativeWeekName(_ start: Date, today: Date, calendar: Calendar = .current) -> String? {
+    guard let thisWeek = calendar.dateInterval(of: .weekOfYear, for: today)?.start else { return nil }
+    switch calendar.dateComponents([.weekOfYear], from: thisWeek, to: start).weekOfYear {
+    case .some(0): return "This week"
+    case .some(1): return "Next week"
+    case .some(-1): return "Last week"
+    default: return nil
+    }
+}
+
+/// "14 – 20 Dec", "28 Dec – 3 Jan".
+private func weekRangeText(_ start: Date, calendar: Calendar = .current) -> String {
+    let end = calendar.date(byAdding: .day, value: 6, to: start) ?? start
+    if calendar.isDate(start, equalTo: end, toGranularity: .month) {
+        return (start..<end).formatted(.interval.day().month(.abbreviated))
+    }
+    // An interval into the next year would get two years in it.
+    let style = Date.FormatStyle.dateTime.day().month(.abbreviated)
+    return "\(start.formatted(style)) – \(end.formatted(style))"
+}
+
+extension CalendarEntry.State {
+    var title: String {
+        switch self {
+        case .open: "planned"
+        case .done: "done"
+        case .missed: "missed"
         }
     }
 
-    private var runDetail: String {
-        let planned = session.plannedDistanceKm
-        guard let runLog else {
-            return planned > 0 ? "\(runDistanceText(km: planned)) planned" : "Run"
+    /// Green is done, red is missed, grey is still to come.
+    var tint: Color {
+        switch self {
+        case .open: AppTheme.faint
+        case .done: AppTheme.markerGreen
+        case .missed: AppTheme.markerRed
         }
-        var parts: [String] = []
-        // Over the warm-up, the jogs and the cool-down the run's own pace and
-        // heart rate say little; the pace of the repetitions does.
-        if repetitions.count > 1 {
-            parts = [
-                runDistanceText(km: runLog.distanceKm),
-                "reps \(runPaceText(secondsPerKm: averagePaceSecPerKm(of: repetitions)))"
-            ]
-            if runLog.rpe > 0 {
-                parts.append("RPE \(runLog.rpe)")
-            }
-            return parts.joined(separator: ", ")
+    }
+
+    /// As full blocks the grey has to be lighter to stay behind the green.
+    var stepTint: Color { self == .open ? AppTheme.post : tint }
+}
+
+/// The running of one week.
+struct WeekDistance: Equatable {
+    /// "35,6"
+    var km: String
+    /// "of 51,5" while the week has runs to come, "planned" in a later week.
+    var note = ""
+    /// "30 of 51,5 km"
+    var text: String
+    var isPlanned = false
+}
+
+/// What the calendar says about a day and the workouts on it.
+struct CalendarWords {
+    let training: TrainingCalendar
+
+    /// What comes after "3 of 5".
+    func meaning(of intensity: DayIntensity) -> String {
+        switch intensity.level {
+        case _ where intensity.steps.contains(.missed): "missed"
+        case 1: "a light day for you"
+        case 2: "lighter than usual"
+        case 3: "a normal day for you"
+        case 4: "heavier than usual"
+        default: "one of your heaviest days"
         }
-        if planned > 0 {
-            let plannedNumber = planned.formatted(.number.precision(.fractionLength(0...1)))
-            parts.append("\(runLog.distanceKm.formatted(.number.precision(.fractionLength(0...1)))) of \(plannedNumber) km")
-        } else {
-            parts.append(runDistanceText(km: runLog.distanceKm))
+    }
+
+    /// Under the name of the month: "134,7 km, 15 runs, 11 strength". What was
+    /// done, or what is planned in a month that has yet to begin. Empty for a
+    /// month without training: the text under its days says why.
+    func summary(ofMonth month: Date) -> String {
+        let days = training.days(ofMonth: month)
+        let done = days.flatMap(\.entries).filter { $0.state == .done }
+        let shown = done.isEmpty ? days.flatMap(\.entries).filter { $0.state == .open } : done
+        guard !shown.isEmpty else { return "" }
+        let km = done.isEmpty ? shown.reduce(0) { $0 + $1.distanceKm } : days.reduce(0) { $0 + $1.ranKm }
+        let runs = shown.filter(\.isRun).count
+        let strength = shown.count - runs
+        let parts = [
+            km > 0 ? runDistanceText(km: km) : "", runs > 0 ? "\(runs) \(runs == 1 ? "run" : "runs")" : "",
+            strength > 0 ? "\(strength) strength" : ""
+        ]
+        return parts.filter { !$0.isEmpty }.joined(separator: ", ") + (done.isEmpty ? " planned" : "")
+    }
+
+    /// "17 days to your first timed 5K", or to the race of somebody who trains
+    /// for a longer one. Nil when there is no day to count to.
+    func countdown(blockStart: Date, longRunDay: TrainingWeekday?) -> String? {
+        guard let race = training.race, training.plannedThrough != nil else { return nil }
+        let day = race.isSpeedGoal ? training.nextTimedFiveK(blockStart: blockStart, longRunDay: longRunDay) : race.raceDate
+        let name = race.isSpeedGoal ? "your \(race.currentMeasuredAt == nil ? "first" : "next") timed 5K" : raceName(race)
+        switch day.map({ training.days(from: training.today, to: $0) }) {
+        case .some(0): return "Today: \(name)"
+        case .some(1): return "Tomorrow: \(name)"
+        case .some(let days) where days > 1: return "\(days) days to \(name)"
+        default: return nil
         }
-        if runLog.averagePaceSecPerKm > 0 {
-            parts.append(runPaceText(secondsPerKm: runLog.averagePaceSecPerKm))
+    }
+
+    private static let nothingPlanned = "Nothing planned yet. Your coach plans the week from Coach."
+
+    /// Under the last day of the list. Nil when an empty today says it already.
+    var listEnd: String? {
+        guard training.plannedThrough == nil else {
+            return "The coach plans \(TrainingCalendar.plannedDaysAhead) days ahead and adds a day every night."
         }
-        if runLog.averageHr > 0 {
-            parts.append("\(runLog.averageHr) bpm")
+        return training.day(training.today).isEmpty ? nil : Self.nothingPlanned
+    }
+
+    func emptyText(on date: Date) -> String {
+        if date < training.today { return "No training" }
+        if training.plannedThrough == nil { return Self.nothingPlanned }
+        return training.isPlanned(date) ? "Rest day" : "Not planned yet. The coach plans \(TrainingCalendar.plannedDaysAhead) days ahead."
+    }
+
+    /// Nil for a week without runs. 0 when all of them were missed.
+    func distance(of week: CalendarWeek) -> WeekDistance? {
+        func number(_ km: Double) -> String { km.formatted(.number.precision(.fractionLength(0...1))) }
+        let all = week.ranKm + week.openKm
+        guard all > 0 || week.days.contains(where: { $0.entries.contains { $0.isRun && $0.state == .missed } }) else { return nil }
+        if week.start > training.today {
+            return WeekDistance(km: number(all), note: "planned", text: "\(runDistanceText(km: all)) planned so far", isPlanned: true)
         }
-        if runLog.rpe > 0 {
-            parts.append("RPE \(runLog.rpe)")
-        }
+        guard week.openKm > 0 else { return WeekDistance(km: number(all), text: runDistanceText(km: all)) }
+        return WeekDistance(km: number(week.ranKm), note: "of \(number(all))", text: "\(number(week.ranKm)) of \(runDistanceText(km: all))")
+    }
+
+    func raceName(_ race: RaceGoal) -> String {
+        race.name.isEmpty ? "Race" : race.name
+    }
+
+    func raceLine(_ race: RaceGoal) -> String {
+        var parts = ["Race day"]
+        if race.distanceKm > 0 { parts.append(runDistanceText(km: race.distanceKm)) }
+        if race.goalSeconds > 0 { parts.append("goal \(movingTimeText(seconds: race.goalSeconds))") }
         return parts.joined(separator: ", ")
     }
 
-    /// "RPE 6 planned, 8 logged. 2 harder": the plan-versus-reality read.
-    private func rpeDetail(_ log: PerformanceLog) -> Text {
-        let actual = min(10, max(1, log.rpe))
-        guard let planned = plannedRPEForDisplay(log: log), (1...10).contains(planned) else {
-            return Text("RPE \(actual) logged").foregroundStyle(AppTheme.muted)
-        }
-        let base = Text("RPE \(planned) planned, \(actual) logged. ").foregroundStyle(AppTheme.muted)
-        let difference = actual - planned
-        if difference == 0 {
-            return base + Text("On plan").foregroundStyle(AppTheme.muted)
-        }
-        if difference > 0 {
-            return base + Text("\(difference) harder").fontWeight(.semibold).foregroundStyle(AppTheme.markerRedText)
-        }
-        return base + Text("\(-difference) easier").fontWeight(.semibold).foregroundStyle(AppTheme.text)
+    /// A run without an RPE (Garmin completed it), or a 5K test without its time.
+    func needsRating(_ entry: CalendarEntry) -> Bool {
+        guard let log = entry.runLog else { return false }
+        return log.rpe == 0 || entry.session.map { needsFiveKResult(session: $0, runLog: log, goal: training.race) } == true
     }
 
-    private func plannedRPEForDisplay(log: PerformanceLog) -> Int? {
-        if log.hasPlannedRPESnapshot {
-            return log.plannedRPE
-        }
-        if (1...10).contains(session.plannedEffortTargetRPE) {
-            return session.plannedEffortTargetRPE
-        }
-        return session.plannedEffortLabel?.defaultTargetRPE
+    /// A day of the month, read aloud.
+    func spokenText(_ day: CalendarDay) -> String {
+        var parts = [(day.date == training.today ? "Today, " : "") + longDayText(day.date)]
+        if let race = day.race { parts.append(raceName(race)) }
+        parts += day.entries.map { "\($0.title), \($0.state.title)" }
+        if let intensity = day.intensity { parts.append("Intensity \(intensity.level) of \(DayIntensity.highest)") }
+        if day.isEmpty { parts.append(emptyText(on: day.date)) }
+        return parts.joined(separator: ". ")
     }
-}
 
-private struct HistoryPager: View {
-    var page: Int
-    var totalPages: Int
-    var onPrevious: () -> Void
-    var onNext: () -> Void
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Button("Previous", action: onPrevious)
-                .disabled(page <= 1)
-                .foregroundStyle(page <= 1 ? AppTheme.post : AppTheme.text)
-                .frame(minHeight: 44)
-            Spacer()
-            Text("Page \(page) of \(totalPages)")
-                .font(.lockinMeta.monospacedDigit())
-                .foregroundStyle(AppTheme.muted)
-            Spacer()
-            Button("Next", action: onNext)
-                .disabled(page >= totalPages)
-                .foregroundStyle(page >= totalPages ? AppTheme.post : AppTheme.text)
-                .frame(minHeight: 44)
+    /// The lines under the title of a workout.
+    func lines(for entry: CalendarEntry) -> [String] {
+        switch entry.state {
+        case .missed: ["Missed"]
+        case .open: openLines(entry)
+        case .done: entry.isRun ? [ranText(entry)] : trainedLines(entry)
         }
-        .font(.trail(15, .semibold, relativeTo: .subheadline))
-        .buttonStyle(.plain)
+    }
+
+    private func openLines(_ entry: CalendarEntry) -> [String] {
+        guard let session = entry.session else { return [] }
+        let prescriptions = training.prescriptions(of: session)
+        let minutes = session.isRun ? session.estimatedDurationMinutes : estimatedWorkoutDurationMinutes(for: session, prescriptions: prescriptions)
+        var parts: [String] = []
+        if session.isRun, session.plannedDistanceKm > 0 { parts.append(runDistanceText(km: session.plannedDistanceKm)) }
+        if minutes > 0 { parts.append(signDurationText(minutes: minutes)) }
+        if let effort = session.plannedEffortLabel {
+            parts.append(effort.title.lowercased())
+            if session.plannedEffortTargetRPE > 0 { parts.append("RPE \(session.plannedEffortTargetRPE)") }
+        }
+        let work = prescriptions.filter { $0.plannedEffortLabel != .light }
+        let sets = (work.isEmpty ? prescriptions : work).map { "\($0.exercise.title) \(prescriptionText($0))" }
+        let isLate = session.scheduledDate < training.today
+        return [isLate ? "Not logged yet" : "", parts.joined(separator: ", "), sets.joined(separator: ", ")].filter { !$0.isEmpty }
+    }
+
+    private func trainedLines(_ entry: CalendarEntry) -> [String] {
+        guard let log = entry.strengthLog else { return entry.session?.status == .deload ? ["Deload"] : [] }
+        var best: [String] = []
+        if log.loggedPullUps { best.append("\(log.pullUps) pull-ups") }
+        if log.loggedPushUps { best.append("\(log.pushUps) push-ups") }
+        if log.loggedPlankSeconds { best.append("\(format(seconds: log.plankSeconds)) plank") }
+        var effort = "RPE \(log.rpe)"
+        if let planned = plannedRPE(of: entry) {
+            let delta = log.rpe - planned
+            effort += delta == 0 ? ", as planned" : ", \(abs(delta)) \(delta > 0 ? "harder" : "easier") than planned"
+        }
+        if entry.session?.status == .deload { effort += ", deload" }
+        return [best.joined(separator: ", "), effort].filter { !$0.isEmpty }
+    }
+
+    /// As it was when the session was logged, or else as it is in the plan.
+    private func plannedRPE(of entry: CalendarEntry) -> Int? {
+        if let log = entry.strengthLog, log.hasPlannedRPESnapshot { return log.plannedRPE }
+        guard let session = entry.session else { return nil }
+        return session.plannedEffortTargetRPE > 0 ? session.plannedEffortTargetRPE : session.plannedEffortLabel?.defaultTargetRPE
+    }
+
+    private func ranText(_ entry: CalendarEntry) -> String {
+        let planned = entry.session?.plannedDistanceKm ?? 0
+        guard let log = entry.runLog else { return planned > 0 ? "\(runDistanceText(km: planned)) planned" : "Run" }
+        // Over the warm-up, the jogs and the cool-down the run's own pace and
+        // heart rate say little; the pace of the repetitions does.
+        let repetitions = repetitionLaps(log.laps, plannedKind: entry.session?.runKind)
+        var parts: [String] = []
+        if repetitions.count > 1 {
+            parts = [runDistanceText(km: log.distanceKm), "reps \(runPaceText(secondsPerKm: averagePaceSecPerKm(of: repetitions)))"]
+        } else {
+            let ran = log.distanceKm.formatted(.number.precision(.fractionLength(0...1)))
+            parts.append(planned > 0 ? "\(ran) of \(runDistanceText(km: planned))" : "\(ran) km")
+            if log.averagePaceSecPerKm > 0 { parts.append(runPaceText(secondsPerKm: log.averagePaceSecPerKm)) }
+            if log.averageHr > 0 { parts.append("\(log.averageHr) bpm") }
+        }
+        if log.rpe > 0 { parts.append("RPE \(log.rpe)") }
+        if entry.session?.status == .deload { parts.append("deload") }
+        return parts.joined(separator: ", ")
     }
 }
 
 // MARK: - Session preview
 
-/// Read-only session detail, from Log's coming-up list and Today's week
-/// trail: a sign with the day, then the planned work block by block.
-struct FutureWorkoutPreviewSheet: View {
+/// Read-only session detail, from the calendar and Today's week trail: a sign
+/// with the day, what was logged, then the planned work block by block.
+struct WorkoutDetailsSheet: View {
     var session: WorkoutSession
     var blocks: [WorkoutBlock]
     var prescriptions: [SetPrescription]
+    /// Set once a strength session is done.
+    var log: PerformanceLog?
 
     @Environment(\.dismiss) private var dismiss
 
@@ -545,7 +1267,12 @@ struct FutureWorkoutPreviewSheet: View {
                         grade: session.plannedEffortLabel.map(TrailGrade.init)
                     )
 
-                    AvailabilityNote(session: session)
+                    if session.status != .completed || log == nil {
+                        AvailabilityNote(session: session)
+                    }
+                    if let log {
+                        LoggedStrength(log: log)
+                    }
 
                     if !summaryText.isEmpty {
                         Text(summaryText)
@@ -625,7 +1352,8 @@ private struct AvailabilityNote: View {
         case .deload:
             return ("arrow.down.circle", "Deloaded by the coach.", false)
         case .missed:
-            return ("xmark.circle", "Missed. If you did train, log it from Today.", true)
+            let isYesterday = isDay(session.scheduledDate, daysFrom: today, offset: -1)
+            return ("xmark.circle", isYesterday ? "Missed. If you did train, log it from Today." : "Missed.", true)
         case .planned:
             if isDay(session.scheduledDate, daysFrom: today) {
                 return ("calendar", "Due today. Check it off and log it from Today.", false)
@@ -647,6 +1375,51 @@ private struct AvailabilityNote: View {
         }
         .font(.trail(14, .regular, relativeTo: .subheadline))
         .foregroundStyle(content.isProblem ? AppTheme.markerRedText : AppTheme.muted)
+    }
+}
+
+/// What the athlete filled in after a strength session.
+private struct LoggedStrength: View {
+    var log: PerformanceLog
+
+    private var rows: [(title: String, value: String)] {
+        var rows: [(String, String)] = []
+        if log.loggedPullUps { rows.append(("Pull-ups, best set", "\(log.pullUps)")) }
+        if log.loggedPushUps { rows.append(("Push-ups, best set", "\(log.pushUps)")) }
+        if log.loggedPlankSeconds { rows.append(("Plank, best hold", format(seconds: log.plankSeconds))) }
+        rows.append(("Effort", "RPE \(log.rpe)" + (log.hasPlannedRPESnapshot ? ", planned \(log.plannedRPE)" : "")))
+        if log.painLevel > 0 { rows.append(("Pain", "\(log.painLevel), \(ReadinessScale.pain(log.painLevel).label.lowercased())")) }
+        if let feel = (1...5).first(where: { ReadinessScale.fatigueLevel(fromHowFelt: $0) == log.fatigueLevel }) {
+            rows.append(("Felt", ReadinessScale.howIFelt(feel).label.lowercased()))
+        }
+        return rows
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Logged")
+                .font(.trail(15, .semibold, relativeTo: .subheadline))
+                .foregroundStyle(AppTheme.muted)
+                .padding(.horizontal, 2)
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(rows.enumerated()), id: \.offset) { index, row in
+                    if index > 0 {
+                        Hairline()
+                    }
+                    PreviewInfoRow(title: row.title, value: row.value)
+                }
+                if !log.notes.isEmpty {
+                    Hairline()
+                    Text(log.notes)
+                        .font(.lockinBody)
+                        .foregroundStyle(AppTheme.bodyText)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.vertical, 14)
+                }
+            }
+            .padding(.horizontal, 16)
+            .card(padding: 0)
+        }
     }
 }
 
