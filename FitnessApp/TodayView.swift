@@ -133,7 +133,7 @@ struct TodayView: View {
                 LogRunView(mode: .rate(log, sessions.first { $0.id == log.sessionId }), profile: profile)
             }
             .sheet(item: $previewSession) { session in
-                FutureWorkoutPreviewSheet(
+                WorkoutDetailsSheet(
                     session: session,
                     blocks: blocksForSession(session),
                     prescriptions: prescriptionsForSession(session)
@@ -258,7 +258,7 @@ struct TodayView: View {
             VStack(alignment: .leading, spacing: 16) {
                 Text(finishedToday
                     ? "Today's session is logged. The coach updates its read from it."
-                    : "Nothing to log today. Sessions open in Log on their day.")
+                    : "Nothing to log today. Calendar shows what comes next.")
                     .font(.lockinBody)
                     .foregroundStyle(AppTheme.bodyText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -699,7 +699,7 @@ private struct RunRouteSection: View {
             WatchStatusRow(session: session)
 
             if session.isFiveKTest {
-                NoteText("After the test, tap Rate next to this run in Log and fill in your 5K time.")
+                NoteText("After the test, tap Rate next to this run in Calendar and fill in your 5K time.")
             }
 
             // Garmin completes runs automatically; this is for runs without

@@ -53,6 +53,9 @@ struct RootView: View {
         if arguments.contains("SeedSpeedGoal") {
             try? seedSpeedGoalPreview(in: modelContext, sprintsToday: arguments.contains("SeedSprintsToday"))
         }
+        if arguments.contains("SeedMonthsOfTraining") {
+            try? seedMonthsOfTraining(in: modelContext)
+        }
     }
     #endif
 }
@@ -136,6 +139,68 @@ func seedSpeedGoalPreview(
         runTargetType: .pace, runTargetLow: 390, runTargetHigh: 430, runZone: "Zone 2",
         runSteps: [RunStep(kind: "run", meters: 12_000)]
     ))
+    try modelContext.save()
+}
+
+/// Before the two weeks: eighteen more of running and strength, with a missed
+/// session now and then, a week off, and some runs outside the plan.
+func seedMonthsOfTraining(in modelContext: ModelContext, now: Date = Date(), calendar: Calendar = .current) throws {
+    func strength(_ focus: SessionFocus, _ title: String, on day: Date, week: Int, status: SessionStatus) {
+        let session = insertPreviewSession(
+            date: day, title: title, weekIndex: 0, focus: focus, status: status, scoreImpact: 0,
+            summary: "AI: Strict work from the generated week.", pullTarget: 5, pushTarget: 18, plankTarget: 60, plannedRPE: 7, in: modelContext
+        )
+        guard status == .completed else { return }
+        modelContext.insert(PerformanceLog(
+            sessionId: session.id, completedAt: day, pullUps: 12 - week / 3, pushUps: 40 - week, plankSeconds: 150 - week * 4,
+            loggedPullUps: focus == .pull, loggedPushUps: focus == .push, loggedPlankSeconds: focus == .core,
+            rpe: 6 + week % 3, plannedRPE: 7, painLevel: 0, fatigueLevel: 5, notes: ""
+        ))
+    }
+    func run(_ kind: RunKind?, _ title: String, km: Double, pace: Int, on day: Date, status: SessionStatus = .completed) {
+        var sessionId = RunLog.unattachedSessionId
+        if let kind {
+            let session = WorkoutSession(
+                scheduledDate: day, title: title, weekIndex: 0, focus: .mixed, status: status,
+                summary: "AI: From the generated running week.", estimatedDurationMinutes: Int(km) * pace / 60, discipline: .running,
+                runKind: kind, plannedDistanceKm: km, runTargetType: .pace, runTargetLow: pace - 15, runTargetHigh: pace + 15
+            )
+            modelContext.insert(session)
+            sessionId = session.id
+        }
+        guard status == .completed else { return }
+        let laps = kind == .intervals
+            ? [RunLap(kind: "warmup", meters: 1_600, seconds: 620, averageHr: 132)]
+                + Array(repeating: [RunLap(kind: "work", meters: 400, seconds: 88, averageHr: 170), RunLap(kind: "recover", meters: 200, seconds: 80, averageHr: 150)], count: 6).flatMap { $0 }
+                + [RunLap(kind: "cooldown", meters: 1_200, seconds: 480, averageHr: 140)]
+            : (0..<Int(km)).map { RunLap(kind: "run", meters: 1_000, seconds: Double(pace + ($0 % 3) * 4), averageHr: 138 + $0) }
+        modelContext.insert(RunLog(
+            sessionId: sessionId, completedAt: day, distanceKm: km, movingSeconds: Int(km) * pace, averageHr: 146, averagePaceSecPerKm: pace,
+            rpe: 5, feelScore: 3, garminActivityId: "preview-\(day.timeIntervalSince1970)", source: .garmin, laps: laps
+        ))
+    }
+
+    for offset in -140 ... -15 where !(63..<70).contains(-offset) {
+        guard let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now)) else { continue }
+        let week = -offset / 7
+        let status: SessionStatus = offset % 11 == 0 ? .missed : .completed
+        switch calendar.component(.weekday, from: day) {
+        case 1 where week % 3 == 0: run(nil, "", km: 5.2, pace: 400, on: day)
+        case 2: strength(.pull, "Pull strength", on: day, week: week, status: status)
+        case 3: run(.intervals, "6 × 400 m", km: 6.4, pace: 380, on: day, status: status)
+        case 4: strength(.push, "Push volume", on: day, week: week, status: status)
+        case 5:
+            run(.easy, "Easy Run", km: 7, pace: 395, on: day)
+            strength(.core, "Core control", on: day, week: week, status: status)
+        case 7: run(.long, "Long Run", km: Double(18 - week / 3), pace: 405, on: day, status: status)
+        default: break
+        }
+    }
+    // The plan reaches six days ahead, on most days into next week.
+    if let day = calendar.date(byAdding: .day, value: 6, to: calendar.startOfDay(for: now)) {
+        run(.easy, "Easy Run", km: 8, pace: 395, on: day, status: .planned)
+        strength(.push, "Push volume", on: day, week: 0, status: .planned)
+    }
     try modelContext.save()
 }
 

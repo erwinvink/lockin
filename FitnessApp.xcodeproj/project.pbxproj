@@ -21,6 +21,7 @@
 		AA0000000000000000000112 /* FitnessAppUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000212 /* FitnessAppUITests.swift */; };
 		AA0000000000000000000113 /* PersistenceResetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000214 /* PersistenceResetTests.swift */; };
 		AA00000000000000000001A2 /* NewPlanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A2 /* NewPlanTests.swift */; };
+		AA00000000000000000001A5 /* TrainingCalendarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A5 /* TrainingCalendarTests.swift */; };
 		AA0000000000000000000114 /* AppShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000230 /* AppShellView.swift */; };
 		AA0000000000000000000115 /* LockinComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000231 /* LockinComponents.swift */; };
 		AA0000000000000000000116 /* TrainingPlanStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000232 /* TrainingPlanStore.swift */; };
@@ -34,6 +35,8 @@
 		AA000000000000000000011D /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000239 /* SettingsView.swift */; };
 		AA000000000000000000011E /* LogWorkoutView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000023A /* LogWorkoutView.swift */; };
 		AA00000000000000000001A3 /* RunBlocks.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A3 /* RunBlocks.swift */; };
+		AA00000000000000000001A4 /* TrainingCalendar.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A4 /* TrainingCalendar.swift */; };
+		AA00000000000000000001A6 /* MonthLandscape.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A6 /* MonthLandscape.swift */; };
 		AA000000000000000000011F /* CoachChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000023B /* CoachChatView.swift */; };
 /* End PBXBuildFile section */
 
@@ -70,6 +73,7 @@
 		AA0000000000000000000213 /* FitnessApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = FitnessApp.entitlements; sourceTree = "<group>"; };
 		AA0000000000000000000214 /* PersistenceResetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PersistenceResetTests.swift; sourceTree = "<group>"; };
 		AA00000000000000000002A2 /* NewPlanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewPlanTests.swift; sourceTree = "<group>"; };
+		AA00000000000000000002A5 /* TrainingCalendarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingCalendarTests.swift; sourceTree = "<group>"; };
 		AA0000000000000000000221 /* FitnessApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FitnessApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000222 /* FitnessAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FitnessAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000223 /* FitnessAppUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FitnessAppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -86,6 +90,8 @@
 		AA0000000000000000000239 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
 		AA000000000000000000023A /* LogWorkoutView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LogWorkoutView.swift; sourceTree = "<group>"; };
 		AA00000000000000000002A3 /* RunBlocks.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RunBlocks.swift; sourceTree = "<group>"; };
+		AA00000000000000000002A4 /* TrainingCalendar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingCalendar.swift; sourceTree = "<group>"; };
+		AA00000000000000000002A6 /* MonthLandscape.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonthLandscape.swift; sourceTree = "<group>"; };
 		AA000000000000000000023B /* CoachChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachChatView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -149,6 +155,8 @@
 				AA0000000000000000000239 /* SettingsView.swift */,
 				AA000000000000000000023A /* LogWorkoutView.swift */,
 				AA00000000000000000002A3 /* RunBlocks.swift */,
+				AA00000000000000000002A4 /* TrainingCalendar.swift */,
+				AA00000000000000000002A6 /* MonthLandscape.swift */,
 				AA0000000000000000000209 /* Assets.xcassets */,
 				AA0000000000000000000213 /* FitnessApp.entitlements */,
 			);
@@ -160,6 +168,7 @@
 			children = (
 				AA0000000000000000000210 /* TrainingEngineTests.swift */,
 				AA00000000000000000002A2 /* NewPlanTests.swift */,
+				AA00000000000000000002A5 /* TrainingCalendarTests.swift */,
 				AA0000000000000000000211 /* CoachValidationTests.swift */,
 				AA0000000000000000000214 /* PersistenceResetTests.swift */,
 			);
@@ -335,6 +344,8 @@
 				AA000000000000000000011D /* SettingsView.swift in Sources */,
 				AA000000000000000000011E /* LogWorkoutView.swift in Sources */,
 				AA00000000000000000001A3 /* RunBlocks.swift in Sources */,
+				AA00000000000000000001A4 /* TrainingCalendar.swift in Sources */,
+				AA00000000000000000001A6 /* MonthLandscape.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -344,6 +355,7 @@
 			files = (
 				AA0000000000000000000110 /* TrainingEngineTests.swift in Sources */,
 				AA00000000000000000001A2 /* NewPlanTests.swift in Sources */,
+				AA00000000000000000001A5 /* TrainingCalendarTests.swift in Sources */,
 				AA0000000000000000000111 /* CoachValidationTests.swift in Sources */,
 				AA0000000000000000000113 /* PersistenceResetTests.swift in Sources */,
 			);

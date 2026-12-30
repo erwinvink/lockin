@@ -23,7 +23,8 @@ Core app flow:
 - Let the athlete log a session the morning after: yesterday's unlogged sessions stay on Today, and logging one that was already marked missed refunds the miss.
 - Track streak, best streak, missed trainings, and latest measured progress against goals.
 - After a pain or "very weak" log, ask the coach for a new plan; if no new plan arrives, deload the next planned strength session on the device.
-- Keep a Log screen for open future sessions and completed/missed history.
+- Keep a Calendar screen with what was done and what is planned: a month with the workouts of the chosen day under it, or one list that runs forward from the first training to the end of the plan and opens at today. An icon says what it is, green is done, red is missed, grey is still to come. Every month has its own landscape, with what the month adds up to and the days to the next timed 5K.
+- Score every day with training from 1 to 5: minutes times effort of everything on it, compared with the training days of the six weeks before it. Days to come use the coach's time and effort, finished ones the athlete's own rating and time.
 - Keep a Coach screen for generating a week, refreshing a coach verdict, checking proxy health, and choosing the model. The default coach model is `gpt-6.3-astra` at medium reasoning effort.
 - Keep a Profile screen for training-day changes, reminders, and full local reset. Changing training days, running days, the long-run day or the race goal triggers one forced replan when the athlete leaves Profile.
 
@@ -35,7 +36,7 @@ A race of 10 km or shorter also has a time now and a goal time. Running then lea
 
 With a Garmin account connected on the server, the sync is two-way:
 
-- Pull: daily wellness (sleep, HRV, body battery, training readiness, resting HR) and completed running activities. An activity on the same day as a planned run completes it (80% of the planned distance or more) or marks it partial (30% or more). A run brings the athlete's own Garmin rating (effort and feel) and its laps: the time and pace of each repetition of a structured workout, or of each kilometre of a steady run. The coach plans from the rating and the repetitions. Tapping a run in Log shows them. A rating added or corrected in Garmin follows on the next sync, until the athlete changes it in the app: then theirs counts.
+- Pull: daily wellness (sleep, HRV, body battery, training readiness, resting HR) and completed running activities. An activity on the same day as a planned run completes it (80% of the planned distance or more) or marks it partial (30% or more). A run brings the athlete's own Garmin rating (effort and feel) and its laps: the time and pace of each repetition of a structured workout, or of each kilometre of a steady run. The coach plans from the rating and the repetitions. Tapping a run in Calendar shows them. A rating added or corrected in Garmin follows on the next sync, until the athlete changes it in the app: then theirs counts.
 - Push: planned runs go to the watch as structured Garmin workouts scheduled on their calendar date, with pace or heart-rate targets when the plan sets them. Every step ends by itself at its planned distance, so the watch moves on without a button press.
 
 Without Garmin (or when the watch wasn't worn), the athlete logs a run by hand from Today with distance, moving time, RPE and feel. A later Garmin activity on the same day replaces the manual row and keeps the athlete's RPE and feel, unless the run was rated in Garmin. The app pulls Garmin in the background every 30 minutes on its own; it no longer waits for the Profile screen to be opened.
@@ -105,7 +106,9 @@ The most useful iOS source files for the Android builder:
 - `FitnessApp/TrainingPlanStore.swift` - persistence behavior for generated plans
 - `FitnessApp/TrainingEngine.swift` - local scoring, streak, deload, and fallback planning logic
 - `FitnessApp/TodayView.swift` - today's workout and logging flow
-- `FitnessApp/CalendarView.swift` - open sessions and history flow
+- `FitnessApp/TrainingCalendar.swift` - which sessions and runs belong to which day, week and month, and how heavy a day is
+- `FitnessApp/CalendarView.swift` - the month and the list of what was done and what is planned
+- `FitnessApp/MonthLandscape.swift` - the drawn landscape of each month
 - `FitnessApp/ProgressView.swift` - progress/streak display
 - `FitnessApp/CoachView.swift` - proxy/model/AI generation flow
 - `Proxy/src/server.ts` - HTTP routes exposed by the coach proxy

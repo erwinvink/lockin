@@ -34,6 +34,16 @@ test("the 12-week block runs base, threshold, speed, test and then starts again"
   assert.equal(speedFocusAt(undefined, START), null);
 });
 
+test("the app counts down to the same test weeks", () => {
+  const swift = readFileSync(join(process.cwd(), "..", "FitnessApp", "TrainingCalendar.swift"), "utf8");
+  const inApp = (name: string) => swift.match(new RegExp(`static let ${name} = (.+)`))?.[1];
+  assert.equal(inApp("weeksInBlock"), String(SPEED_GOAL.weeksInBlock));
+  assert.equal(inApp("firstTestWeeks"), `[${SPEED_GOAL.firstTestWeeks.join(", ")}]`);
+  assert.equal(inApp("testWeek"), String(SPEED_GOAL.focusUntilWeek.test));
+  assert.equal(inApp("testRepeatDays"), String(SPEED_GOAL.testRepeatDays));
+  assert.equal(inApp("measuredForDays"), String(SPEED_GOAL.measuredForDays));
+});
+
 test("a finished 5K test is not planned twice in its test week", () => {
   const weekStart = day(11 * 7 + 3);
   const session = (offset: number, status: string): PlannedSession => ({ id: "t", scheduledDate: day(11 * 7 + 3 + offset), title: TEST_TITLE, focus: "mixed", status });

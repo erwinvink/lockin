@@ -46,15 +46,13 @@ final class DesignScreenshotTour: XCTestCase {
             snap(app, "07-coach-advanced", in: directory)
         }
 
-        // Log.
-        app.tabBars.buttons["Log"].tap()
-        XCTAssertTrue(app.staticTexts["History"].waitForExistence(timeout: 5))
-        snap(app, "08-log-top", in: directory)
-        app.swipeUp()
-        snap(app, "09-log-scrolled", in: directory)
-        app.swipeDown()
+        // Calendar.
+        app.openCalendar("Month")
+        snap(app, "08-calendar-month", in: directory)
+        app.openCalendar("List")
+        snap(app, "09-calendar-list", in: directory)
 
-        // Future workout preview sheet.
+        // Workout details sheet.
         let futureWorkout = app.buttons["week-plan-row-Pull Capacity"]
         if futureWorkout.waitForExistence(timeout: 5) {
             futureWorkout.tap()
@@ -181,32 +179,23 @@ final class DesignScreenshotTour: XCTestCase {
         XCTAssertTrue(app.staticTexts["5 km time"].waitForExistence(timeout: 5))
         snap(app, "speed-3-progress-estimate", in: directory)
 
-        app.tabBars.buttons["Log"].tap()
+        app.openCalendar("List")
         let strides = app.buttons["week-plan-row-Easy run with strides"]
-        XCTAssertTrue(strides.waitForExistence(timeout: 5))
-        var attempts = 0
-        while !strides.isHittable, attempts < 6 {
-            app.swipeUp()
-            attempts += 1
-        }
+        app.reveal(strides, .up)
         strides.tap()
         XCTAssertTrue(app.staticTexts["Workout details"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Strides, 4 × 20 sec, Fast but relaxed. Easy jog 80 sec between."].exists)
         snap(app, "speed-3a-strides", in: directory)
         app.buttons["Done"].tap()
-        app.buttons["week-plan-row-Long easy run"].tap()
+        let steady = app.buttons["week-plan-row-Long easy run"]
+        app.reveal(steady, .up)
+        steady.tap()
         XCTAssertTrue(app.images["Run in blocks"].waitForExistence(timeout: 5))
         snap(app, "speed-3a-steady", in: directory)
         app.buttons["Done"].tap()
 
-        let rate = app.buttons["Rate 5K test"]
-        XCTAssertTrue(rate.waitForExistence(timeout: 5))
-        attempts = 0
         let sprints = app.buttons["6 × 100 m relaxed"]
-        while !sprints.isHittable, attempts < 6 {
-            app.swipeUp()
-            attempts += 1
-        }
+        app.reveal(sprints, .down)
         snap(app, "speed-3b-history", in: directory)
         sprints.tap()
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Average of 6 repetitions")).firstMatch.waitForExistence(timeout: 5))
@@ -214,24 +203,17 @@ final class DesignScreenshotTour: XCTestCase {
         app.swipeUp()
         snap(app, "speed-3d-run-scrolled", in: directory)
         app.buttons["Cancel"].tap()
-        // Steady runs: with its kilometres, not rated yet, and logged without laps.
-        for (index, title) in ["Long Run", "Rate Easy Run", "Easy Run"].enumerated() {
+        // Steady runs: logged without laps, with its kilometres, and not rated yet.
+        for (index, (title, direction)) in [("Easy Run", Swipe.down), ("Long Run", .up), ("Rate Easy Run", .up)].enumerated() {
             let run = app.buttons[title].firstMatch
-            attempts = 0
-            while !run.isHittable, attempts < 8 {
-                if attempts < 4 { app.swipeUp() } else { app.swipeDown() }
-                attempts += 1
-            }
+            app.reveal(run, direction)
             run.tap()
             XCTAssertTrue(app.images["Run in blocks"].waitForExistence(timeout: 5))
             snap(app, "speed-3e-steady-\(index + 1)", in: directory)
             app.buttons["Cancel"].tap()
         }
-        attempts = 0
-        while !rate.isHittable, attempts < 8 {
-            if attempts < 4 { app.swipeUp() } else { app.swipeDown() }
-            attempts += 1
-        }
+        let rate = app.buttons["Rate 5K test"]
+        app.reveal(rate, .down)
         rate.tap()
         let time = app.textFields["Time over 5 km"]
         XCTAssertTrue(time.waitForExistence(timeout: 5))
@@ -240,7 +222,7 @@ final class DesignScreenshotTour: XCTestCase {
         app.buttons["Done"].tap()
         snap(app, "speed-4-test-time", in: directory)
         let save = app.buttons["save-run-log-button"]
-        attempts = 0
+        var attempts = 0
         while !save.isHittable, attempts < 4 {
             app.swipeUp()
             attempts += 1
@@ -265,6 +247,55 @@ final class DesignScreenshotTour: XCTestCase {
         app.launch()
         XCTAssertTrue(app.staticTexts["This week"].waitForExistence(timeout: 8))
         snap(app, "speed-7-today-sprints", in: directory)
+    }
+
+    /// The calendar of an athlete with months of training behind them.
+    func testCaptureCalendar() throws {
+        guard let directory = screenshotDirectory else {
+            throw XCTSkip("SCREENSHOT_DIR not set; the tour only runs for design capture.")
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let app = XCUIApplication()
+        app.launchArguments = ["UITesting", "SeedTwoWeeksActivity", "SeedSpeedGoal", "SeedMonthsOfTraining"]
+        app.launch()
+        app.openCalendar("Month")
+        snap(app, "calendar-1-month", in: directory)
+        app.tapMonthDay("Easy run with strides, planned")
+        snap(app, "calendar-2-chosen-day", in: directory)
+        app.buttons["Next month"].tap()
+        snap(app, "calendar-3-next-month", in: directory)
+        app.buttons["calendar-today-button"].tap()
+        sleepBriefly()
+        app.buttons["Previous month"].tap()
+        snap(app, "calendar-4-past-month", in: directory)
+        app.tapMonthDay("Core control, done")
+        snap(app, "calendar-5-past-day", in: directory)
+        app.buttons["calendar-row-Core control"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Workout details"].waitForExistence(timeout: 5))
+        snap(app, "calendar-6-logged-strength", in: directory)
+        app.buttons["Done"].tap()
+
+        app.openCalendar("List")
+        snap(app, "calendar-7-list", in: directory)
+        app.swipeUp()
+        snap(app, "calendar-8-list-end", in: directory)
+        app.buttons["Month"].tap()
+        app.openCalendar("List")
+        app.swipeDown()
+        snap(app, "calendar-9-list-past", in: directory)
+        let missed = app.buttons["calendar-row-Mixed Session"]
+        app.reveal(missed, .down)
+        missed.tap()
+        XCTAssertTrue(app.staticTexts["Workout details"].waitForExistence(timeout: 5))
+        snap(app, "calendar-10-missed", in: directory)
+        app.buttons["Done"].tap()
+        app.swipeDown(velocity: .fast)
+        app.swipeDown(velocity: .fast)
+        snap(app, "calendar-11-list-months-ago", in: directory)
+        app.buttons["calendar-today-button"].tap()
+        sleepBriefly()
+        snap(app, "calendar-12-list-back-to-today", in: directory)
     }
 
     /// Needs a proxy (or a stub) answering POST /coach-chat; set
@@ -333,6 +364,55 @@ final class DesignScreenshotTour: XCTestCase {
     }
 }
 
+private enum Swipe {
+    case up
+    case down
+}
+
+private extension XCUIApplication {
+    /// The calendar keeps the view it was last in, so a test always picks one.
+    func openCalendar(_ style: String) {
+        tabBars.buttons["Calendar"].tap()
+        XCTAssertTrue(buttons[style].waitForExistence(timeout: 5))
+        buttons[style].tap()
+    }
+
+    /// The name of a month in its sky, with what the month adds up to. The app is
+    /// in English, whatever the language of the phone that runs the test.
+    func monthHeader(monthsBack: Int = 0, adds: String = ".* km, [0-9]+ runs, .*") -> XCUIElement {
+        let month = Calendar.current.date(byAdding: .month, value: -monthsBack, to: Date()) ?? Date()
+        return element(month.formatted(Date.FormatStyle(locale: Locale(identifier: "en")).month(.wide)) + adds)
+    }
+
+    /// The first element with a label like this, whatever kind it is.
+    func element(_ pattern: String) -> XCUIElement {
+        descendants(matching: .any).matching(NSPredicate(format: "label MATCHES %@", pattern)).firstMatch
+    }
+
+    /// Taps the day of the month that says this. The months next to it are there
+    /// as well, off screen, with some of the same days.
+    func tapMonthDay(_ text: String) {
+        let days = buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).allElementsBoundByIndex
+        let day = days.first { frame.contains($0.frame) }
+        XCTAssertNotNil(day, "\(text) is not in this month")
+        day?.tap()
+    }
+
+    /// Swipes until the element is there: the list only makes the days in sight,
+    /// and the name of the week lies over the first one. Down goes back in time.
+    func reveal(_ element: XCUIElement, _ direction: Swipe) {
+        func isInSight() -> Bool {
+            element.exists && element.isHittable && (frame.height * 0.25...frame.height * 0.85).contains(element.frame.midY)
+        }
+        var attempts = 0
+        while !isInSight(), attempts < 12 {
+            if direction == .up { swipeUp(velocity: .slow) } else { swipeDown(velocity: .slow) }
+            attempts += 1
+        }
+        XCTAssertTrue(isInSight(), "\(element) is not in the calendar")
+    }
+}
+
 final class FitnessAppUITests: XCTestCase {
     func testOnboardingScreenShowsGoalSetup() {
         let app = launchFreshApp()
@@ -363,18 +443,124 @@ final class FitnessAppUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["What I'll use"].exists)
     }
 
-    func testLogShowsEmptyAIOnlyStateAfterOnboarding() {
+    func testCalendarShowsEmptyAIOnlyStateAfterOnboarding() {
         let app = launchFreshApp()
         onboardDefault(app)
 
-        app.tabBars.buttons["Log"].tap()
-        XCTAssertTrue(app.staticTexts["Log"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Coming up"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Nothing planned yet. Your coach plans the week from Coach."].exists)
-        XCTAssertTrue(app.staticTexts["History"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["No history yet."].exists)
-        XCTAssertFalse(app.navigationBars["Log"].exists)
-        XCTAssertFalse(app.staticTexts["DONE"].exists)
+        for style in ["Month", "List"] {
+            app.openCalendar(style)
+            XCTAssertTrue(app.monthHeader(adds: "").waitForExistence(timeout: 5), "The month is the title")
+            let empty = app.staticTexts.matching(identifier: "Nothing planned yet. Your coach plans the week from Coach.")
+            XCTAssertTrue(empty.firstMatch.waitForExistence(timeout: 5), style)
+            XCTAssertEqual(empty.count, 1, "\(style) says it once")
+            XCTAssertFalse(app.staticTexts["Rest day"].exists, "A day nobody planned is not a rest day")
+        }
+        XCTAssertFalse(app.navigationBars["Calendar"].exists)
+    }
+
+    func testCalendarMonthShowsTheChosenDay() {
+        let app = XCUIApplication()
+        app.launchArguments = ["UITesting", "SeedTwoWeeksActivity", "SeedSpeedGoal", "SeedMonthsOfTraining"]
+        app.launch()
+        app.openCalendar("Month")
+
+        // It starts with the workouts of today and how heavy they are.
+        XCTAssertTrue(app.buttons["week-plan-row-5K-effort repeats"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.element("Intensity [1-5] of 5, .+").exists)
+        XCTAssertTrue(app.monthHeader().exists)
+        XCTAssertTrue(app.element("[0-9]+ days to your first timed 5K").exists)
+        XCTAssertFalse(app.buttons["calendar-today-button"].exists)
+
+        // Every week ends with its running.
+        let totals = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "Week total, "))
+        XCTAssertGreaterThan(totals.count, 3)
+
+        // A day that is still to come, and its workout.
+        app.tapMonthDay("Easy run with strides, planned")
+        let strides = app.buttons["week-plan-row-Easy run with strides"]
+        XCTAssertTrue(strides.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["week-plan-row-5K-effort repeats"].exists)
+        app.reveal(strides, .up)
+        strides.tap()
+        XCTAssertTrue(app.staticTexts["Workout details"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+
+        // Two months back: what the month adds up to, and the way back.
+        if !app.buttons["Previous month"].isHittable { app.swipeDown() }
+        app.buttons["Previous month"].tap()
+        XCTAssertTrue(app.buttons["calendar-today-button"].waitForExistence(timeout: 5))
+        app.buttons["Previous month"].tap()
+        XCTAssertTrue(app.monthHeader(monthsBack: 2).waitForExistence(timeout: 5))
+        app.buttons["calendar-today-button"].tap()
+        XCTAssertTrue(app.buttons["week-plan-row-5K-effort repeats"].waitForExistence(timeout: 5))
+
+        // The tab itself is a way back too, and it always opens at today.
+        app.buttons["Previous month"].tap()
+        XCTAssertTrue(app.monthHeader(monthsBack: 1).waitForExistence(timeout: 5))
+        app.tabBars.buttons["Calendar"].tap()
+        XCTAssertTrue(app.buttons["week-plan-row-5K-effort repeats"].waitForExistence(timeout: 5))
+        app.buttons["Previous month"].tap()
+        XCTAssertTrue(app.monthHeader(monthsBack: 1).waitForExistence(timeout: 5))
+        app.tabBars.buttons["Progress"].tap()
+        app.tabBars.buttons["Calendar"].tap()
+        XCTAssertTrue(app.buttons["week-plan-row-5K-effort repeats"].waitForExistence(timeout: 5))
+    }
+
+    func testCalendarListOpensAtTodayAndFindsItsWayBack() {
+        let app = XCUIApplication()
+        app.launchArguments = ["UITesting", "SeedTwoWeeksActivity", "SeedSpeedGoal", "SeedMonthsOfTraining"]
+        app.launch()
+        app.openCalendar("List")
+
+        // Months of training lie above today, and still it opens there.
+        let run = app.buttons["week-plan-row-5K-effort repeats"]
+        XCTAssertTrue(run.waitForExistence(timeout: 5))
+        XCTAssertTrue(run.isHittable)
+        let top = run.frame.minY
+        XCTAssertLessThan(top, app.frame.height * 0.4, "Today stands near the top")
+        XCTAssertTrue(app.monthHeader().exists)
+        XCTAssertFalse(app.buttons["calendar-today-button"].exists)
+
+        // The button, a second tap on the tab, and another tab in between.
+        let todayButton = app.buttons["calendar-today-button"]
+        let waysBack: [(String, () -> Void)] = [
+            ("button", { todayButton.tap() }),
+            ("tab", { app.tabBars.buttons["Calendar"].tap() }),
+            ("reopen", { app.tabBars.buttons["Progress"].tap(); app.tabBars.buttons["Calendar"].tap() })
+        ]
+        for (name, goBack) in waysBack {
+            // Until the sky is that of another month.
+            var swipes = 0
+            while app.monthHeader().exists, swipes < 6 {
+                app.swipeDown(velocity: .fast)
+                swipes += 1
+            }
+            XCTAssertFalse(app.monthHeader().exists, name)
+            XCTAssertTrue(todayButton.waitForExistence(timeout: 5), name)
+            XCTAssertFalse(run.exists && run.isHittable, name)
+            goBack()
+            XCTAssertTrue(run.waitForExistence(timeout: 5), name)
+            expectation(for: NSPredicate { _, _ in abs(run.frame.minY - top) < 24 }, evaluatedWith: run)
+            waitForExpectations(timeout: 5)
+            XCTAssertTrue(app.monthHeader().waitForExistence(timeout: 5), name)
+            XCTAssertFalse(todayButton.exists, name)
+        }
+    }
+
+    func testFinishedStrengthSessionShowsWhatWasLogged() {
+        let app = XCUIApplication()
+        app.launchArguments = ["UITesting", "SeedTwoWeeksActivity"]
+        app.launch()
+        app.openCalendar("List")
+
+        let session = app.buttons["Push + Core"]
+        app.reveal(session, .down)
+        XCTAssertTrue((session.value as? String)?.contains("28 push-ups") == true)
+        XCTAssertTrue((session.value as? String)?.contains("RPE 8, 2 harder than planned") == true)
+        session.tap()
+        XCTAssertTrue(app.staticTexts["Push-ups, best set, 28"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Effort, RPE 8, planned 6"].exists)
+        XCTAssertTrue(app.staticTexts["Good session, little tired after work."].exists)
     }
 
     func testProgressScreenAfterOnboarding() {
@@ -488,14 +674,12 @@ final class FitnessAppUITests: XCTestCase {
         app.buttons["Done"].tap()
         XCTAssertTrue(app.buttons["start-new-plan-button"].waitForExistence(timeout: 5))
 
-        // Log: history kept, the open sessions from today on are gone.
-        app.tabBars.buttons["Log"].tap()
-        XCTAssertTrue(app.staticTexts["Coming up"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["Nothing planned yet. Your coach plans the week from Coach."].exists)
-        XCTAssertFalse(app.staticTexts["Today Simulation"].exists)
+        // Calendar: history kept, the open sessions from today on are gone.
+        app.openCalendar("List")
+        XCTAssertTrue(app.staticTexts["Nothing planned yet. Your coach plans the week from Coach."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["week-plan-row-Today Simulation"].exists)
         XCTAssertFalse(app.buttons["week-plan-row-Pull Capacity"].exists)
-        XCTAssertTrue(app.staticTexts["Push + Core"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["No history yet."].exists)
+        app.reveal(app.buttons["Push + Core"], .down)
 
         // Coach: the old read is cleared and waits for the next one.
         app.tabBars.buttons["Coach"].tap()
@@ -514,13 +698,12 @@ final class FitnessAppUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["UITesting", "SeedTwoWeeksActivity", "SeedSpeedGoal"]
         app.launch()
-        app.tabBars.buttons["Log"].tap()
+        app.openCalendar("List")
 
         let sprints = app.buttons["6 × 100 m relaxed"]
-        XCTAssertTrue(sprints.waitForExistence(timeout: 5), "A finished run opens from the history")
-        scrollToHittable(sprints, in: app)
-        XCTAssertTrue((sprints.value as? String)?.contains("RPE 8") == true, "The history shows the rating")
-        XCTAssertTrue((sprints.value as? String)?.contains("reps 3:51 /km") == true, "The history shows the pace that counted")
+        app.reveal(sprints, .down)
+        XCTAssertTrue((sprints.value as? String)?.contains("RPE 8") == true, "The calendar shows the rating")
+        XCTAssertTrue((sprints.value as? String)?.contains("reps 3:51 /km") == true, "The calendar shows the pace that counted")
         sprints.tap()
 
         XCTAssertTrue(app.staticTexts["3:51 /km, Average of 6 repetitions. Planned: 4:00\u{2013}4:20 /km. All 6 faster than planned"].waitForExistence(timeout: 5))
@@ -534,7 +717,7 @@ final class FitnessAppUITests: XCTestCase {
 
         // Nobody rated the test yet: the screen must not suggest a rating.
         let unrated = app.buttons["Rate 5K test"]
-        scrollToHittable(unrated, in: app)
+        app.reveal(unrated, .up)
         unrated.tap()
         XCTAssertTrue(app.staticTexts["Not rated yet"].waitForExistence(timeout: 5))
         for value in 1...10 {
@@ -556,11 +739,10 @@ final class FitnessAppUITests: XCTestCase {
         XCTAssertEqual(blocks.value as? String, "Warm-up, 6 × 400 m, Cool-down")
 
         // Runs that are still to come, a steady one too.
-        app.tabBars.buttons["Log"].tap()
+        app.openCalendar("List")
         for (title, value) in [("Easy run with strides", "Easy 2 km, 4 × 20 sec, Easy 700 m"), ("Long easy run", "12 km")] {
             let run = app.buttons["week-plan-row-\(title)"]
-            XCTAssertTrue(run.waitForExistence(timeout: 5))
-            scrollToHittable(run, in: app)
+            app.reveal(run, .up)
             run.tap()
             XCTAssertTrue(app.staticTexts["Workout details"].waitForExistence(timeout: 5))
             XCTAssertEqual(blocks.value as? String, value)
@@ -569,8 +751,7 @@ final class FitnessAppUITests: XCTestCase {
 
         // A steady run: every kilometre, and its average as the headline.
         let long = app.buttons["Long Run"]
-        XCTAssertTrue(long.waitForExistence(timeout: 5))
-        scrollToHittable(long, in: app)
+        app.reveal(long, .down)
         long.tap()
         XCTAssertTrue(blocks.waitForExistence(timeout: 5))
         XCTAssertTrue((blocks.value as? String)?.hasPrefix("6:48, 6:42, 6:39, ") == true)
@@ -613,16 +794,12 @@ final class FitnessAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Pull-up"].exists)
         XCTAssertTrue(app.buttons["exercise-checkbox-unchecked"].exists)
 
-        app.tabBars.buttons["Log"].tap()
-        XCTAssertTrue(app.staticTexts["Coming up"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["History"].exists)
-        XCTAssertTrue(app.staticTexts["Today Simulation"].exists)
-        XCTAssertTrue(app.staticTexts["Core Control"].exists)
-        XCTAssertTrue(app.staticTexts["Push + Core"].exists)
-        XCTAssertFalse(app.staticTexts["No history yet."].exists)
+        app.openCalendar("List")
+        XCTAssertTrue(app.buttons["week-plan-row-Today Simulation"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Rest day"].firstMatch.exists)
 
         let futureWorkout = app.buttons["week-plan-row-Pull Capacity"]
-        XCTAssertTrue(futureWorkout.waitForExistence(timeout: 5))
+        app.reveal(futureWorkout, .up)
         futureWorkout.tap()
         XCTAssertTrue(app.staticTexts["Workout details"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Warm-up"].exists)
@@ -655,9 +832,6 @@ final class FitnessAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Next step"].exists)
         XCTAssertTrue(app.staticTexts["coach-read-updated-at"].exists)
         XCTAssertFalse(app.buttons["Read new session"].exists)
-
-        app.tabBars.buttons["Log"].tap()
-        XCTAssertTrue(app.staticTexts["Coming up"].waitForExistence(timeout: 5))
     }
 
     func testCoachChatAnswersSixConnectedQuestionsWithSeededTrainingData() throws {

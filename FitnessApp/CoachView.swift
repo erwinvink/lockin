@@ -261,7 +261,7 @@ private struct CoachReadSectionView: View {
             } else if latestPlan != nil {
                 CoachTextSection(
                     title: "Next step",
-                    bodyText: "Log the sessions from Log. After you finish one, the coach read updates from what actually happened."
+                    bodyText: "Log each session from Today. After you finish one, the coach read updates from what actually happened."
                 )
             } else if historyCount == 0 {
                 CoachTextSection(
@@ -682,7 +682,7 @@ private struct CoachInputsCard: View {
                     InfoLine(title: "Running days", value: runningDaysText)
                 }
                 InfoLine(title: "Recent training", value: historyCount == 0 ? "No logged sessions yet" : "\(historyCount) logged sessions with readiness and notes")
-                InfoLine(title: "Log context", value: plannedCount == 0 ? "No sessions in Log yet" : "\(plannedCount) recent or upcoming sessions from Log")
+                InfoLine(title: "Calendar", value: plannedCount == 0 ? "No sessions yet" : "\(plannedCount) recent or upcoming sessions")
             }
             .card(padding: 16)
             if !profile.painNotes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
