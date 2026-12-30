@@ -1,12 +1,12 @@
 import { HARD_RUN_KINDS } from "./running-phase-limits";
+import { PLANNED_OFFSETS } from "./training-weeks";
+
+export { PLANNED_OFFSETS } from "./training-weeks";
 
 /**
  * The planned week as the strength side sees it: offsets 1-6 (offset 0 is
  * today, which is locked), the full rest day, and which runs are hard work.
  */
-
-/** The day offsets a weekly plan may use. */
-export const PLANNED_OFFSETS: readonly number[] = [1, 2, 3, 4, 5, 6];
 
 /**
  * Run kinds that are hard work for strength: a long, tempo, interval or hill

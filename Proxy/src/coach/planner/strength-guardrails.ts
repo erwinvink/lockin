@@ -31,11 +31,14 @@ import { clampSessionBudget, sessionBudget, sessionBudgetForPrompt, setsWithinBu
 import {
   hasStrengthDayRules,
   isAllowedPhaseTest,
+  isEasierDay,
+  leadingRecoveryWeek,
   lighterPhaseText,
   limitHardSessions,
   testAsWorkingSets,
   phaseMaxGoalSets,
   phaseMaxHardSessions,
+  recoveryFillsPlan,
   STRENGTH_PHASE_LIMITS,
   strengthPhase,
   strengthPhaseActive,
@@ -48,6 +51,7 @@ import {
 } from "./strength-phase";
 import {
   assertNever,
+  ceilingOf,
   isBlocked,
   isCalibrationHold,
   previousWorkingPrescription,
@@ -86,7 +90,7 @@ export function annotateSession(session: { progressionRationale?: unknown }, not
   session.progressionRationale = base ? `${base} ${note}` : note;
 }
 
-/** A normal training week: normal readiness, no planned recovery week, not the race taper. */
+/** A normal training week: normal readiness, and the plan belongs to no planned recovery week or race taper (days of one may still be in it). */
 function isNormalTrainingWeek(context: CoachContext): boolean {
   return NORMAL_READINESS_STATES.has(context.readiness.state) && !strengthPhaseActive(strengthPhase(context));
 }
@@ -107,11 +111,21 @@ export function exposureMetrics(context: CoachContext): GoalMetric[] {
 
 /**
  * Fewest sets of useful goal work: 3 in a normal training week, 2 in a
- * planned recovery week, the race taper, an overreaching week or a computed
- * recovery need.
+ * planned recovery week (also on its days in a normal plan), the race taper,
+ * an overreaching week or a computed recovery need.
  */
-export function minGoalSets(context: CoachContext): number {
-  return isNormalTrainingWeek(context) ? STRENGTH_LIMITS.normalWeekGoalSets : STRENGTH_LIMITS.goalSets.min;
+export function minGoalSets(context: CoachContext, dayOffset?: unknown): number {
+  return isNormalTrainingWeek(context) && !isEasierDay(strengthPhase(context), dayOffset) ? STRENGTH_LIMITS.normalWeekGoalSets : STRENGTH_LIMITS.goalSets.min;
+}
+
+/** The strength days a normal week can ask something of: the training days outside a recovery week. */
+export function normalTrainingOffsets(context: CoachContext): number[] {
+  const phase = strengthPhase(context);
+  return trainingOffsets(context).filter((offset) => !isEasierDay(phase, offset));
+}
+
+function trainingOffsets(context: CoachContext): readonly number[] {
+  return context.profile.trainingDays.length > 0 ? context.profile.trainingDayOffsets : PLANNED_OFFSETS;
 }
 
 /**
@@ -132,7 +146,8 @@ export type StrengthSessionOptions = {
  * Fewest strength sessions this week: 3 in a normal week, whatever the
  * running week (a heavy week, hard runs, the post-race window), and never
  * more than the free training days allow (one of offsets 1-6 stays a full
- * rest day). A planned recovery week, the race taper, an overreaching week
+ * rest day, and a recovery week's days in the plan ask for no session).
+ * A planned recovery week, the race taper, an overreaching week
  * or a computed recovery need (logged pain of 4 or more) has no minimum: the
  * coach plans what is safe. The free-text profile note never lowers it; it
  * shapes the exercise choice.
@@ -142,7 +157,7 @@ export function minStrengthSessions(context: CoachContext, options: StrengthSess
   // Repeated misses in the last 14 days may reduce frequency by one session.
   const missedRecently = (context.adherence.missedLast14Days ?? 0) >= STRENGTH_LIMITS.missedSessionsLowerMinimum ? 1 : 0;
   const wanted = STRENGTH_LIMITS.minSessions.normalWeek - missedRecently;
-  return Math.max(0, Math.min(wanted, maxStrengthSessions(context, options)));
+  return Math.max(0, Math.min(wanted, maxStrengthSessions(context, options), normalTrainingOffsets(context).length));
 }
 
 /**
@@ -152,8 +167,7 @@ export function minStrengthSessions(context: CoachContext, options: StrengthSess
  * 0 when no session can be scheduled: earned progression then carries over.
  */
 export function maxStrengthSessions(context: CoachContext, options: Pick<StrengthSessionOptions, "runOffsets"> = {}): number {
-  const hasSelectedTrainingDays = context.profile.trainingDays.length > 0;
-  const allowed = new Set(hasSelectedTrainingDays ? context.profile.trainingDayOffsets : PLANNED_OFFSETS);
+  const allowed = new Set(trainingOffsets(context));
   let capacity = Math.min(context.profile.weeklySessions, allowed.size);
   if (options.runOffsets) {
     // Every run-free day is a training day: strength must leave one of them empty.
@@ -393,6 +407,13 @@ function holdBand(
   return { min: lower, max: upper };
 }
 
+/** The most a set asks on a recovery week's day: the previous working target (or the useful level above it), never the earned step. */
+export function heldTarget(entry: MetricProgression): number | null {
+  if (entry.status !== "earned") return ceilingOf(entry);
+  const held = Math.max(entry.previousTarget, entry.floor ?? 0);
+  return entry.cap === null ? held : Math.min(held, entry.cap);
+}
+
 /** What a pipeline knows about the week before planning strength. */
 export type StrengthWeekOptions = {
   /** The week's fixed runs (combined week): the rest day, the session count and the test days follow them. */
@@ -469,7 +490,7 @@ export function strengthGuardrailsForPrompt(context: CoachContext, week: Strengt
     maxHardSessionsThisWeek: maxHardStrengthSessions(context),
     overreaching: overreachingForPrompt(context),
     hardSessionRule:
-      `A session is hard when it or any exercise is hard, very_hard, or max_output; a test is one max set, labelled max_output (enforced), so it is a hard session. No hard strength on more than ${STRENGTH_LIMITS.maxConsecutiveHardDays} consecutive days, and no very_hard or max_output strength (tests included) on the day before a long run or the race.`,
+      `A session is hard when it or any exercise is hard, very_hard, or max_output; a test is one max set, labelled max_output (enforced), so it is a hard session. No hard strength on more than ${STRENGTH_LIMITS.maxConsecutiveHardDays} consecutive days, no very_hard or max_output strength (tests included) on the day before a long run or the race, and nothing hard on the day before a timed 5K or time trial.`,
     progression: Object.fromEntries(
       GOAL_METRICS.map((metric) => {
         const entry = progression[metric];
@@ -607,10 +628,15 @@ function clampStrengthPhase(
     if (!isAllowedPhaseTest(phase, session.dayOffset, session.plannedEffort)) syncSessionEffort(session, rule.noHard ? "medium" : "hard", why);
   });
 
+  // The days of a recovery week first, so the plan's own limit keeps a hard session that still fits.
+  for (const { dayOffsets, maxHardSessions } of recoveryFillsPlan(phase) ? [] : phase.recoveryWeeks) {
+    if (limitHardSessions(sessions, phase, maxHardSessions, "left in the recovery week", adjustments, sessionNotes, dayOffsets)) changed = true;
+  }
   const maxHard = phaseMaxHardSessions(phase);
   if (maxHard !== null && limitHardSessions(sessions, phase, maxHard, "in this lighter week", adjustments, sessionNotes)) changed = true;
-  const cap = phase.recoveryWeek?.hardSetCap ?? null;
-  if (cap !== null && trimHardSets(sessions, phase, cap, "the recovery week's", adjustments, sessionNotes)) changed = true;
+  for (const { dayOffsets, hardSetCap } of phase.recoveryWeeks) {
+    if (hardSetCap !== null && trimHardSets(sessions, phase, hardSetCap, "the recovery week's", adjustments, sessionNotes, dayOffsets)) changed = true;
+  }
   return changed;
 }
 
@@ -618,12 +644,14 @@ function clampStrengthPhase(
  * One useful goal block of a normal-readiness week kept inside its
  * progression entry: above the band's top it is lowered, and its sets follow
  * the entry (no target and set rise together, at most one set more than
- * before, none in a calibration hold).
+ * before, none in a calibration hold). On a recovery week's day the target
+ * holds, also when progression is earned.
  */
 function clampToProgression(
   exercise: ClampExercise,
   entry: MetricProgression,
   minSets: number,
+  easierDay: boolean,
   where: string,
   adjustments: string[],
   notes: string[]
@@ -638,6 +666,11 @@ function clampToProgression(
     notes.push(`${name} ${goalValue(metric, exercise)} -> ${max} ${unit} per set (${note})`);
     exercise[field] = max;
   };
+  if (easierDay) {
+    const ceiling = heldTarget(entry);
+    if (ceiling !== null) lowerTo(ceiling, "no progression on a recovery week's day", "no progression in the recovery week");
+    return;
+  }
   switch (entry.status) {
     case "free":
     case "reduce":
@@ -698,6 +731,7 @@ function clampToProgression(
  */
 function raiseToUsefulFloor(
   sessions: WeeklyPlan["sessions"],
+  phase: StrengthPhase,
   progression: Record<GoalMetric, MetricProgression>,
   adjustments: string[],
   sessionNotes: string[][]
@@ -707,7 +741,7 @@ function raiseToUsefulFloor(
     if (entry.floor === null) continue;
     const floor = entry.cap === null ? entry.floor : Math.min(entry.floor, entry.cap);
     const blocks = sessions.flatMap((session, sessionIndex) =>
-      (Array.isArray(session.exercises) ? session.exercises : [])
+      (Array.isArray(session.exercises) && !isEasierDay(phase, session.dayOffset) ? session.exercises : [])
         .filter((exercise) =>
           metricForExercise(exercise.exercise) === metric &&
           isUsefulGoalEffort(exercise.plannedEffort) &&
@@ -745,7 +779,6 @@ export function clampWeeklyPlan(
   const adjustments: string[] = [];
   const { progression } = strengthWeek(context, week);
   const normal = NORMAL_READINESS_STATES.has(context.readiness.state);
-  const minSets = minGoalSets(context);
   const sessions = plan.sessions.map((session) => ({
     ...session,
     plannedEffort: session.plannedEffort ? { ...session.plannedEffort } : session.plannedEffort,
@@ -772,12 +805,13 @@ export function clampWeeklyPlan(
   }
   const lighter = lighterPhaseText(phase);
   if (lighter !== null) {
-    if (phase.recoveryWeek && typeof summary === "string" && !summary.trim().startsWith("Offload:")) {
+    const recovery = leadingRecoveryWeek(phase);
+    if (recovery && typeof summary === "string" && !summary.trim().startsWith("Offload:")) {
       const rest = summary.trim().replace(/^(?:Build|Restore|Assessment):\s*/, "");
       summary = `Offload: ${rest}`;
       adjustments.push("Summary phase set to Offload: for the planned recovery week.");
     }
-    const flag = phase.recoveryWeek
+    const flag = recovery
       ? `${lighter}: lighter on purpose, so you can absorb the work of the past weeks.`
       : `${lighter}; strength stays light, and nothing hard within ${STRENGTH_PHASE_LIMITS.race.noHardWithinDays} days of the race.`;
     if (Array.isArray(safetyFlags) && !safetyFlags.includes(flag) && (fixed || safetyFlags.length === 0)) {
@@ -795,6 +829,8 @@ export function clampWeeklyPlan(
   sessions.forEach((session, sessionIndex) => {
     if (!Array.isArray(session.exercises)) return;
     const notes: string[] = sessionNotes[sessionIndex];
+    const minSets = minGoalSets(context, session.dayOffset);
+    const easierDay = isEasierDay(phase, session.dayOffset);
     for (const exercise of session.exercises) {
       const metric = metricForExercise(exercise.exercise);
       if (!metric) continue;
@@ -836,14 +872,14 @@ export function clampWeeklyPlan(
       }
 
       if (overreaching || !normal) continue;
-      clampToProgression(exercise, entry, minSets, where, adjustments, notes);
+      clampToProgression(exercise, entry, minSets, easierDay, where, adjustments, notes);
     }
   });
-  if (normal && !overreaching && !strengthPhaseActive(phase)) raiseToUsefulFloor(sessions, progression, adjustments, sessionNotes);
+  if (normal && !overreaching && !strengthPhaseActive(phase)) raiseToUsefulFloor(sessions, phase, progression, adjustments, sessionNotes);
   // The session budget comes last: a second block it cannot hold gives way.
   sessions.forEach((session, sessionIndex) => {
     for (const metric of GOAL_METRICS) {
-      clampSessionBudget(session, sessionIndex, metric, sessionBudget(metric, context.history.bestRecentTests[metric]), minSets, sessionNotes[sessionIndex], adjustments);
+      clampSessionBudget(session, sessionIndex, metric, sessionBudget(metric, context.history.bestRecentTests[metric]), minGoalSets(context, session.dayOffset), sessionNotes[sessionIndex], adjustments);
     }
   });
 

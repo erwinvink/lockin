@@ -13,7 +13,7 @@ import {
   type CoachChatResponse
 } from "./chat";
 import { coachReasoning } from "../model-selection";
-import { buildCoachChatModelInput } from "./chat-prompt";
+import { buildCoachChatModelInput, type CoachChatPromptInput } from "./chat-prompt";
 import type { CoachRequest } from "./planner/types";
 
 /** The model gets this long; the app waits 180 s for the whole route. */
@@ -43,6 +43,7 @@ export type CoachChatFallbackReason =
 
 export type AnswerCoachChatInput = BuildCoachChatInput & {
   request: CoachRequest;
+  outline?: CoachChatPromptInput["outline"];
   model: string;
   /** null when the proxy has no OpenAI key: the template answer is used. */
   callModel: CoachChatModelCall | null;
@@ -146,6 +147,7 @@ export function buildCoachChatRequestBody(
       signals: input.signals,
       evaluation: input.evaluation,
       request: input.request,
+      outline: input.outline,
       now: input.now
     }),
     ...(reasoning ? { reasoning } : {}),

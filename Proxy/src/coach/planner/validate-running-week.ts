@@ -1,4 +1,4 @@
-import { round1 } from "./numbers";
+import { orList, plural, round1 } from "./numbers";
 import {
   countedHardRuns,
   countedWeeklyClimb,
@@ -6,7 +6,10 @@ import {
   HARD_RUN_KINDS,
   isRaceDaySession,
   kmLeftAfterToday,
+  limitedQualityRuns,
   maxHardRunsFor,
+  partialRecoveryWeeks,
+  recoveryDayRuns,
   RELAXATION_LABELS,
   RUNNING_FLOOR_LIMITS,
   RUNNING_LIMITS,
@@ -17,7 +20,7 @@ import {
   type RunningGuardrails
 } from "./running-guardrails";
 import { followsTodayHardRun, todayCountsAsRun, todayHardKind, todayRunLabel } from "./running-floors";
-import { QUALITY_RUN_KINDS, runRuleFor } from "./running-phase-limits";
+import { mostQualityRuns, QUALITY_RUN_KINDS, recoveryRoom, runRuleFor } from "./running-phase-limits";
 import { contextSeason, raceTimingText } from "./season";
 import { isTestRun, isTimedRun, TEST_MIN_KM } from "./speed-goal";
 import type { CoachContext, RunningWeek } from "./types";
@@ -54,15 +57,16 @@ export function validateRunningWeek(
   const availability = runningDayAvailability(context);
   const allowed = availability.offsets;
   const hasSelectedDays = !availability.unconstrained;
-  const hasAvailableDays = allowed.length > 0;
   // Computed reasons lower the run floor (a wellness gate is not one of them).
   // The quality-run and weekly-km floors come computed in guardrails.floors.
   const relaxed = guardrails.relaxations.length > 0;
 
-  // When today's run used up the week's cap, the rest of the week may stay empty.
+  // When today's run used up the week's cap, or the free days are in a recovery week that is full, the plan may stay empty.
   const budget = weeklyBudgetAfterToday(guardrails);
-  const budgetFitsARun = budget === null || budget >= RUNNING_LIMITS.easyRunMinimumKm;
-  if (hasAvailableDays && week.sessions.length === 0 && budgetFitsARun) {
+  const fitsARun = (km: number | null) => km === null || km >= RUNNING_LIMITS.easyRunMinimumKm;
+  const recoveryWeeks = partialRecoveryWeeks(guardrails);
+  const hasRoomOn = (offset: number) => fitsARun(recoveryWeeks.find((recovery) => recovery.dayOffsets.includes(offset))?.kmLeft ?? null);
+  if (week.sessions.length === 0 && fitsARun(budget) && allowed.some(hasRoomOn)) {
     messages.push("Running week must contain at least one run when future running days are available.");
   }
 
@@ -134,6 +138,18 @@ export function validateRunningWeek(
     }
   }
 
+  for (const recovery of recoveryWeeks) {
+    const runs = recoveryDayRuns(week.sessions, recovery, guardrails);
+    const plannedKm = round1(runs.reduce((sum, session) => sum + Math.max(0, session.distanceKm), 0));
+    const room = recoveryRoom(recovery, runs);
+    if (plannedKm > room.km + 0.05) {
+      const test = recovery.fitsTimed5K && !runs.some(isTimedRun) ? " Only the timed 5K still fits there whatever is left." : "";
+      messages.push(
+        `Runs on offset ${orList(recovery.dayOffsets)} fall in the planned recovery week: ${plannedKm} km planned there, above ${room.text}. Remove at least ${round1(plannedKm - room.km)} km from these days, mainly from easy or recovery runs; safety flags cannot waive this cap.${test}`
+      );
+    }
+  }
+
   messages.push(...phaseRuleMessages(week, guardrails));
 
   const gate = guardrails.wellnessGate;
@@ -198,9 +214,10 @@ export function validateRunningWeek(
   // so it is compared directly — no name-to-offset lookup. Race exemption: when the
   // race lands inside this planning window, a maximal-distance session on the race
   // day takes long-run precedence wherever it falls (mirrors SKILL.md).
-  const maxDistance = week.sessions.reduce((max, session) => Math.max(max, session.distanceKm), 0);
   const longRunDayOffset = running?.longRunDayOffset;
-  const longestRuns = week.sessions.filter((session) => session.distanceKm === maxDistance);
+  const runsOfItsWeek = runsBesideLongRunDay(week.sessions, longRunDayOffset, guardrails);
+  const maxDistance = runsOfItsWeek.reduce((max, session) => Math.max(max, session.distanceKm), 0);
+  const longestRuns = runsOfItsWeek.filter((session) => session.distanceKm === maxDistance);
   // Race week and the week after the race hold no long run, so the long-run
   // day is free there.
   const longRunDayPhase = guardrails.phase.race?.days.find((day) => day.dayOffset === longRunDayOffset)?.phase;
@@ -217,13 +234,20 @@ export function validateRunningWeek(
     const raceDayOffset = guardrails.raceDayOffset;
     const onRaceDay = raceDayOffset !== null && longestRuns.some((session) => session.dayOffset === raceDayOffset);
     const onLongRunDay = longestRuns.some((session) => session.dayOffset === longRunDayOffset);
-    // The timed 5K stands in for the week's long run, so it may be the longest run on another day.
-    if (!onRaceDay && !onLongRunDay && !longestRuns.some(isTestRun)) {
+    // The timed 5K stands in for the week's long run: on its day another run may be longer, and on another day it may be the longest itself.
+    const testInstead = runsOfItsWeek.some((session) => isTestRun(session) && (session.dayOffset === longRunDayOffset || longestRuns.includes(session)));
+    if (!onRaceDay && !onLongRunDay && !testInstead) {
       messages.push(`The longest run must land on the selected long-run day (offset ${longRunDayOffset}).`);
     }
   }
 
   return { accepted: messages.length === 0, messages };
+}
+
+/** The runs the long run must not be shorter than. A long-run day in a recovery week is only compared with that week's own runs: its long run stays short, or it has no room left for one. */
+function runsBesideLongRunDay(sessions: RunningWeek["sessions"], longRunDayOffset: number | null | undefined, guardrails: RunningGuardrails): RunningWeek["sessions"] {
+  const recovery = guardrails.phase.recoveryWeeks.find((week) => week.dayOffsets.some((offset) => offset === longRunDayOffset));
+  return recovery ? sessions.filter((session) => recovery.dayOffsets.includes(session.dayOffset)) : sessions;
 }
 
 /**
@@ -272,7 +296,7 @@ function floorMessages(week: RunningWeek, guardrails: RunningGuardrails): string
 /** Recovery-week and race-window rules, each run by its own day. */
 function phaseRuleMessages(week: RunningWeek, guardrails: RunningGuardrails): string[] {
   const phase = guardrails.phase;
-  if (!phase.recoveryWeek && !phase.race) return [];
+  if (phase.recoveryWeeks.length === 0 && !phase.race) return [];
   const messages: string[] = [];
   week.sessions.forEach((session, index) => {
     const rule = runRuleFor(session, phase);
@@ -288,14 +312,13 @@ function phaseRuleMessages(week: RunningWeek, guardrails: RunningGuardrails): st
       messages.push(`${label} climbs ${session.elevationMeters} m over ${session.distanceKm} km; ${rule.elevationReason}: at most ${rule.maxElevationM} m. Pick a flatter route.`);
     }
   });
-  const limit = guardrails.qualityLimit;
-  if (limit) {
-    const quality = week.sessions
-      .map((session, index) => ({ session, index }))
-      .filter(({ session }) => QUALITY_RUN_KINDS.has(session.kind) && !isRaceDaySession(session, guardrails));
-    if (quality.length > limit.max) {
+  for (const limit of guardrails.qualityLimits) {
+    const quality = limitedQualityRuns(week.sessions, limit, guardrails);
+    const most = mostQualityRuns(limit, quality);
+    if (quality.length > most) {
+      const where = limit.dayOffsets ? `On offset ${orList(limit.dayOffsets)} the plan` : "The week";
       messages.push(
-        `The week has ${quality.length} quality sessions (tempo, intervals, hills: runs ${quality.map(({ index }) => index + 1).join(", ")}); ${limit.reason}, so at most ${limit.max}. Change ${quality.length - limit.max} of them to easy runs.`
+        `${where} has ${plural(quality.length, "quality session")} (tempo, intervals, hills: runs ${quality.map((session) => week.sessions.indexOf(session) + 1).join(", ")}); ${limit.reason}, so at most ${most}. Change ${quality.length - most} of them to easy runs.`
       );
     }
   }

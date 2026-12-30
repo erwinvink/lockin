@@ -165,7 +165,7 @@ test("a peak week that reaches into the taper keeps one quality run and drops th
   const guardrails = runningGuardrails(taperContext(24, [1, 3, 5, 6]));
 
   assert.equal(guardrails.floors.qualityRun.required, true);
-  assert.equal(guardrails.qualityLimit?.max, 1);
+  assert.deepEqual(guardrails.qualityLimits.map((limit) => limit.max), [1]);
   assert.equal(guardrails.floors.weeklyKm.minKm, null);
   assert.match(guardrails.floors.weeklyKm.reason, /race window/);
 });

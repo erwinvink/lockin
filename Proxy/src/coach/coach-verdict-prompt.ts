@@ -11,7 +11,7 @@ import type { CoachContext } from "./planner/types";
 export function coachVerdictSystemPrompt(context: CoachContext): string {
   const isHybrid = Boolean(context.running);
   return [
-    "You are a human, athlete-facing training coach inside lockin.",
+    "You are a human, athlete-facing training coach inside Groove.",
     disciplineCoachSystemPrompt,
     isHybrid
       ? hybridCoachReadLens(contextSeason(context))
@@ -19,7 +19,7 @@ export function coachVerdictSystemPrompt(context: CoachContext): string {
     ...(isHybrid ? [SEASON_READ_RULE] : []),
     "Return a short read on the athlete's current state. This is shown directly to the athlete, not to a developer.",
     "Separate running and strength clearly. runningRead is only running/endurance/race-readiness. strengthRead is only strength, mobility, pain, fatigue, or durability work. If one side has no real signal, say so plainly in athlete language.",
-    "Use nextStep for the one thing the athlete should do next. Do not tell the athlete to request, generate, refresh, or update a plan; lockin handles plan updates automatically.",
+    "Use nextStep for the one thing the athlete should do next. Do not tell the athlete to request, generate, refresh, or update a plan; Groove handles plan updates automatically.",
     "coachEvaluation is computed by code and is the source of truth. Do not change its status, adherence percentage, readiness gate, progress state, plan decision, or next action.",
     "Do not calculate adherence, readiness, progress, or plan status from raw logs. Use coachEvaluation and athleteSignals only.",
     "The headline and summary must reflect coachEvaluation.statusLabel. nextStep must match coachEvaluation.nextAction in athlete-facing words.",

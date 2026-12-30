@@ -1,4 +1,5 @@
 import { validTimeZone } from "../local-time";
+import { PLANNED_OFFSETS, planWeekOf, trainingWeekAt } from "./training-weeks";
 import type { CoachRequest, PlannedSession, RunningRequest, SpeedBlock, SpeedFocus, TimeGoal } from "./types";
 
 /**
@@ -7,8 +8,8 @@ import type { CoachRequest, PlannedSession, RunningRequest, SpeedBlock, SpeedFoc
  * whole way and general preparation is split into 12-week blocks, each ending
  * with a timed 5K. While the athlete's 5K time is an estimate, the base weeks
  * end with one too: threshold and speed work need a measured pace. The blocks
- * count from the plan block start, so "Start a new plan" begins with the
- * aerobic base again.
+ * count in training weeks from the plan block start (training-weeks.ts), so
+ * "Start a new plan" begins with the aerobic base again.
  */
 export const SPEED_GOAL = {
   maxDistanceKm: 10,
@@ -61,51 +62,44 @@ export function isSpeedGoal(distanceKm: number): boolean {
   return Number.isFinite(distanceKm) && distanceKm > 0 && distanceKm <= SPEED_GOAL.maxDistanceKm;
 }
 
-/** The block week of `day`, and which day of that week it is (0-6); null without a readable plan block start. */
-export function speedFocusAt(
-  blockStartedAt: string | undefined,
-  day: string
-): (Pick<SpeedBlock, "focus" | "block" | "weekOfBlock"> & { dayOfWeek: number }) | null {
-  const start = Date.parse(blockStartedAt ?? "");
-  const at = Date.parse(day);
-  if (!Number.isFinite(start) || !Number.isFinite(at)) return null;
-  const days = Math.max(0, Math.round((at - start) / DAY_MS));
-  const week = Math.floor(days / 7);
-  const weekOfBlock = (week % SPEED_GOAL.weeksInBlock) + 1;
+/** What a plan made on `day` works on: the training week it belongs to; null without a readable plan block start. */
+export function speedFocusAt(request: Pick<CoachRequest, "planBlockStartedAt" | "timeZone">, day: string): SpeedWeek | null {
+  const at = trainingWeekAt(request, day);
+  return at ? speedWeek(planWeekOf(at)) : null;
+}
+
+type SpeedWeek = Pick<SpeedBlock, "focus" | "block" | "weekOfBlock">;
+
+/** What a training week of the plan (from 1) works on. */
+export function speedWeek(week: number): SpeedWeek {
+  const weekOfBlock = ((week - 1) % SPEED_GOAL.weeksInBlock) + 1;
   const until = SPEED_GOAL.focusUntilWeek;
   const focus: SpeedFocus = weekOfBlock <= until.aerobic_base ? "aerobic_base"
     : weekOfBlock <= until.threshold ? "threshold"
       : weekOfBlock <= until.speed ? "speed" : "test";
-  return { focus, block: Math.floor(week / SPEED_GOAL.weeksInBlock) + 1, weekOfBlock, dayOfWeek: days % 7 };
+  return { focus, block: Math.floor((week - 1) / SPEED_GOAL.weeksInBlock) + 1, weekOfBlock };
 }
+
+type SpeedRequest = Pick<CoachRequest, "planBlockStartedAt" | "weekStart" | "plannedSessions" | "timeZone"> & {
+  running?: Pick<RunningRequest, "raceGoal"> & Partial<Pick<RunningRequest, "runningDays" | "runningDayOffsets" | "longRunDayOffset">>;
+};
 
 /**
  * Whether the test is done or set for today comes from the sessions the app
  * sent, also when a newer plan waits on the server: until the app is opened,
  * its own plan is the one the athlete runs.
  */
-export function computeSpeedBlock(
-  request: Pick<CoachRequest, "planBlockStartedAt" | "weekStart" | "plannedSessions" | "timeZone"> & {
-    running?: Pick<RunningRequest, "raceGoal"> & Partial<Pick<RunningRequest, "runningDays" | "runningDayOffsets" | "longRunDayOffset">>;
-  }
-): SpeedBlock | null {
-  const at = speedFocusAt(request.planBlockStartedAt, request.weekStart);
-  if (!at) return null;
-  const { dayOfWeek, ...week } = at;
-  const { weeksInBlock, firstTestWeeks, focusUntilWeek } = SPEED_GOAL;
-  const testedDaysAgo = daysSinceTest(request.plannedSessions, request.weekStart);
-  const measured = request.running !== undefined && isMeasured(request.running.raceGoal, request.weekStart);
-  const testWeeks = [...(measured || testedDaysAgo !== null ? [] : firstTestWeeks), focusUntilWeek.test];
-  const inTestWeek = testWeeks.includes(week.weekOfBlock);
-  // The plan covers offsets 1-6. The test is due from the night its long-run
-  // day comes into reach: known that early, the days before it stay easy.
-  const { runningDays = [], runningDayOffsets = [], longRunDayOffset = 0 } = request.running ?? {};
-  const testOffsets = testedDaysAgo !== null ? [] : [1, 2, 3, 4, 5, 6].filter((offset) =>
-    (runningDays.length === 0 || runningDayOffsets.includes(offset)) &&
-    testWeeks.includes(((week.weekOfBlock - 1 + Math.floor((dayOfWeek + offset) / 7)) % weeksInBlock) + 1));
-  const testDue = testOffsets.length > 0 && (inTestWeek || testOffsets.includes(longRunDayOffset));
-  const testedThisWeek = testedDaysAgo !== null && (week.focus === "test" || testedDaysAgo <= dayOfWeek);
-  const nextTestWeek = testDue && inTestWeek ? undefined : testWeeks.find((candidate) => candidate > week.weekOfBlock);
+export function computeSpeedBlock(request: SpeedRequest): SpeedBlock | null {
+  const calendar = testCalendar(request);
+  if (!calendar) return null;
+  const { today, testWeeks, testOffsets, inTestWeek, testDue, testedThisWeek } = calendar;
+  const { weeksInBlock } = SPEED_GOAL;
+  // The focus is that of the week the plan belongs to; the timed 5K follows the calendar.
+  const week = speedWeek(planWeekOf(today));
+  const thisWeek = speedWeek(today.week);
+  const isAhead = planWeekOf(today) !== today.week;
+  const nextTestWeek = testDue && inTestWeek ? undefined : testWeeks.find((candidate) => candidate > thisWeek.weekOfBlock);
+  const startOf = (weekOfBlock: number) => dateAfter(request, (weekOfBlock - thisWeek.weekOfBlock) * 7 - today.dayOfWeek);
   return {
     ...week,
     weeksInBlock,
@@ -113,12 +107,50 @@ export function computeSpeedBlock(
     ...(testDue ? { testFromDayOffset: testOffsets[0] } : {}),
     testedThisWeek,
     reason: [
-      `Week ${week.weekOfBlock} of ${weeksInBlock} in training block ${week.block}, ${FOCUS_TEXT[week.focus]}.`,
-      testDue && inTestWeek && week.focus !== "test" ? "The current 5K time is an estimate, so this week has a timed 5K." : "",
-      testedThisWeek ? "The timed 5K is done or set for today, so the rest of the week is easy." : "",
-      nextTestWeek ? `The next timed 5K comes in week ${nextTestWeek}, which starts on ${dateAfter(request, (nextTestWeek - week.weekOfBlock) * 7 - dayOfWeek)}.` : ""
+      `Week ${week.weekOfBlock} of ${weeksInBlock} in training block ${week.block}${isAhead ? ` (from ${dateAfter(request, 7 - today.dayOfWeek)})` : ""}, ${FOCUS_TEXT[week.focus]}.`,
+      testDue && inTestWeek && thisWeek.focus !== "test" ? "The current 5K time is an estimate, so this week has a timed 5K." : "",
+      testedThisWeek ? "The timed 5K is done or set for today: the rest of this training week is easy, and so are the two days after the test." : "",
+      nextTestWeek ? `The next timed 5K comes in week ${nextTestWeek}, which starts on ${startOf(nextTestWeek)}.` : ""
     ].filter(Boolean).join(" ")
   };
+}
+
+/** The training weeks around a plan that hold a timed 5K: done, set for today or still to come. */
+export type TestWeeks = {
+  thisWeek: boolean;
+  nextWeek: boolean;
+  /** Next week's test lies after the planned days, which leave room for it. */
+  beyondPlan: boolean;
+};
+
+export function testWeeksAround(request: SpeedRequest): TestWeeks {
+  const calendar = testCalendar(request);
+  if (!calendar) return { thisWeek: false, nextWeek: false, beyondPlan: false };
+  const { today, testedDaysAgo, inTestWeek, isTestWeek, testDue, testedThisWeek } = calendar;
+  const plannedThisWeek = request.plannedSessions.some((session) =>
+    isTimedRun(session) && session.status === "planned" && trainingWeekAt(request, session.scheduledDate)?.week === today.week && Date.parse(session.scheduledDate) >= Date.parse(request.weekStart));
+  const nextWeek = testedDaysAgo === null && !plannedThisWeek && isTestWeek(today.week + 1);
+  return { thisWeek: testedThisWeek || (testDue && inTestWeek), nextWeek, beyondPlan: nextWeek && !testDue };
+}
+
+/** Where the plan stands between the timed 5Ks. */
+function testCalendar(request: SpeedRequest) {
+  const today = trainingWeekAt(request, request.weekStart);
+  if (!today) return null;
+  const { firstTestWeeks, focusUntilWeek } = SPEED_GOAL;
+  const testedDaysAgo = daysSinceTest(request.plannedSessions, request.weekStart);
+  const measured = request.running !== undefined && isMeasured(request.running.raceGoal, request.weekStart);
+  const testWeeks = [...(measured || testedDaysAgo !== null ? [] : firstTestWeeks), focusUntilWeek.test];
+  const isTestWeek = (week: number) => testWeeks.includes(speedWeek(week).weekOfBlock);
+  const inTestWeek = isTestWeek(today.week);
+  // The plan covers offsets 1-6. The test is due from the night its long-run
+  // day comes into reach: known that early, the days before it stay easy.
+  const { runningDays = [], runningDayOffsets = [], longRunDayOffset = 0 } = request.running ?? {};
+  const testOffsets = testedDaysAgo !== null ? [] : PLANNED_OFFSETS.filter((offset) =>
+    (runningDays.length === 0 || runningDayOffsets.includes(offset)) && isTestWeek(today.week + Math.floor((today.dayOfWeek + offset) / 7)));
+  const testDue = testOffsets.length > 0 && (inTestWeek || testOffsets.includes(longRunDayOffset));
+  const testedThisWeek = testedDaysAgo !== null && (speedWeek(today.week).focus === "test" || testedDaysAgo <= today.dayOfWeek);
+  return { today, testedDaysAgo, testWeeks, isTestWeek, inTestWeek, testOffsets, testDue, testedThisWeek };
 }
 
 /** "14 January": the athlete's calendar date `days` after weekStart, read at noon so that a clock change cannot shift it. */
@@ -171,7 +203,7 @@ function positive(value: unknown): number | null {
 }
 
 /** "17:30", "1:02:05". */
-function clock(seconds: number): string {
+export function clock(seconds: number): string {
   const total = Math.round(seconds);
   const pad = (value: number) => String(value).padStart(2, "0");
   const hours = Math.floor(total / 3600);

@@ -717,6 +717,12 @@ test("the previous working prescription is the top target of the latest week, te
   assert.equal(trend.latestWorkingSets, 3);
   assert.equal(trend.latestWorkingDate, "2026-07-09T08:00:00Z");
   assert.equal(trend.latestTarget, 45, "latestTarget keeps its old meaning");
+  assert.equal(trend.latestWorkingRestSeconds, undefined, "an older app does not send the rests");
+
+  const thursday = request.plannedSessions.find((session) => session.id === "thu")!;
+  thursday.exercises = thursday.exercises!.map((exercise) => ({ ...exercise, restSeconds: 75 }));
+  const rested = buildCoachContext(request, new Date("2026-07-13T12:00:00Z")).plannedWork.recentGoalTargets.pushUps;
+  assert.equal(rested.latestWorkingRestSeconds, 75);
 });
 
 // Readiness is time-based: a pain >= 4 log counts for 7 days (14 while no
@@ -1377,7 +1383,7 @@ test("a recovery week never caps goal work below the useful level the athlete ha
     lastUnloadingWeek: null,
     recoveryWeekDue: true,
     recoveryWeekReason: "Block week 4 is a planned recovery week (3:1).",
-    recoveryWeek: {
+    recoveryWeeks: [{
       startsAt: "2026-11-12T23:00:00Z",
       endsAt: "2026-11-19T23:00:00Z",
       referenceWeeklyKm: 0,
@@ -1389,7 +1395,7 @@ test("a recovery week never caps goal work below the useful level the athlete ha
       hardStrengthSetCap: 6,
       maxHardStrengthSessions: 1,
       maxGoalSetsPerExercise: 3
-    },
+    }],
     recentWeeks: []
   };
   const push = strengthProgressionPlan(context).pushUps;
@@ -1657,7 +1663,7 @@ test("overreaching holds or steps back one step, never down to 1 rep", () => {
   const above = (day: string): LadderDay => ({ day, planned: 24, label: "medium", delivered: 24, rpe: 8 });
   const context = buildCoachContext(ladderRequest([PUSH_24_CLEAN("2026-10-27"), above("2026-11-03"), above("2026-11-06"), above("2026-11-10")]), NOW_NOV_13);
   const push = strengthProgressionPlan(context).pushUps;
-  const overreachingPlan = (reps: number, sets: number) => ({ ...pushOnlyPlan(reps, sets), contextState: "overreaching" }) as WeeklyPlan;
+  const overreachingPlan = (reps: number, sets: number) => ({ ...pushOnlyPlan(reps, sets), summary: "Offload: hold or step back.", contextState: "overreaching" }) as WeeklyPlan;
 
   assert.equal(context.readiness.state, "overreaching");
   assert.deepEqual(push.target, { min: 22, max: 24 });
@@ -1726,7 +1732,7 @@ test("in an overreaching week the top block holds the band whatever its label; l
   const block = (reps: number, sets: number, effort: typeof light | typeof medium) =>
     ({ exercise: "pushUp" as const, sets, reps, seconds: 0, restSeconds: 90, intensity: effort.label, plannedEffort: effort });
   const week = (blocks: ReturnType<typeof block>[], sessionEffort: typeof light | typeof medium = medium) => {
-    const plan = { ...pushOnlyPlan(24, 2), contextState: "overreaching" } as WeeklyPlan;
+    const plan = { ...pushOnlyPlan(24, 2), summary: "Offload: hold or step back.", contextState: "overreaching" } as WeeklyPlan;
     plan.sessions[0] = { ...plan.sessions[0], plannedEffort: sessionEffort, exercises: blocks };
     return plan;
   };
@@ -1742,7 +1748,7 @@ test("in an overreaching week the top block holds the band whatever its label; l
   assert.deepEqual(clamped.map((entry) => [entry.reps, entry.plannedEffort.label]), [[24, "medium"], [24, "light"]]);
   assert.ok(validateWeeklyPlan(week([block(24, 2, medium), block(30, 2, light)]), context).messages.some((m) => m.includes("above 24 reps")));
 
-  const withTest = { ...pushOnlyPlan(23, 2), contextState: "overreaching" } as WeeklyPlan;
+  const withTest = { ...pushOnlyPlan(23, 2), summary: "Offload: hold or step back.", contextState: "overreaching" } as WeeklyPlan;
   withTest.sessions[0].exercises = [{ ...withTest.sessions[0].exercises[0], sets: 1, reps: 40, plannedEffort: { label: "max_output", targetRPE: 10, targetRIR: 0, stimulus: "test", reason: "Test." } }];
   assert.ok(validateWeeklyPlan(withTest, context).messages.some((m) => m.includes("no tests while readiness is overreaching")));
   const converted = clampWeeklyPlan(withTest, context).plan;
@@ -1801,11 +1807,11 @@ test("a test allowed at the end of a recovery week stays outside the overreachin
     ...context.periodization!,
     recoveryWeekDue: true,
     recoveryWeekReason: "Block week 4 is a planned recovery week (3:1).",
-    recoveryWeek: {
+    recoveryWeeks: [{
       startsAt: "2026-11-12T23:00:00Z", endsAt: "2026-11-19T23:00:00Z",
       referenceWeeklyKm: 0, weeklyKmCap: 0, targetWeeklyKm: { low: 0, high: 0 }, longRunCapKm: 0, maxQualityRuns: 0,
       referenceHardStrengthSets: 8, hardStrengthSetCap: 6, maxHardStrengthSessions: 1, maxGoalSetsPerExercise: 3
-    }
+    }]
   };
   const hard = { label: "hard" as const, targetRPE: 7, targetRIR: 3, stimulus: "strength" as const, reason: "Hard." };
   const holdTest = { label: "max_output" as const, targetRPE: 10, targetRIR: 0, stimulus: "test" as const, reason: "Hold test." };

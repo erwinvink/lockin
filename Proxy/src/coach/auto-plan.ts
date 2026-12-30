@@ -6,7 +6,11 @@ import { localDateParts, validTimeZone, zonedDateTimeToUTC } from "./local-time"
 import { buildCoachContext } from "./planner/build-coach-context";
 import { logChangeReason } from "./planner/current-plan";
 import { feltWorseThanUsual } from "./planner/run-feel";
+import type { SeasonOutline } from "./planner/season-outline";
+import type { SketchDay } from "./planner/season-sketch";
 import type { CoachRequest, RunningWeek, WeeklyPlan } from "./planner/types";
+import { PlanOvertakenError } from "./plan-pipeline";
+import { SEASON_CALL_LIMITS, type SeasonState } from "./season-pipeline";
 
 export type AutoPlanSource = "manual" | "post_training" | "app_active" | "nightly";
 export type AutoPlanStatus = "idle" | "queued" | "generating" | "generated" | "skipped" | "retrying" | "failed";
@@ -14,6 +18,8 @@ export type AutoPlanAction = "generate" | "queue" | "skip";
 
 export type AutoPlanGeneratedPlan = {
   planRevisionId: string;
+  /** The plan block of the request it was made from (`CoachRequest.planBlockId`). */
+  planBlockId?: string;
   generatedAt: string;
   localDate: string;
   weekStart: string;
@@ -27,6 +33,10 @@ export type AutoPlanGeneratedPlan = {
     runningWeek: RunningWeek;
     strengthWeek: WeeklyPlan;
   };
+  /** The half-year outline as it stood when this plan was made; none without a running goal. */
+  seasonOutline?: SeasonOutline;
+  /** The weeks after these six days, as the athlete usually trains. A preview, no workouts. */
+  sketch?: SketchDay[];
 };
 
 export type AutoPlanUserState = {
@@ -39,6 +49,8 @@ export type AutoPlanUserState = {
   lastTriggerSource: AutoPlanSource | null;
   lastTriggerReason: string | null;
   lastTriggeredAt: string | null;
+  /** The plan that was asked for last. Only this one may still be stored; missing in a state file from before it existed. */
+  generation?: { id: string; startedAt: string };
   lastGeneratedAt: string | null;
   lastGeneratedLocalDate: string | null;
   lastNightlyGeneratedLocalDate: string | null;
@@ -51,6 +63,8 @@ export type AutoPlanUserState = {
   lastError: string | null;
   planRevisionId: string | null;
   generatedPlan: AutoPlanGeneratedPlan | null;
+  /** The half-year outline; missing in a state file from before it existed. */
+  season?: SeasonState;
   updatedAt: string;
 };
 
@@ -79,6 +93,8 @@ export type AutoPlanDecision = {
   trainingHash: string;
   nextNightlyRunAt: string;
   generatedPlan?: AutoPlanGeneratedPlan | null;
+  /** Set when the action is "generate": which plan this is. */
+  generationId?: string;
 };
 
 export type AutoPlanStatusResponse = {
@@ -176,8 +192,9 @@ export class AutoPlanStore {
 
 // A generation older than this is treated as interrupted (process restart).
 // A live one makes at most four OpenAI calls (initial + repair for running
-// and strength), each capped at OPENAI_TIMEOUT_MS, plus some room.
-const staleGeneratingMs = (): number => 4 * openAITimeoutMs() + 5 * 60_000;
+// and strength), each capped at OPENAI_TIMEOUT_MS, after the season step with
+// its own deadline, plus some room.
+const staleGeneratingMs = (): number => 4 * openAITimeoutMs() + SEASON_CALL_LIMITS.deadlineMs.nightly + 5 * 60_000;
 
 export type AutoPlanSchedulerDeps = {
   store: AutoPlanStore;
@@ -241,7 +258,7 @@ export async function runDueAutoPlans(deps: AutoPlanSchedulerDeps): Promise<void
 
 function isStaleGenerating(user: AutoPlanUserState, now: Date): boolean {
   if (user.status !== "generating") return false;
-  const startedAt = Date.parse(user.lastTriggeredAt ?? "");
+  const startedAt = Date.parse(user.generation?.startedAt ?? user.lastTriggeredAt ?? "");
   return !Number.isFinite(startedAt) || now.getTime() - startedAt > staleGeneratingMs();
 }
 
@@ -269,11 +286,9 @@ export function prepareAutoPlanTrigger(
   user.latestRequest = request;
   user.latestRequestHash = contextHash;
   user.latestTrainingHash = trainingHash;
-  user.lastTriggerSource = source;
-  user.lastTriggerReason = cleanString(trigger.reason) || defaultReasonFor(source);
-  user.lastTriggeredAt = now.toISOString();
   user.nextNightlyRunAt = nextNightlyRunAt;
-  const wasRetrying = user.status === "retrying";
+  // A failed plan that waits for its retry, or one that is being made right now.
+  const planOnItsWay = user.status === "retrying" || user.status === "generating";
 
   const decision = decideAutoPlan(user, {
     source,
@@ -286,17 +301,25 @@ export function prepareAutoPlanTrigger(
     previousNightlyRunAt
   });
 
+  if (decision.action === "generate" || !planOnItsWay) {
+    // A retry repeats this trigger, so opening the app in between leaves it.
+    user.lastTriggerSource = source;
+    user.lastTriggerReason = cleanString(trigger.reason) || defaultReasonFor(source);
+    user.lastTriggeredAt = now.toISOString();
+  }
   if (decision.action === "generate") {
     user.status = "generating";
+    user.generation = { id: randomUUID(), startedAt: now.toISOString() };
+    decision.generationId = user.generation.id;
     user.nextRetryAt = null;
     user.lastError = null;
     if (!trigger.retry) {
       // A new trigger (not a scheduled retry) starts a fresh retry budget.
       user.failureCount = 0;
     }
-  } else if (wasRetrying) {
-    // A failed plan is waiting for its retry: queueing or skipping now must
-    // not cancel it.
+  } else if (planOnItsWay) {
+    // Queueing or skipping now must not cancel the retry, nor hide a plan that
+    // is being made from the check for interrupted ones.
   } else if (decision.action === "queue") {
     user.lastError = null;
     user.status = "queued";
@@ -311,11 +334,17 @@ export function prepareAutoPlanTrigger(
   return decision;
 }
 
+/** A newer plan was asked for since: the result of this one, good or bad, no longer counts. */
+export function isOvertaken(user: AutoPlanUserState, decision: AutoPlanDecision): boolean {
+  return user.generation?.id !== decision.generationId;
+}
+
 export function markAutoPlanGenerated(
   user: AutoPlanUserState,
   decision: AutoPlanDecision,
   generatedPlan: Omit<AutoPlanGeneratedPlan, "planRevisionId" | "generatedAt" | "localDate" | "source">
 ): AutoPlanGeneratedPlan {
+  if (isOvertaken(user, decision)) throw new PlanOvertakenError();
   const now = new Date().toISOString();
   const plan: AutoPlanGeneratedPlan = {
     ...generatedPlan,

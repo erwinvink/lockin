@@ -91,12 +91,12 @@ test("three loading weeks since the block start make block week 4 a planned reco
   assert.ok(result.recoveryWeekReason.endsWith("Running and strength both back off together this week."), result.recoveryWeekReason);
   assert.deepEqual(result.recentWeeks.map((week) => week.classification), ["loading", "loading", "loading"]);
   // The four block weeks before week 4 (weeks 0-3) average 43.75 km.
-  assert.equal(result.recoveryWeek?.referenceWeeklyKm, 43.8);
-  assert.equal(result.recoveryWeek?.weeklyKmCap, 32.9, "75% of 43.8 km");
-  assert.deepEqual(result.recoveryWeek?.targetWeeklyKm, { low: 26.3, high: 32.9 });
-  assert.equal(result.recoveryWeek?.longRunCapKm, 13.4, "70% of the 19.2 km long run");
-  assert.equal(result.recoveryWeek?.maxQualityRuns, 1);
-  assert.equal(result.recoveryWeek?.startsAt, BLOCK_START.replace("07-06", "07-27"));
+  assert.equal(result.recoveryWeeks[0].referenceWeeklyKm, 43.8);
+  assert.equal(result.recoveryWeeks[0].weeklyKmCap, 32.9, "75% of 43.8 km");
+  assert.deepEqual(result.recoveryWeeks[0].targetWeeklyKm, { low: 26.3, high: 32.9 });
+  assert.equal(result.recoveryWeeks[0].longRunCapKm, 13.4, "70% of the 19.2 km long run");
+  assert.equal(result.recoveryWeeks[0].maxQualityRuns, 1);
+  assert.equal(result.recoveryWeeks[0].startsAt, BLOCK_START.replace("07-06", "07-27"));
 });
 
 test("a race in a loading week is not the recovery week's long-run reference", () => {
@@ -105,7 +105,38 @@ test("a race in a loading week is not the recovery week's long-run reference", (
   const result = periodization(req);
 
   assert.equal(result.recoveryWeekDue, true);
-  assert.equal(result.recoveryWeek?.longRunCapKm, 13.4, "70% of the 19.2 km training long run, not of the 30 km race");
+  assert.equal(result.recoveryWeeks[0].longRunCapKm, 13.4, "70% of the 19.2 km training long run, not of the 30 km race");
+});
+
+// Training weeks are calendar weeks (training-weeks.ts), whatever day the plan started on.
+test("a plan that starts on a Thursday has its recovery week from Monday to Sunday", () => {
+  const at = (week: number, day: number, planBlockStartedAt = blockDay(1, 4)) =>
+    periodization(request({ weekStart: blockDay(week, day), weeklyKm: STEADY, planBlockStartedAt }));
+
+  assert.equal(at(3, 7).recoveryWeekDue, false, "the Sunday before it");
+  const monday = at(4, 1);
+  assert.equal(monday.blockWeek, 4);
+  assert.equal(monday.recoveryWeekDue, true);
+  assert.equal(monday.recoveryWeeks[0].startsAt, blockDay(4, 1));
+  assert.equal(monday.recoveryWeeks[0].endsAt, blockDay(5, 1));
+  assert.equal(at(4, 7).recoveryWeekDue, true, "its own Sunday");
+
+  // From Friday on, the plan's first training week is the next one.
+  assert.equal(at(4, 1, blockDay(0, 5)).blockWeek, 4);
+  assert.equal(at(4, 1, blockDay(0, 5)).recoveryWeekDue, true);
+  assert.equal(at(4, 1, blockDay(0, 4)).blockWeek, 5);
+});
+
+test("a first week that began before the plan is not taken for a rest because it is short", () => {
+  const shortFirstWeek = (planBlockStartedAt: string) =>
+    periodization(request({ weekStart: blockDay(4, 1), weeklyKm: { ...STEADY, 1: 20 }, planBlockStartedAt }));
+
+  const thursday = shortFirstWeek(blockDay(1, 4));
+  assert.deepEqual(thursday.recentWeeks.map((week) => week.classification), ["loading", "loading", "loading"]);
+  assert.equal(thursday.recoveryWeekDue, true, "week 4 stays the easier week, with the timed 5K in it");
+  const monday = shortFirstWeek(blockDay(1, 1));
+  assert.equal(monday.recentWeeks[0].classification, "low_volume", "a whole week of the plan at half the volume is one");
+  assert.equal(monday.recoveryWeekDue, false);
 });
 
 test("two loading weeks are not enough yet", () => {
@@ -113,8 +144,10 @@ test("two loading weeks are not enough yet", () => {
 
   assert.equal(result.loadingWeeksSinceRecovery, 2);
   assert.equal(result.recoveryWeekDue, false);
-  assert.equal(result.recoveryWeek, null);
   assert.match(result.recoveryWeekReason, /2 loading weeks since the block start/);
+  // This third week makes it three, so the last planned day, the Monday after it, is the first easier one.
+  assert.deepEqual(result.recoveryWeeks[0].dayOffsets, [6]);
+  assert.deepEqual(periodization(request({ weekStart: blockDay(2, 2), weeklyKm: STEADY })).recoveryWeeks, [], "a week earlier there is none in sight");
 });
 
 test("the decision is the same on every night of the recovery week", () => {
@@ -122,7 +155,7 @@ test("the decision is the same on every night of the recovery week", () => {
     const weeklyKm = { ...STEADY, 4: 30 };
     const result = periodization(request({ weekStart: blockDay(4, day), weeklyKm }));
     assert.equal(result.recoveryWeekDue, true, `block day ${day}`);
-    assert.equal(result.recoveryWeek?.weeklyKmCap, 32.9, `stable cap on block day ${day}`);
+    assert.equal(result.recoveryWeeks[0].weeklyKmCap, 32.9, `stable cap on block day ${day}`);
   }
 });
 
@@ -191,21 +224,24 @@ test("a recovery week with a timed 5K has room for it and three easy runs, also 
       req.running!.recentRuns.push({ completedAt: session.scheduledDate, distanceKm: session.distanceKm!, movingSeconds: 2900, elevationGainM: 0, kind: "intervals" });
     }
     const context = buildCoachContext(req, new Date(Date.parse(req.weekStart) + 2 * 60 * 60 * 1000));
-    const limit = runningGuardrails(context).weeklyVolume;
-    assert.ok(limit.kind === "capped");
-    assert.equal(limit.capKm, context.periodization?.recoveryWeek?.weeklyKmCap, "the coach reads the limit that is enforced");
-    return { capKm: limit.capKm, basis: limit.basis, target: context.periodization?.recoveryWeek?.targetWeeklyKm };
+    const guardrails = runningGuardrails(context);
+    const recovery = context.periodization!.recoveryWeeks[0];
+    assert.equal(guardrails.phase.recoveryWeeks[0].weeklyKmCap, recovery.weeklyKmCap, "the coach reads the limit that is enforced");
+    // On Monday it is the limit of the plan as a whole; later in the week it holds for the days left of it.
+    const limit = guardrails.weeklyVolume;
+    if (day === 1) assert.ok(limit.kind === "capped" && limit.capKm === recovery.weeklyKmCap);
+    return { capKm: recovery.weeklyKmCap, basis: "basis" in limit ? limit.basis : "", target: recovery.targetWeeklyKm };
   };
-  const due = recoveryKm(2);
+  const due = recoveryKm(1);
   assert.equal(due.capKm, 17, "8 km for the test and 9 km easy instead of 75% of 15 km");
   assert.deepEqual(due.target, { low: 14, high: 17 });
   assert.match(due.basis, /room for the timed 5K/);
   assert.equal(recoveryKm(3, [plannedRunOn(blockDay(4, 3), "5K test", 8)]).capKm, 17, "on the test day the easy runs after it still fit");
   assert.equal(recoveryKm(4, [plannedRunOn(blockDay(4, 3), "5K test", 8, "completed")]).capKm, 17, "the days after it stay as planned");
-  const usual = recoveryKm(2, [], LOW_VOLUME, true);
+  const usual = recoveryKm(1, [], LOW_VOLUME, true);
   assert.equal(usual.capKm, 11.3, "no test this week: 75% as always");
   assert.doesNotMatch(usual.basis, /timed 5K/);
-  assert.equal(recoveryKm(2, [], STEADY).capKm, 32.9, "enough room already");
+  assert.equal(recoveryKm(1, [], STEADY).capKm, 32.9, "enough room already");
 });
 
 test("a recovery week with the timed 5K in it counts as done, so no second one follows", () => {
@@ -320,9 +356,9 @@ test("a strength-only athlete's recovery week follows executed hard sets", () =>
 
   assert.equal(result.recoveryWeekDue, true);
   assert.ok(result.recoveryWeekReason.endsWith("Strength backs off this week."), result.recoveryWeekReason);
-  assert.equal(result.recoveryWeek?.referenceHardStrengthSets, 24);
-  assert.equal(result.recoveryWeek?.hardStrengthSetCap, 14);
-  assert.equal(result.recoveryWeek?.weeklyKmCap, null);
+  assert.equal(result.recoveryWeeks[0].referenceHardStrengthSets, 24);
+  assert.equal(result.recoveryWeeks[0].hardStrengthSetCap, 14);
+  assert.equal(result.recoveryWeeks[0].weeklyKmCap, null);
 });
 
 test("a computed recovery need takes the place of the planned recovery week", () => {

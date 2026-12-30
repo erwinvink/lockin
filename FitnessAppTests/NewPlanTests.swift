@@ -285,6 +285,10 @@ final class NewPlanTests: XCTestCase {
         let midnight = calendar.startOfDay(for: blockStart)
         XCTAssertEqual(request.planBlockStartedAt, midnight)
         XCTAssertEqual(object["planBlockStartedAt"] as? String, ISO8601DateFormatter().string(from: midnight))
+        XCTAssertEqual(object["planBlockId"] as? String, profile.planBlockId)
+        // Two plans can start on the same day.
+        profile.planBlockStartedAt = blockStart.addingTimeInterval(60)
+        XCTAssertNotEqual(profile.planBlockId, request.planBlockId)
 
         // A profile from before new plans existed counts from its creation.
         let legacy = profileFixture(createdAt: day(-40))

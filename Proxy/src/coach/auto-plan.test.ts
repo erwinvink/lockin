@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import test from "node:test";
 import {
   AutoPlanStore,
+  isOvertaken,
   markAutoPlanFailed,
   markAutoPlanGenerated,
   prepareAutoPlanTrigger,
@@ -13,6 +14,7 @@ import {
   type AutoPlanSource,
   type AutoPlanTrigger
 } from "./auto-plan";
+import { PlanOvertakenError } from "./plan-pipeline";
 import type { CoachRequest } from "./planner/types";
 
 test("manual trigger always forces generation", async (t) => {
@@ -187,6 +189,7 @@ test("nightly refresh reanchors stale dates and recomputes rolling offsets", () 
   assert.deepEqual(refreshed.running?.runningDayOffsets, [1, 3, 5]);
   assert.equal(refreshed.running?.longRunDayOffset, 5);
   assert.deepEqual(refreshed.plannedSessions.map((session) => session.id), ["history", "future"]);
+  assert.equal(refreshRequestForNightly({ ...request, planBlockId: "block-7" }, new Date(), "Europe/Amsterdam").planBlockId, "block-7");
 });
 
 test("nightly refresh keeps local midnight and weekday offsets correct across DST", () => {
@@ -253,7 +256,7 @@ test("scheduler waits for nextRetryAt before retrying (S8b)", async (t) => {
 });
 
 test("scheduler recovers a user stuck in generating after a restart (S8c)", async (t) => {
-  const { store, cleanup } = await testStore(() => new Date("2026-06-13T11:46:00Z"));
+  const { store, cleanup } = await testStore(() => new Date("2026-06-13T11:56:00Z"));
   t.after(cleanup);
   await decide(store, "manual", requestFixture(), new Date("2026-06-13T11:00:00Z"));
   assert.equal((await store.read()).users["user-1"].status, "generating");
@@ -268,15 +271,57 @@ test("scheduler recovers a user stuck in generating after a restart (S8c)", asyn
 });
 
 test("scheduler leaves a generation that is still running alone (S8c)", async (t) => {
-  // 44 minutes in: a generation can make four OpenAI calls of up to ten
-  // minutes each, so it may still be live.
-  const { store, cleanup } = await testStore(() => new Date("2026-06-13T11:44:00Z"));
+  // 54 minutes in: a generation can make four OpenAI calls of up to ten
+  // minutes each after ten minutes for the half-year outline, so it may still
+  // be live.
+  const { store, cleanup } = await testStore(() => new Date("2026-06-13T11:54:00Z"));
   t.after(cleanup);
   await decide(store, "manual", requestFixture(), new Date("2026-06-13T11:00:00Z"));
 
   await runDueAutoPlans({ store, runTrigger: async () => { throw new Error("must not run"); } });
 
   assert.equal((await store.read()).users["user-1"].status, "generating");
+});
+
+test("opening the app while a plan is being made leaves it alone, so a restart still recovers it", async (t) => {
+  let now = "2026-06-13T11:00:00Z";
+  const { store, cleanup } = await testStore(() => new Date(now));
+  t.after(cleanup);
+  await decide(store, "nightly", requestFixture(), new Date(now));
+
+  now = "2026-06-13T11:10:00Z";
+  assert.equal((await decide(store, "app_active", requestFixture(), new Date(now))).action, "queue");
+  assert.equal((await decide(store, "post_training", requestFixture(), new Date(now))).action, "skip");
+  assert.equal((await store.read()).users["user-1"].status, "generating");
+
+  // The server restarted in the meantime. The plan counts from its own start, not from the last time the app opened.
+  now = "2026-06-13T11:56:00Z";
+  await runDueAutoPlans({ store, runTrigger: async () => { throw new Error("must not run"); } });
+  const user = (await store.read()).users["user-1"];
+  assert.equal(user.status, "retrying");
+  assert.match(user.lastError ?? "", /interrupted/);
+});
+
+test("a plan that was overtaken by a newer one is not stored", async (t) => {
+  const { store, cleanup } = await testStore();
+  t.after(cleanup);
+  const planned = (summary: string) => ({ weekStart: requestFixture().weekStart, summary, strengthWeek: weekFixture() });
+  const night = await decide(store, "nightly", requestFixture(), new Date("2026-06-13T23:35:00Z"));
+  const app = await decide(store, "manual", requestFixture({ goals: { pullUps: 12, pushUps: 40, plankSeconds: 180 } }), new Date("2026-06-13T23:40:00Z"));
+
+  // The night finishes first: the plan the athlete asked for is still on its way.
+  await assert.rejects(store.updateUser("user-1", (user) => markAutoPlanGenerated(user, night, planned("Night"))), PlanOvertakenError);
+  assert.equal((await store.read()).users["user-1"].status, "generating");
+
+  await store.updateUser("user-1", (user) => markAutoPlanGenerated(user, app, planned("Asked for")));
+  // The night finishes last.
+  await assert.rejects(store.updateUser("user-1", (user) => markAutoPlanGenerated(user, night, planned("Night"))), PlanOvertakenError);
+
+  const user = (await store.read()).users["user-1"];
+  assert.equal(user.generatedPlan?.summary, "Asked for");
+  assert.equal(user.status, "generated");
+  assert.equal(isOvertaken(user, night), true);
+  assert.equal(isOvertaken(user, app), false);
 });
 
 test("a new night's plan gets a fresh retry budget after a failed day", async (t) => {
@@ -327,6 +372,20 @@ test("opening the app during a retry window keeps the pending retry", async (t) 
   assert.equal(decision.action, "queue");
   assert.equal(after.status, "retrying");
   assert.equal(after.nextRetryAt, before.nextRetryAt);
+});
+
+test("the retry repeats the plan that failed, not the app opening after it", async (t) => {
+  const { store, cleanup } = await testStore(() => new Date("2026-06-13T12:00:00Z"));
+  t.after(cleanup);
+  await decide(store, "manual", requestFixture(), new Date("2026-06-13T11:00:00Z"));
+  await store.updateUser("user-1", (user) => markAutoPlanFailed(user, "OpenAI timed out", new Date("2026-06-13T11:05:00Z")));
+  await decide(store, "app_active", requestFixture(), new Date("2026-06-13T11:10:00Z"));
+
+  const triggers: AutoPlanTrigger[] = [];
+  await runDueAutoPlans({ store, runTrigger: async (trigger) => { triggers.push(trigger); } });
+
+  // A plan from scratch stays a plan from scratch.
+  assert.deepEqual(triggers.map(({ source, force }) => ({ source, force })), [{ source: "manual", force: true }]);
 });
 
 test("an unreadable state file never rejects the scheduler tick (S1)", async (t) => {

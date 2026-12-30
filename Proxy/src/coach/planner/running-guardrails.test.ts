@@ -585,10 +585,10 @@ test("easy reference falls back to the slower half of flat runs and needs enough
 // training run of the last 6 weeks, not of a 40 km race.
 test("the race stays out of the recovery week's long-run reference", () => {
   const context = recoveryContext();
-  context.periodization = { ...context.periodization!, recoveryWeek: { ...context.periodization!.recoveryWeek!, longRunCapKm: null } };
+  context.periodization = { ...context.periodization!, recoveryWeeks: [{ ...context.periodization!.recoveryWeeks[0], longRunCapKm: null }] };
   context.running = { ...context.running!, recentRuns: [...context.running!.recentRuns, runSummary(10, 40, "race")] };
 
-  assert.equal(runningGuardrails(context).phase.recoveryWeek?.longRunCapKm, 13.9, "70% of the 19.8 km training long run");
+  assert.equal(runningGuardrails(context).phase.recoveryWeeks[0].longRunCapKm, 13.9, "70% of the 19.8 km training long run");
 });
 
 test("a recovery week caps volume, the long run and quality sessions, with the limit and value in each message", () => {
@@ -604,7 +604,7 @@ test("a recovery week caps volume, the long run and quality sessions, with the l
 
   assert.equal(guardrails.weeklyVolume.kind === "capped" && guardrails.weeklyVolume.capKm, 33.8);
   assert.ok(guardrails.relaxations.some((relaxation) => relaxation.code === "planned_recovery_week"));
-  assert.equal(guardrails.qualityLimit?.max, 1);
+  assert.deepEqual(guardrails.qualityLimits.map((limit) => limit.max), [1]);
 
   const messages = validateRunningWeek(week, context, guardrails).messages;
   assert.ok(messages.some((m) => m.includes("above this week's cap of 33.8 km (planned recovery week")), "safety flags do not waive it");
@@ -657,7 +657,7 @@ test("12 days out the taper caps volume against the pre-taper average and phases
   assert.equal(race.normalEasyRunKm, 9);
   assert.equal(race.shortRunCapKm, 4.5, "50% of a normal 9 km easy run, to the nearest 0.5 km");
   assert.equal(race.longRunCapKm.taper_2w, 13.2, "60% of the recent longest 22 km");
-  assert.equal(guardrails.qualityLimit?.max, 1);
+  assert.deepEqual(guardrails.qualityLimits.map((limit) => limit.max), [1]);
 });
 
 test("the taper clamp keeps one quality session, removes hills inside 10 days and makes race week shakeouts", () => {

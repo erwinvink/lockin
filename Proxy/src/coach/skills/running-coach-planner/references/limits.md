@@ -1,6 +1,6 @@
 # Running limits
 
-For planning without Lockin's computed data. When the request holds `guardrails`, those values win: they are these rules, worked out for the athlete.
+For planning without Groove's computed data. When the request holds `guardrails`, those values win: they are these rules, worked out for the athlete.
 
 A "week" is seven days including today. Races do not count toward averages or the longest run.
 
@@ -15,7 +15,9 @@ A "week" is seven days including today. Races do not count toward averages or th
 
 ## Recovery week
 
-After three loading weeks: 60-75% of the 4-week average, the long run at most 70% of the recent longest, at most one short quality session, the usual number of runs.
+After three loading weeks, from Monday to Sunday: 60-75% of the 4-week average, the long run at most 70% of the recent longest, at most one short quality session, the usual number of runs. With a timed 5K at a low volume it holds 14-17 km.
+
+A plan often reaches into the next week. Each day follows the rules of its own week, and what that week already holds counts.
 
 ## Around a race
 

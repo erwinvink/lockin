@@ -317,6 +317,7 @@ final class CoachValidationTests: XCTestCase {
         XCTAssertEqual(exercise.exercise, "pullUp")
         XCTAssertEqual(exercise.sets, 3)
         XCTAssertEqual(exercise.targetReps, 4)
+        XCTAssertEqual(exercise.restSeconds, 120, "a block of shorter rests starts from these")
         XCTAssertEqual(exercise.plannedEffortLabel, "hard")
         XCTAssertEqual(exercise.plannedEffortStimulus, "strength")
     }
@@ -2196,6 +2197,8 @@ private final class CoachServerStub: URLProtocol, @unchecked Sendable {
     static let endpoint = "http://127.0.0.1:9/generate-week-plan"
     nonisolated(unsafe) static var status = 200
     nonisolated(unsafe) static var requestBodies: [Data] = []
+    static let nothingNew = Data(#"{"userId":"athlete","status":"skipped","action":"skipped","message":"No new plan.","generated":false}"#.utf8)
+    nonisolated(unsafe) static var answer = nothingNew
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.port == 9 }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -2209,7 +2212,7 @@ private final class CoachServerStub: URLProtocol, @unchecked Sendable {
             return
         }
         Self.requestBodies.append(request.httpBodyStream.map(Self.data(from:)) ?? request.httpBody ?? Data())
-        let answer = Data(#"{"userId":"athlete","status":"skipped","action":"skipped","message":"No new plan.","generated":false}"#.utf8)
+        let answer = Self.answer
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { [self] in
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: Self.status, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
             client?.urlProtocol(self, didLoad: answer)
@@ -2582,13 +2585,155 @@ extension CoachValidationTests {
         XCTAssertEqual(UserDefaults.standard.double(forKey: AutoPlanCoordinator.lastContextSyncKey), 0)
     }
 
+    /// When the new plan did not reach the server, it still has the one from
+    /// before it, and at night it makes one more of those.
+    @MainActor
+    func testAPlanFromBeforeTheNewPlanDoesNotComeBack() async throws {
+        let app = try coachServerFixture(status: 200)
+        app.profile.trainingDays = trainingDaysOfTheAnswer()
+        app.profile.runningDays = []
+        app.profile.planBlockStartedAt = Date().addingTimeInterval(-6 * 86_400)
+        let old = app.profile.planBlockId
+        try startNewPlan(with: PlanInputs(), profile: app.profile, in: app.context)
+        app.context.insert(raceGoalFixture())
+        app.profile.trainingDays = trainingDaysOfTheAnswer()
+        try app.context.save()
+        let started = app.profile.planBlockStartedAt
+
+        try answerWithPlan("before, from an app that sent no id", madeAt: started.addingTimeInterval(-60), of: nil, for: app.profile)
+        _ = await AutoPlanCoordinator.applyLatestServerPlan(endpoint: CoachServerStub.endpoint, profile: app.profile, in: app.context)
+        try answerWithPlan("the night after it", madeAt: started.addingTimeInterval(3_600), of: old, for: app.profile)
+        _ = await AutoPlanCoordinator.applyLatestServerPlan(endpoint: CoachServerStub.endpoint, profile: app.profile, in: app.context)
+        XCTAssertEqual(try app.context.fetchCount(FetchDescriptor<WorkoutSession>()), 0)
+        XCTAssertNil(app.profile.season, "It was written on the same day, for the goals of before")
+
+        try answerWithPlan("after", madeAt: started.addingTimeInterval(60), for: app.profile)
+        _ = await AutoPlanCoordinator.applyLatestServerPlan(endpoint: CoachServerStub.endpoint, profile: app.profile, in: app.context)
+        XCTAssertEqual(try app.context.fetchCount(FetchDescriptor<WorkoutSession>()), 7)
+        XCTAssertNotNil(app.profile.season)
+    }
+
+    /// Other days, or a new plan, that the server has yet to hear about: what it has is out of date.
+    @MainActor
+    func testThePlanOnTheServerWaitsForAChangeItDoesNotKnow() async throws {
+        let app = try coachServerFixture(status: 200)
+        app.profile.trainingDays = trainingDaysOfTheAnswer()
+        app.profile.runningDays = []
+        try answerWithPlan("from an app that sent no id", madeAt: Date().addingTimeInterval(3_600), of: nil, for: app.profile)
+
+        PlanRefreshRequest.mark()
+        _ = await AutoPlanCoordinator.applyLatestServerPlan(endpoint: CoachServerStub.endpoint, profile: app.profile, in: app.context)
+        XCTAssertEqual(try app.context.fetchCount(FetchDescriptor<WorkoutSession>()), 0)
+        XCTAssertTrue(PlanRefreshRequest.consume(), "It still has to be asked for")
+
+        _ = await AutoPlanCoordinator.applyLatestServerPlan(endpoint: CoachServerStub.endpoint, profile: app.profile, in: app.context)
+        XCTAssertEqual(try app.context.fetchCount(FetchDescriptor<WorkoutSession>()), 7)
+    }
+
+    /// The app asked for it just before the athlete started a new plan.
+    @MainActor
+    func testAPlanThatWasOnItsWayForThePlanBeforeIsLeftOut() async throws {
+        let app = try coachServerFixture(status: 200)
+        app.profile.trainingDays = trainingDaysOfTheAnswer()
+        app.profile.runningDays = []
+        app.profile.planBlockStartedAt = Date().addingTimeInterval(-6 * 86_400)
+        try answerWithPlan("on its way", madeAt: Date(), for: app.profile)
+        let request = try makeCoachRequestFromStore(profile: app.profile, modelID: "gpt-5-mini", in: app.context)
+        let running = Task {
+            await AutoPlanCoordinator.trigger(endpoint: CoachServerStub.endpoint, source: .appActive, reason: "App opened.", request: request, profile: app.profile, in: app.context)
+        }
+        for _ in 0..<500 where CoachServerStub.requestBodies.isEmpty { try await Task.sleep(for: .milliseconds(2)) }
+
+        // The days are still free, so only its plan block tells them apart.
+        app.profile.planBlockStartedAt = Date()
+
+        let outcome = await running.value
+        XCTAssertTrue(outcome.reachedProxy)
+        XCTAssertFalse(outcome.appliedNewPlan)
+        XCTAssertEqual(try app.context.fetchCount(FetchDescriptor<WorkoutSession>()), 0)
+        XCTAssertNil(app.profile.season)
+    }
+
+    /// A plan on days that are not free is skipped, and its half year with it.
+    /// It never comes in by halves later on.
+    @MainActor
+    func testAPlanThatDoesNotFitLeavesTheHalfYearAlone() async throws {
+        let app = try coachServerFixture(status: 200)
+        app.profile.trainingDays = trainingDaysOfTheAnswer()
+        app.profile.runningDays = []
+        let started = app.profile.planBlockStartedAt
+        try answerWithPlan("fits", madeAt: started.addingTimeInterval(60), for: app.profile, summary: "Runs first.")
+        _ = await AutoPlanCoordinator.applyLatestServerPlan(endpoint: CoachServerStub.endpoint, profile: app.profile, in: app.context)
+        XCTAssertEqual(app.profile.season?.outline.summary, "Runs first.")
+
+        // Today is the only free day now, and a plan never holds today.
+        app.profile.trainingDays = try [XCTUnwrap(TrainingWeekday.allCases.first {
+            TrainingWeekday.dayOffsets(for: [$0], weeklySessions: 1, weekStart: rollingPlanStart()).first == 0
+        })]
+        try answerWithPlan("does not fit", madeAt: started.addingTimeInterval(120), for: app.profile, summary: "Pull-ups first.")
+        for attempt in ["the first time", "when it is here already"] {
+            _ = await AutoPlanCoordinator.applyLatestServerPlan(endpoint: CoachServerStub.endpoint, profile: app.profile, in: app.context)
+            XCTAssertEqual(app.profile.season?.outline.summary, "Runs first.", attempt)
+        }
+
+        func workouts() throws -> Set<UUID> { Set(try app.context.fetch(FetchDescriptor<WorkoutSession>()).map(\.id)) }
+        let before = try workouts()
+        app.profile.trainingDays = trainingDaysOfTheAnswer()
+        _ = await AutoPlanCoordinator.applyLatestServerPlan(endpoint: CoachServerStub.endpoint, profile: app.profile, in: app.context)
+        XCTAssertEqual(app.profile.season?.outline.summary, "Pull-ups first.", "Its days are free again")
+        XCTAssertTrue(try workouts().isDisjoint(with: before))
+    }
+
+    /// The days its strength is on, whatever day it is today. All seven would
+    /// not do: the app trains six days a week at most and leaves Sunday out.
+    private func trainingDaysOfTheAnswer(on day: Date = rollingPlanStart()) -> Set<TrainingWeekday> {
+        let offsets = CoachPlanResponse.balancedFixture().sessions.map(\.dayOffset)
+        return Set(TrainingWeekday.allCases.filter { offsets.contains(TrainingWeekday.dayOffsets(for: [$0], weeklySessions: 1, weekStart: day)[0]) })
+    }
+
+    /// The server has a combined week and a half year, made for this plan block or, without another one, for the profile's own.
+    @MainActor
+    private func answerWithPlan(_ revision: String, madeAt date: Date, for profile: UserProfile, summary: String = "") throws {
+        try answerWithPlan(revision, madeAt: date, of: profile.planBlockId, for: profile, summary: summary)
+    }
+
+    @MainActor
+    private func answerWithPlan(_ revision: String, madeAt date: Date, of planBlockId: String?, for profile: UserProfile, summary: String = "") throws {
+        let iso = ISO8601DateFormatter()
+        let start = Calendar.current.dateComponents([.year, .month, .day], from: profile.planBlockStartedAt)
+        let open = SeasonOutline.Expectation(note: "")
+        let outline = SeasonOutline(
+            writtenOn: "2026-12-30", basis: .init(planStartedOn: String(format: "%04d-%02d-%02d", start.year!, start.month!, start.day!)), summary: summary, whatChanged: "",
+            later: "", assumptions: [], expectations: .init(raceSeconds: open, pullUps: open, pushUps: open, plankSeconds: open), weeks: [], blocks: []
+        )
+        let status = AutoPlanStatusResponse(
+            userId: profile.id.uuidString, status: .generated, message: "Plan ready.", timeZone: "Europe/Amsterdam", planRevisionId: revision,
+            generatedPlan: AutoPlanGeneratedPlan(
+                planRevisionId: revision, planBlockId: planBlockId, generatedAt: iso.string(from: date), localDate: "2026-12-30", weekStart: rollingPlanStart(),
+                source: .nightly, summary: "",
+                combinedWeek: CombinedWeekResponse(summary: "", safetyFlags: [], runningWeek: .ultraFixture(), strengthWeek: .balancedFixture()),
+                seasonOutline: outline
+            )
+        )
+        // The answer to a question for a plan says two things more.
+        var answer = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder.coachEncoder.encode(status)) as? [String: Any])
+        answer["action"] = "generate"
+        answer["generated"] = true
+        CoachServerStub.answer = try JSONSerialization.data(withJSONObject: answer)
+    }
+
     @MainActor
     private func coachServerFixture(status: Int) throws -> (profile: UserProfile, context: ModelContext) {
         CoachServerStub.status = status
         CoachServerStub.requestBodies = []
+        CoachServerStub.answer = CoachServerStub.nothingNew
         URLProtocol.registerClass(CoachServerStub.self)
         let container = try ModelContainerFactory.make(inMemory: true)
+        // The screen tests on the same simulator can have left one behind.
+        let changeIsPending = PlanRefreshRequest.consume()
         addTeardownBlock {
+            _ = PlanRefreshRequest.consume()
+            if changeIsPending { PlanRefreshRequest.mark() }
             URLProtocol.unregisterClass(CoachServerStub.self)
             _ = container
         }

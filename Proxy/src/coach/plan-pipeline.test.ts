@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildCoachContext } from "./planner/build-coach-context";
 import {
+  PlanOvertakenError,
   runCombinedWeekPipeline,
   runStrengthWeekPipeline,
   type RepairInput,
@@ -133,6 +134,39 @@ test("rejects after one failed repair with both message sets", async () => {
   assert.deepEqual(recorded, ["running_initial_validation", "running_repair_validation"]);
 });
 
+test("a plan that is overtaken by a newer one makes no further model call", async () => {
+  const context = buildCoachContext(hybridRequest(), NOW);
+  // The first running week needs a repair, so the calls would be: running, its repair, strength.
+  const plan = async (wantedFor: number) => {
+    const calls: string[] = [];
+    const result = runCombinedWeekPipeline({
+      context,
+      now: NOW,
+      beforeCall: async () => { if (calls.length >= wantedFor) throw new PlanOvertakenError(); },
+      generateRunning: async (_guidance, repair) => {
+        calls.push(repair ? "running repair" : "running");
+        return ok(runningWeek([
+          run("Easy aerobic run", 1, "easy", 8),
+          run("Tempo blocks", repair ? 3 : 4, "tempo", 10),
+          run("Long trail run", 5, "long", 22),
+          run("Recovery jog", 6, "recovery", 6)
+        ]));
+      },
+      generateStrength: async () => { calls.push("strength"); return ok(strengthWeek([strengthSession("Full-body strength", 2, "hard")])); },
+      recordValidationFailure: async () => {}
+    });
+    return { calls, result };
+  };
+  for (const [wantedFor, expected] of [[0, []], [1, ["running"]], [2, ["running", "running repair"]]] as const) {
+    const { calls, result } = await plan(wantedFor);
+    await assert.rejects(result, PlanOvertakenError);
+    assert.deepEqual(calls, expected);
+  }
+  const wanted = await plan(3);
+  assert.equal((await wanted.result).ok, true);
+  assert.deepEqual(wanted.calls, ["running", "running repair", "strength"]);
+});
+
 test("passes an upstream model failure straight through", async () => {
   const result = await runCombinedWeekPipeline({
     context: buildCoachContext(hybridRequest(), NOW),
@@ -173,6 +207,35 @@ test("strength repair receives the combined-week message for a test the day befo
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(strengthRepairs.length, 1);
   assert.ok(strengthRepairs[0].messages.some((m) => m.includes("day before the long run on offset 5")));
+});
+
+test("the strength planner sees which run is the timed 5K, and hard work the day before it goes back", async () => {
+  const context = buildCoachContext({ ...hybridRequest(), weeklySessions: 2 }, NOW);
+  const calls: StrengthPlannerGuidance[] = [];
+  const repairs: string[][] = [];
+
+  const result = await runCombinedWeekPipeline({
+    context,
+    now: NOW,
+    generateRunning: async () => ok(runningWeek([
+      run("Easy aerobic run", 1, "easy", 8),
+      run("5K test", 3, "intervals", 10),
+      run("Long trail run", 5, "long", 22),
+      run("Recovery jog", 6, "recovery", 6)
+    ])),
+    generateStrength: async (guidance, repair) => {
+      calls.push(guidance);
+      if (repair) repairs.push(repair.messages);
+      // First on the day before the timed 5K, then on the day after it.
+      return ok(strengthWeek([strengthSession("Pull day", 1, "hard"), strengthSession("Full-body strength", repair ? 4 : 2, "hard")]));
+    },
+    recordValidationFailure: async () => {}
+  });
+
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.deepEqual(calls[0].plannedRuns?.map((planned) => planned.timedRun), [undefined, true, undefined, undefined]);
+  assert.equal(repairs.length, 1);
+  assert.ok(repairs[0].some((message) => message.includes("the day before the timed run on offset 3")), repairs[0].join("\n"));
 });
 
 test("the strength-only pipeline clamps over-cap reps", async () => {
@@ -273,12 +336,12 @@ test("a due recovery week reaches both planners and a loading-style answer is cl
   assert.equal(result.ok, true, JSON.stringify(result));
   if (!result.ok) return;
   assert.deepEqual(recorded, [], "clamped, no repair needed");
-  const recoveryGuidance = runningCalls[0].guardrails.recoveryWeek as { weeklyKmCap: number; longRunCapKm: number };
+  const [recoveryGuidance] = runningCalls[0].guardrails.recoveryWeeks as Array<{ weeklyKmCap: number; longRunCapKm: number }>;
   assert.equal(recoveryGuidance.weeklyKmCap, 33.8);
   assert.equal(recoveryGuidance.longRunCapKm, 14);
   assert.ok(result.runningWeek.sessions.reduce((sum, session) => sum + session.distanceKm, 0) <= 33.8);
   assert.ok(result.runningWeek.sessions.every((session) => session.distanceKm <= 14));
-  assert.ok((strengthCalls[0].guardrails.phase as { recoveryWeek: unknown }).recoveryWeek);
+  assert.equal((strengthCalls[0].guardrails.phase as { recoveryWeeks: unknown[] }).recoveryWeeks.length, 1);
   assert.match(result.strengthWeek.summary, /^Offload: /);
   assert.equal(result.strengthWeek.sessions.filter((session) => session.plannedEffort.label === "hard").length, 1);
 });

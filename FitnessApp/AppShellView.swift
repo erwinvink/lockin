@@ -230,10 +230,9 @@ struct AppShellView: View {
 
     private func syncAutoPlanIfDue() {
         guard !isSyncingAutoPlan else { return }
-        let scheduleChanged = PlanRefreshRequest.consume()
         let profileId = profile.id.uuidString
         let needsFirstPlan = FirstPlanRequest.shouldForce(profileId: profileId, sessionCount: sessions.count)
-        guard scheduleChanged || needsFirstPlan || Date().timeIntervalSince1970 - autoPlanLastContextSyncAt > Self.autoPlanContextInterval else {
+        guard PlanRefreshRequest.isPending() || needsFirstPlan || Date().timeIntervalSince1970 - autoPlanLastContextSyncAt > Self.autoPlanContextInterval else {
             Task { _ = await AutoPlanCoordinator.applyLatestServerPlan(endpoint: coachEndpoint, profile: profile, in: modelContext) }
             return
         }
@@ -245,6 +244,7 @@ struct AppShellView: View {
             // Fetch after the await: the plan just applied may have replaced
             // the sessions and prescriptions the view's queries still hold.
             guard let request = try? makeCoachRequestFromStore(profile: profile, modelID: selectedModelID, in: modelContext) else { return }
+            let scheduleChanged = PlanRefreshRequest.consume()
             let outcome = await AutoPlanCoordinator.trigger(
                 endpoint: coachEndpoint,
                 source: scheduleChanged ? .manual : .appActive,

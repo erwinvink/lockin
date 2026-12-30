@@ -15,6 +15,7 @@ import {
   limitHardSessions,
   phaseHardSetCount,
   phaseMaxGoalSets,
+  recoveryFillsPlan,
   STRENGTH_PHASE_LIMITS,
   strengthPhase,
   syncSessionEffort,
@@ -195,8 +196,12 @@ export function clampOverreachingWeek(
   const limits = overreachingLimits(context);
   if (!limits) return;
   limitHardSessions(sessions, phase, maxHardSessions, "while readiness is overreaching", adjustments, sessionNotes);
-  const caps = [limits.hardSetCap, phase.recoveryWeek?.hardSetCap ?? null].filter((cap): cap is number => cap !== null);
+  const fills = recoveryFillsPlan(phase);
+  const caps = [limits.hardSetCap, ...(fills ? phase.recoveryWeeks.map((week) => week.hardSetCap) : [])].filter((cap): cap is number => cap !== null);
   if (caps.length > 0) trimHardSets(sessions, phase, Math.min(...caps), "the overreaching week's", adjustments, sessionNotes);
+  for (const { dayOffsets, hardSetCap } of fills ? [] : phase.recoveryWeeks) {
+    if (hardSetCap !== null) trimHardSets(sessions, phase, hardSetCap, "the recovery week's", adjustments, sessionNotes, dayOffsets);
+  }
 }
 
 /**

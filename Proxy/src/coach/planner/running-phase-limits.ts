@@ -1,13 +1,17 @@
 import { median, plural, round1 } from "./numbers";
+import { fillsPlan, recoveryDays, type RecoveryDays } from "./recovery-days";
 import { contextSeason, daysBetween, postRaceDaysFor, raceNameText, SEASON_LIMITS } from "./season";
+import { isTimedRun, TEST_KM } from "./speed-goal";
+import { PLANNED_OFFSETS } from "./training-weeks";
 import type { CoachContext, RunSummary } from "./types";
 
 /**
  * Phase limits for the running week: a planned recovery week (from
  * context.periodization) and the race window (taper, race week and the
- * race's post-race window). The rolling week can straddle phases, so the
- * weekly cap averages a ratio over the seven days of the window and the
- * per-run rules look at each run's own day.
+ * race's post-race window). The rolling week can straddle phases. In the race
+ * window the weekly cap averages a ratio over the seven days of the window and
+ * the per-run rules look at each run's own day. A recovery week limits only
+ * the planned days inside it, by what it already holds.
  *
  * Numbers (kept in line with references/ultra-periodization.md):
  * - 15-21 days out: weekly km at most 80% of the pre-taper 4-week average,
@@ -68,19 +72,38 @@ export type RaceDayPhase = "normal" | "taper_3w" | "taper_2w" | "race_week" | "r
 export const HARD_RUN_KINDS: ReadonlySet<string> = new Set(["long", "tempo", "intervals", "hills"]);
 export const QUALITY_RUN_KINDS: ReadonlySet<string> = new Set(["tempo", "intervals", "hills"]);
 const EASY_KINDS: ReadonlySet<string> = new Set(["easy", "recovery"]);
-/** From day 8 to the end of the post-race window: easy running and an easy long run, no quality session. */
-const POST_RACE_LATE_KINDS: ReadonlySet<string> = new Set(["easy", "recovery", "long"]);
+/** Easy running and an easy long run, no quality session: from day 8 to the end of the post-race window. */
+const EASY_AND_LONG_KINDS: ReadonlySet<string> = new Set(["easy", "recovery", "long"]);
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/** A recovery week's limits hold on dayOffsets, the planned offsets inside it. */
 export type RecoveryWeekRunLimits = {
+  dayOffsets: number[];
+  /** Km it already holds, today's locked run included. */
+  kmDone: number;
+  /** Km the cap leaves for dayOffsets. */
+  kmLeft: number | null;
+  /** Tempo, interval and hill runs that still fit on dayOffsets. */
+  maxQualityRuns: number;
+  /** The timed 5K is what the week is for: it fits on dayOffsets whatever was done before it. No other run gets that room (recoveryRoom). */
+  fitsTimed5K: boolean;
   reason: string;
+  /** The plan as a whole is an easier one: most of its days are in it (recovery-days.ts). */
+  leads: boolean;
+  /** Today is in it, so kmDone holds today's run. */
+  holdsToday: boolean;
+  /** Today's run and every planned day are in it: its cap is the cap of the seven days. */
+  fillsPlan: boolean;
   weeklyKmCap: number | null;
   targetWeeklyKm: { low: number; high: number } | null;
   /** The cap is above 75% because the timed 5K of this week needs the room. */
   roomForTest: boolean;
   longRunCapKm: number | null;
-  maxQualityRuns: number;
+  qualityReason: string;
 };
+
+/** Today's locked run, as the limits count it (running-floors.ts). */
+type LockedRun = { distanceKm: number; kinds: string[] } | null;
 
 export type RaceWindow = {
   raceName: string;
@@ -100,7 +123,8 @@ export type RaceWindow = {
 };
 
 export type RunningPhaseLimits = {
-  recoveryWeek: RecoveryWeekRunLimits | null;
+  /** The recovery weeks with planned days in them (recovery-days.ts). */
+  recoveryWeeks: RecoveryWeekRunLimits[];
   race: RaceWindow | null;
 };
 
@@ -123,27 +147,58 @@ export type RunRule = {
 export function runningPhaseLimits(
   context: CoachContext,
   recentLongestKm: number | null,
-  fallbackWeeklyKm: number | null
+  fallbackWeeklyKm: number | null,
+  today: LockedRun = null
 ): RunningPhaseLimits {
   return {
-    recoveryWeek: recoveryWeekLimits(context, recentLongestKm, fallbackWeeklyKm),
+    recoveryWeeks: context.running ? recoveryDays(context).map((days) => recoveryWeekLimits(days, context, recentLongestKm, fallbackWeeklyKm, today)) : [],
     race: raceWindow(context, recentLongestKm, fallbackWeeklyKm)
   };
 }
 
-function recoveryWeekLimits(context: CoachContext, recentLongestKm: number | null, fallbackWeeklyKm: number | null): RecoveryWeekRunLimits | null {
-  const periodization = context.periodization;
-  if (!periodization?.recoveryWeekDue || !context.running) return null;
-  const week = periodization.recoveryWeek;
+function recoveryWeekLimits(days: RecoveryDays, context: CoachContext, recentLongestKm: number | null, fallbackWeeklyKm: number | null, today: LockedRun): RecoveryWeekRunLimits {
+  const { dayOffsets, limits: week } = days;
   const reference = week?.referenceWeeklyKm ?? fallbackWeeklyKm;
+  const weeklyKmCap = week?.weeklyKmCap ?? (reference && reference > 0 ? round1(reference * RECOVERY_RUN_LIMITS.weeklyKmRatio) : null);
+  const locked = days.holdsToday ? today : null;
+  const lockedQuality = locked?.kinds.some((kind) => QUALITY_RUN_KINDS.has(kind) || kind === "race") ? 1 : 0;
+  const speedBlock = contextSeason(context).speedBlock;
+  const fitsTimed5K = speedBlock?.testDue === true && dayOffsets.some((offset) => offset >= (speedBlock.testFromDayOffset ?? 1));
+  // The days before a timed 5K that is not in reach yet leave it its place.
+  const testBeyondPlan = week?.testBeyondPlan === true;
+  const kmDone = round1((week?.done?.runningKm ?? 0) + (locked?.distanceKm ?? 0));
+  const qualityDone = (week?.done?.qualityRuns ?? 0) + lockedQuality;
+  const maxQualityRuns = Math.max(0, (week?.maxQualityRuns ?? RECOVERY_RUN_LIMITS.maxQualityRuns) - qualityDone - (testBeyondPlan ? 1 : 0));
   return {
-    reason: periodization.recoveryWeekReason,
-    weeklyKmCap: week?.weeklyKmCap ?? (reference && reference > 0 ? round1(reference * RECOVERY_RUN_LIMITS.weeklyKmRatio) : null),
+    dayOffsets,
+    kmDone,
+    kmLeft: weeklyKmCap === null ? null : round1(Math.max(0, weeklyKmCap - kmDone - (testBeyondPlan ? TEST_KM : 0))),
+    maxQualityRuns,
+    fitsTimed5K,
+    reason: days.reason,
+    leads: days.leads,
+    holdsToday: days.holdsToday,
+    fillsPlan: fillsPlan(days),
+    weeklyKmCap,
     targetWeeklyKm: week?.targetWeeklyKm ?? (reference && reference > 0 ? { low: round1(reference * 0.6), high: round1(reference * 0.75) } : null),
     roomForTest: week?.roomForTest === true,
     longRunCapKm: week?.longRunCapKm ?? (recentLongestKm && recentLongestKm > 0 ? round1(recentLongestKm * RECOVERY_RUN_LIMITS.longRunRatio) : null),
-    maxQualityRuns: week?.maxQualityRuns ?? RECOVERY_RUN_LIMITS.maxQualityRuns
+    qualityReason: `a recovery week keeps one short quality session at most${testBeyondPlan ? ", and this one is for the timed 5K later in it" : qualityDone > 0 && maxQualityRuns === 0 ? `, and it is already done or set for today${fitsTimed5K ? " (only the timed 5K still fits)" : ""}` : ""}`
   };
+}
+
+/** What a recovery week's days hold with these runs on them: what is left of the week, or the timed 5K that keeps its place in it. */
+export function recoveryRoom(week: RecoveryWeekRunLimits & { kmLeft: number }, runs: Array<{ title: string; distanceKm: number }>): { km: number; text: string } {
+  const { kmLeft, weeklyKmCap, kmDone } = week;
+  const testKm = Math.min(TEST_KM, (week.fitsTimed5K && runs.find(isTimedRun)?.distanceKm) || 0);
+  return testKm > kmLeft
+    ? { km: testKm, text: `the ${testKm} km that the timed 5K keeps (its cap is ${weeklyKmCap} km, with ${kmDone} km done)` }
+    : { km: kmLeft, text: `the ${kmLeft} km left of its ${weeklyKmCap} km cap (${kmDone} km done)` };
+}
+
+/** The most of these tempo, interval and hill runs that a limit allows: a timed 5K that is due always is one of them. */
+export function mostQualityRuns(limit: QualityRunLimit, quality: Array<{ title: string }>): number {
+  return limit.fitsTimed5K && quality.some(isTimedRun) ? Math.max(1, limit.max) : limit.max;
 }
 
 /** The phase of one day; `postRaceDays` is the race's post-race window (postRaceDaysFor). */
@@ -272,7 +327,7 @@ export function runRuleFor(session: RunRuleInput, limits: RunningPhaseLimits): R
   };
   if (rule.raceDay) return rule;
   if (!race || !day) {
-    applyRecoveryLongRun(rule, session, limits);
+    applyRecoveryWeek(rule, session, limits);
     return rule;
   }
   const days = day.daysToRace;
@@ -288,7 +343,7 @@ export function runRuleFor(session: RunRuleInput, limits: RunningPhaseLimits): R
     rule.allowedKinds = EASY_KINDS;
     rule.kindReason = `${plural(-days, "day")} after ${race.raceName}: easy or recovery runs only`;
   } else if (phase === "post_race_2w") {
-    rule.allowedKinds = POST_RACE_LATE_KINDS;
+    rule.allowedKinds = EASY_AND_LONG_KINDS;
     rule.kindReason = `${plural(-days, "day")} after ${race.raceName}: easy runs, recovery runs and an easy long run only, no tempo, interval or hill session until day ${race.postRaceDays} after the race`;
   } else if (phase === "taper_3w" || phase === "taper_2w") {
     const cap = race.longRunCapKm[phase];
@@ -309,40 +364,42 @@ export function runRuleFor(session: RunRuleInput, limits: RunningPhaseLimits): R
     );
     rule.elevationReason = `inside ${TAPER_LIMITS.noHillsWithinDays} days of the race no new hill load: at most 1.5x your usual ${race.usualElevationPerKm} m/km of climbing`;
   }
-  applyRecoveryLongRun(rule, session, limits);
+  applyRecoveryWeek(rule, session, limits);
   return rule;
 }
 
-function applyRecoveryLongRun(rule: RunRule, session: RunRuleInput, limits: RunningPhaseLimits) {
-  const recovery = limits.recoveryWeek;
-  if (!recovery || recovery.longRunCapKm === null || session.kind !== "long") return;
-  if (rule.maxKm === null || recovery.longRunCapKm < rule.maxKm) {
-    rule.maxKm = recovery.longRunCapKm;
+function applyRecoveryWeek(rule: RunRule, session: RunRuleInput, limits: RunningPhaseLimits) {
+  const longRunCapKm = limits.recoveryWeeks.find((week) => week.dayOffsets.includes(session.dayOffset))?.longRunCapKm ?? null;
+  if (longRunCapKm === null || session.kind !== "long") return;
+  if (rule.maxKm === null || longRunCapKm < rule.maxKm) {
+    rule.maxKm = longRunCapKm;
     rule.maxKmReason = "in a recovery week the long run stays at or below 70% of the recent longest run";
   }
 }
 
-/** Most tempo, interval and hill sessions this window allows, or null for the normal hard-run rules. */
-export function qualityRunLimit(limits: RunningPhaseLimits): { max: number; reason: string } | null {
-  const reasons: string[] = [];
-  let max = Number.POSITIVE_INFINITY;
-  if (limits.recoveryWeek) {
-    max = Math.min(max, limits.recoveryWeek.maxQualityRuns);
-    reasons.push("a recovery week keeps one short quality session at most");
-  }
-  const taperDays = limits.race?.days.filter((day) => day.dayOffset >= 1 && (day.phase === "taper_3w" || day.phase === "taper_2w")) ?? [];
-  if (taperDays.length > 0) {
-    max = Math.min(max, TAPER_LIMITS.maxQualityRunsInTaper);
-    reasons.push("the taper keeps one short quality session at most (until 8 days out)");
-  }
-  return Number.isFinite(max) ? { max, reason: reasons.join("; ") } : null;
+/** Most tempo, interval and hill sessions on `dayOffsets` (absent: in the whole plan). With fitsTimed5K the timed 5K has a place there whatever `max` says. */
+export type QualityRunLimit = { max: number; reason: string; dayOffsets?: number[]; fitsTimed5K?: true };
+
+/** The limits on tempo, interval and hill sessions in this window: one per recovery week, one for the taper, none for the normal hard-run rules. */
+export function qualityRunLimits(limits: RunningPhaseLimits): QualityRunLimit[] {
+  const taper = limits.race?.days.some((day) => day.dayOffset >= 1 && (day.phase === "taper_3w" || day.phase === "taper_2w")) ?? false;
+  return [
+    ...limits.recoveryWeeks.map((week): QualityRunLimit => ({
+      max: week.maxQualityRuns,
+      reason: week.qualityReason,
+      ...(week.dayOffsets.length < PLANNED_OFFSETS.length ? { dayOffsets: week.dayOffsets } : {}),
+      ...(week.fitsTimed5K ? { fitsTimed5K: true } : {})
+    })),
+    ...(taper ? [{ max: TAPER_LIMITS.maxQualityRunsInTaper, reason: "the taper keeps one short quality session at most (until 8 days out)" }] : [])
+  ];
 }
 
 /** The phase cap on weekly km (race-day session excluded), or null. */
 export function phaseWeeklyCap(limits: RunningPhaseLimits): { capKm: number; basis: string } | null {
   const candidates: Array<{ capKm: number; basis: string }> = [];
-  const recovery = limits.recoveryWeek;
-  if (recovery?.weeklyKmCap !== null && recovery?.weeklyKmCap !== undefined) {
+  // One that covers only some of the days has its own budget (kmLeft).
+  const recovery = limits.recoveryWeeks.find((week) => week.fillsPlan);
+  if (recovery && recovery.weeklyKmCap !== null) {
     const most = recovery.roomForTest ? "room for the timed 5K and easy runs, nothing else" : "at most 75% of the recent average";
     candidates.push({ capKm: recovery.weeklyKmCap, basis: `planned recovery week: ${most} (aim ${recovery.targetWeeklyKm?.low ?? "60%"}-${recovery.targetWeeklyKm?.high ?? "75%"} km)` });
   }

@@ -4,13 +4,27 @@ import SwiftUI
 enum CalendarStyle: String, CaseIterable {
     case month
     case list
+    case halfYear
 
-    var title: String { rawValue.capitalized }
-    var icon: String { self == .month ? "calendar" : "list.bullet" }
+    var title: String {
+        switch self {
+        case .month: "Month"
+        case .list: "List"
+        case .halfYear: "Half year"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .month: "calendar"
+        case .list: "list.bullet"
+        case .halfYear: "chart.bar.fill"
+        }
+    }
 }
 
-/// What was done and what is planned, by day: as a month, or as one list that
-/// runs from the first training to the end of the plan.
+/// What was done and what is planned: by day as a month or as one list that runs
+/// from the first training to the end of the plan, and by week as the half year.
 struct CalendarView: View {
     @Environment(\.currentDay) private var today
     @Query(sort: \WorkoutSession.scheduledDate) private var sessions: [WorkoutSession]
@@ -26,18 +40,23 @@ struct CalendarView: View {
     var tabTaps = 0
 
     var body: some View {
+        let profile = profiles.first
+        let season = profile?.season(for: raceGoals.first)
         let words = CalendarWords(training: TrainingCalendar(
             sessions: sessions,
             prescriptions: prescriptions,
             runLogs: runLogs,
             strengthLogs: logs,
             race: raceGoals.first,
+            season: season,
             planStart: latestAIPlan(from: plans)?.weekStart,
             today: today
         ))
         CalendarScreen(
             words: words,
-            countdown: profiles.first.flatMap { words.countdown(blockStart: $0.planBlockStartedAt, longRunDay: $0.longRunDay) },
+            results: profile.flatMap { profile in
+                season.map { ExpectedResult.all($0.outline.expectations, profile: profile, race: raceGoals.first, logs: logs) }
+            } ?? [],
             tabTaps: tabTaps,
             onOpen: { openEntry = $0 }
         )
@@ -65,7 +84,7 @@ private struct CalendarScreen: View {
     @AppStorage("calendarStyle") private var style = CalendarStyle.month
     @State private var month: Date?
     private let words: CalendarWords
-    private let countdown: String?
+    private let results: [ExpectedResult]
     private let tabTaps: Int
     private let onOpen: (CalendarEntry) -> Void
 
@@ -73,17 +92,22 @@ private struct CalendarScreen: View {
     /// How far the landscape goes on under the edge of the sheet.
     private static let overlap: CGFloat = 54
 
-    init(words: CalendarWords, countdown: String?, tabTaps: Int, onOpen: @escaping (CalendarEntry) -> Void) {
+    init(words: CalendarWords, results: [ExpectedResult], tabTaps: Int, onOpen: @escaping (CalendarEntry) -> Void) {
         self.words = words
-        self.countdown = countdown
+        self.results = results
         self.tabTaps = tabTaps
         self.onOpen = onOpen
         _month = State(initialValue: words.training.month(of: words.training.today))
     }
 
     var body: some View {
-        let thisMonth = words.training.month(of: words.training.today)
-        let month = month ?? thisMonth
+        let training = words.training
+        let thisMonth = training.month(of: training.today)
+        // The coach only draws a half year toward a race.
+        let styles = CalendarStyle.allCases.filter { $0 != .halfYear || training.race != nil }
+        let style = styles.contains(style) ? style : .month
+        // The half year has the landscape of the month it ends in.
+        let month = style == .halfYear ? training.month(of: words.lastSeasonDay ?? training.today) : month ?? thisMonth
         GeometryReader { screen in
             // The same share of a small phone as of a large one.
             let sky = min(200, screen.size.height * 0.275)
@@ -91,7 +115,13 @@ private struct CalendarScreen: View {
                 CalendarLandscape(month: month, isSkyOnly: style == .list, height: screen.safeAreaInsets.top + sky + Self.overlap)
                     .ignoresSafeArea(edges: .top)
                 VStack(spacing: 0) {
-                    CalendarHeader(month: month, isThisYear: words.training.isThisYear(month), summary: words.summary(ofMonth: month), style: style) { style in
+                    CalendarHeader(
+                        title: style == .halfYear ? style.title : month.formatted(.dateTime.month(.wide)),
+                        year: style == .halfYear || training.isThisYear(month) ? nil : month.formatted(.dateTime.year()),
+                        summary: style == .halfYear ? words.seasonDates ?? "" : words.summary(ofMonth: month),
+                        styles: styles,
+                        style: style
+                    ) { style in
                         self.month = thisMonth
                         self.style = style
                     }
@@ -99,10 +129,12 @@ private struct CalendarScreen: View {
                     switch style {
                     case .month:
                         CalendarMonth(
-                            words: words, countdown: countdown, mountains: sky - Self.headerHeight, tabTaps: tabTaps, onOpen: onOpen, visibleMonth: $month
+                            words: words, mountains: sky - Self.headerHeight, tabTaps: tabTaps, onOpen: onOpen, visibleMonth: $month
                         )
                     case .list:
                         CalendarList(words: words, tabTaps: tabTaps, onOpen: onOpen, visibleMonth: $month)
+                    case .halfYear:
+                        CalendarHalfYear(words: words, results: results, mountains: sky - Self.headerHeight, tabTaps: tabTaps)
                     }
                 }
             }
@@ -134,11 +166,12 @@ private struct CalendarLandscape: View {
     }
 }
 
-/// The name of the month in its sky, what the month adds up to, and the two views.
+/// The name of the month in its sky, what the month adds up to, and the views.
 private struct CalendarHeader: View {
-    var month: Date
-    var isThisYear: Bool
+    var title: String
+    var year: String?
     var summary: String
+    var styles: [CalendarStyle]
     var style: CalendarStyle
     var onStyle: (CalendarStyle) -> Void
 
@@ -146,10 +179,10 @@ private struct CalendarHeader: View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: -3) {
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text(month, format: .dateTime.month(.wide))
+                    Text(title)
                         .font(.trail(42, .bold, relativeTo: .largeTitle, maximum: 46))
-                    if !isThisYear {
-                        Text(month, format: .dateTime.year())
+                    if let year {
+                        Text(year)
                             .font(.trail(22, .semibold, relativeTo: .title2, maximum: 24))
                     }
                 }
@@ -165,13 +198,13 @@ private struct CalendarHeader: View {
 
             Spacer(minLength: 0)
             HStack(spacing: 2) {
-                ForEach(CalendarStyle.allCases, id: \.self) { option in
+                ForEach(styles, id: \.self) { option in
                     let isSelected = option == style
                     Button { onStyle(option) } label: {
                         Image(systemName: option.icon)
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(isSelected ? AppTheme.text : .white)
-                            .frame(width: 44, height: 38)
+                            .frame(width: 42, height: 38)
                             .background {
                                 if isSelected {
                                     RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white)
@@ -193,7 +226,7 @@ private struct CalendarHeader: View {
 }
 
 /// Snow with round corners at the top. It goes on under the tab bar.
-private struct CalendarSheet: Shape {
+struct CalendarSheet: Shape {
     func path(in rect: CGRect) -> Path {
         UnevenRoundedRectangle(topLeadingRadius: 28, topTrailingRadius: 28, style: .continuous)
             .path(in: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height + 200))
@@ -408,7 +441,6 @@ private struct CalendarMonth: View {
     private let months: [Date]
     private let thisMonth: Date
     private let words: CalendarWords
-    private let countdown: String?
     /// How much of the landscape stays in sight between the sky and the sheet.
     private let mountains: CGFloat
     private let tabTaps: Int
@@ -418,13 +450,12 @@ private struct CalendarMonth: View {
     @State private var tappedDay: Date?
 
     init(
-        words: CalendarWords, countdown: String?, mountains: CGFloat, tabTaps: Int, onOpen: @escaping (CalendarEntry) -> Void, visibleMonth: Binding<Date?>
+        words: CalendarWords, mountains: CGFloat, tabTaps: Int, onOpen: @escaping (CalendarEntry) -> Void, visibleMonth: Binding<Date?>
     ) {
         training = words.training
         months = training.months
         thisMonth = training.month(of: training.today)
         self.words = words
-        self.countdown = countdown
         self.mountains = mountains
         self.tabTaps = tabTaps
         self.onOpen = onOpen
@@ -436,12 +467,14 @@ private struct CalendarMonth: View {
     var body: some View {
         let weeks = training.weeks(ofMonth: month)
         let chosenDay = chosenDay(in: weeks)
+        // Of a day the coach has yet to plan only its week is known.
+        let sketched = words.sketch(on: chosenDay)
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 0) {
                     if month != thisMonth {
                         TodayButton(action: showToday)
-                    } else if let countdown {
+                    } else if let countdown = words.countdown {
                         HStack(spacing: 10) {
                             RaceIcon()
                             Text(countdown)
@@ -467,7 +500,7 @@ private struct CalendarMonth: View {
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 0) {
                         ForEach(months, id: \.self) { page in
-                            MonthGrid(month: page, chosenDay: chosenDay, words: words) { tappedDay = $0 }
+                            MonthGrid(month: page, chosenDay: chosenDay, chosenWeek: sketched?.week.start, words: words) { tappedDay = $0 }
                                 .padding(.horizontal, MonthGrid.margin)
                                 .containerRelativeFrame(.horizontal)
                                 // The months next to it have some of the same days.
@@ -481,7 +514,9 @@ private struct CalendarMonth: View {
                 .scrollIndicators(.hidden)
 
                 Group {
-                    if let chosenDay {
+                    if let sketched {
+                        SketchedWeek(week: sketched.week, sketch: sketched.sketch, today: training.today)
+                    } else if let chosenDay {
                         ChosenDay(day: training.day(chosenDay), words: words, onOpen: onOpen)
                     } else if let lastDay = training.days(ofMonth: month).last, training.days(ofMonth: month).allSatisfy(\.isEmpty) {
                         QuietText(words.emptyText(on: lastDay.date))
@@ -506,12 +541,10 @@ private struct CalendarMonth: View {
         }
     }
 
-    /// The tapped day as long as it is in sight. Or else today in its own month,
-    /// and the day of the race in that one.
+    /// The tapped day as long as it is in sight.
     private func chosenDay(in weeks: [CalendarWeek]) -> Date? {
-        let days = weeks.flatMap(\.days)
-        if let tappedDay, days.contains(where: { $0.date == tappedDay }) { return tappedDay }
-        return month == thisMonth ? training.today : days.first { $0.race != nil }?.date
+        if let tappedDay, weeks.contains(where: { $0.days.contains { $0.date == tappedDay } }) { return tappedDay }
+        return training.firstChoice(ofMonth: month)
     }
 
     private func show(_ month: Date) {
@@ -564,28 +597,75 @@ private struct MonthGrid: View {
     static let margin: CGFloat = 14
     var month: Date
     var chosenDay: Date?
+    /// The start of a week that is chosen as a whole.
+    var chosenWeek: Date?
     var words: CalendarWords
     var onTap: (Date) -> Void
 
     var body: some View {
         let training = words.training
+        let weeks = training.weeks(ofMonth: month)
+        // Where the calendar does not start on Monday no row is a training week.
+        let isRowChosen = weeks.contains { $0.start == chosenWeek }
         VStack(spacing: 0) {
-            ForEach(training.weeks(ofMonth: month)) { week in
+            ForEach(weeks) { week in
                 HStack(spacing: 0) {
                     ForEach(week.days) { day in
                         MonthCell(
                             day: day,
                             isInMonth: training.month(of: day.date) == month,
                             isToday: day.date == training.today,
-                            isChosen: day.date == chosenDay,
+                            isChosen: day.date == chosenDay && !isRowChosen,
                             onTap: { onTap(day.date) }
                         )
                         .accessibilityLabel(words.spokenText(day))
                     }
                     WeekTotal(distance: words.distance(of: week))
                 }
+                .background(alignment: .top) {
+                    if training.isWithoutDays(week) {
+                        DaysToCome(isNamed: week.start == weeks.first(where: training.isWithoutDays)?.start)
+                    }
+                }
+                .overlay {
+                    if week.start == chosenWeek {
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(AppTheme.text, lineWidth: 2)
+                            .padding(.horizontal, -6)
+                            // Not against the steps of the days it is around.
+                            .padding(.bottom, -3)
+                            .allowsHitTesting(false)
+                    }
+                }
             }
         }
+    }
+}
+
+/// In the place of the icons of a week whose days are not known yet: seven empty
+/// days would be seven rest days.
+private struct DaysToCome: View {
+    /// Once a month is enough.
+    var isNamed: Bool
+
+    var body: some View {
+        TrailLine(axis: .horizontal)
+            .stroke(AppTheme.divider, style: StrokeStyle(lineWidth: 2.5, dash: [6, 6]))
+            .overlay {
+                if isNamed {
+                    Text("The days come later")
+                        .font(.trail(13, .regular, relativeTo: .footnote, maximum: 16))
+                        .foregroundStyle(AppTheme.muted)
+                        .fixedSize()
+                        .padding(.horizontal, 8)
+                        .background(AppTheme.background)
+                }
+            }
+            .frame(height: MonthCell.iconHeight)
+            .padding(.top, MonthCell.iconTop)
+            .padding(.leading, 16)
+            .padding(.trailing, WeekTotal.width + 16)
+            .accessibilityHidden(true)
     }
 }
 
@@ -593,6 +673,9 @@ private struct MonthGrid: View {
 /// how heavy it is.
 private struct MonthCell: View {
     static let height: CGFloat = 56
+    static let iconHeight: CGFloat = 19
+    /// Below the number of the day.
+    static let iconTop: CGFloat = 24
     var day: CalendarDay
     var isInMonth: Bool
     var isToday: Bool
@@ -613,18 +696,16 @@ private struct MonthCell: View {
                     }
                 HStack(spacing: 1) {
                     // Two next to each other fit inside the line around a chosen day.
-                    let shown = day.entries.prefix(3)
-                    let size: CGFloat = shown.count > 2 ? 11 : 18
-                    if day.race != nil {
-                        Image(systemName: "flag.checkered")
-                            .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(AppTheme.text)
-                    }
-                    ForEach(shown) { entry in
-                        TrainingIcon(isRun: entry.isRun, state: entry.state, size: size)
+                    let marks = day.marks
+                    let isFull = marks.count > 2
+                    ForEach(marks.indices, id: \.self) { index in
+                        switch marks[index] {
+                        case .flag: RaceIcon(size: isFull ? 13 : 19)
+                        case let .workout(isRun, state): TrainingIcon(isRun: isRun, state: state, size: isFull ? 11 : 18)
+                        }
                     }
                 }
-                .frame(height: 19)
+                .frame(height: Self.iconHeight)
                 if let intensity = day.intensity {
                     IntensitySteps(intensity: intensity)
                         .padding(.top, 1)
@@ -701,15 +782,9 @@ private struct ChosenDay: View {
             if day.isEmpty {
                 QuietText(words.emptyText(on: day.date))
             } else {
-                VStack(spacing: 0) {
-                    if let intensity = day.intensity {
-                        IntensityRow(level: intensity.level, meaning: words.meaning(of: intensity))
-                        SoftLine()
-                    }
-                    CalendarDayEntries(day: day, words: words, onOpen: onOpen)
-                }
-                .padding(.leading, 14)
-                .card(padding: 0)
+                CalendarDayEntries(day: day, words: words, onOpen: onOpen)
+                    .padding(.leading, 14)
+                    .card(padding: 0)
             }
         }
     }
@@ -731,43 +806,6 @@ private struct IntensitySteps: View {
             }
         }
         .accessibilityHidden(true)
-    }
-}
-
-/// "3 of 5, a normal day for you", and where that comes from.
-private struct IntensityRow: View {
-    var level: Int
-    var meaning: String
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 10) {
-            HStack(alignment: .bottom, spacing: 1.5) {
-                ForEach(1...DayIntensity.highest, id: \.self) { step in
-                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
-                        .fill(step <= level ? AppTheme.text : AppTheme.divider)
-                        .frame(width: 4, height: 4 + CGFloat(step) * 3)
-                }
-            }
-            .frame(width: TrainingIcon.rowSize, height: 21, alignment: .bottom)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("\(level) of \(DayIntensity.highest)")
-                    .font(.trail(17, .bold, relativeTo: .headline).monospacedDigit())
-                    .foregroundStyle(AppTheme.text)
-                    + Text(", \(meaning)")
-                    .font(.trail(17, .regular, relativeTo: .headline))
-                    .foregroundStyle(AppTheme.text)
-                Text("Time × effort, compared with your last 6 weeks")
-                    .font(.lockinMeta)
-                    .foregroundStyle(AppTheme.muted)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 12)
-        .padding(.trailing, 12)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Intensity \(level) of \(DayIntensity.highest), \(meaning)")
-        .accessibilityHint("Time times effort, compared with your last 6 weeks")
     }
 }
 
@@ -852,10 +890,13 @@ private struct CalendarEntryRow: View {
     }
 }
 
-private struct WorkoutText: View {
+struct WorkoutText: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     var title: String
+    /// Facts with commas between them.
     var lines: [String]
+    /// A sentence of the coach.
+    var note = ""
     var isProblem = false
 
     var body: some View {
@@ -867,6 +908,11 @@ private struct WorkoutText: View {
                 Text(dynamicTypeSize.isAccessibilitySize ? line : wrappingAtCommas(line))
                     .font(.lockinMeta.monospacedDigit())
                     .foregroundStyle(isProblem ? AppTheme.markerRedText : AppTheme.muted)
+            }
+            if !note.isEmpty {
+                Text(note)
+                    .font(.lockinMeta)
+                    .foregroundStyle(AppTheme.muted)
             }
         }
         .multilineTextAlignment(.leading)
@@ -884,34 +930,38 @@ private struct WorkoutText: View {
 
 /// A runner or a dumbbell says what it is, the colour what became of it. Only a
 /// missed one is on a disc, so that it is the first thing to see.
-private struct TrainingIcon: View {
+struct TrainingIcon: View {
     static let rowSize: CGFloat = 26
     var isRun: Bool
-    var state: CalendarEntry.State
+    /// Nil on a day the coach has yet to plan: lighter than everything that is.
+    var state: CalendarEntry.State?
     var size = rowSize
 
     var body: some View {
         let isMissed = state == .missed
         Image(systemName: isRun ? "figure.run" : "dumbbell.fill")
             .font(.system(size: size * (isRun ? 0.84 : 0.66) * (isMissed ? 0.74 : 1), weight: .semibold))
-            .foregroundStyle(isMissed ? .white : state.tint)
+            .foregroundStyle(isMissed ? .white : state?.tint ?? AppTheme.post)
             .frame(width: size, height: size)
             .background {
                 if isMissed {
-                    Circle().fill(state.tint)
+                    Circle().fill(AppTheme.markerRed)
                 }
             }
             .accessibilityHidden(true)
     }
 }
 
-private struct RaceIcon: View {
+/// A race, or a test on the way to it.
+struct RaceIcon: View {
+    var size = TrainingIcon.rowSize
+
     var body: some View {
         Image(systemName: "flag.checkered")
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: size / 2, weight: .semibold))
             .foregroundStyle(AppTheme.text)
-            .frame(width: TrainingIcon.rowSize, height: TrainingIcon.rowSize)
-            .background(RoundedRectangle(cornerRadius: 7, style: .continuous).fill(AppTheme.sign))
+            .frame(width: size, height: size)
+            .background(RoundedRectangle(cornerRadius: size * 0.27, style: .continuous).fill(AppTheme.sign))
             .accessibilityHidden(true)
     }
 }
@@ -968,13 +1018,13 @@ private struct TodayButton: View {
     }
 }
 
-private struct SoftLine: View {
+struct SoftLine: View {
     var body: some View {
         Rectangle().fill(AppTheme.dividerSoft).frame(height: 1)
     }
 }
 
-private struct QuietText: View {
+struct QuietText: View {
     var text: String
 
     init(_ text: String) {
@@ -992,7 +1042,7 @@ private struct QuietText: View {
 
 // MARK: - Words
 
-private func longDayText(_ date: Date) -> String {
+func longDayText(_ date: Date) -> String {
     date.formatted(.dateTime.weekday(.wide).day().month(.wide))
 }
 
@@ -1003,18 +1053,19 @@ private func relativeDayName(_ date: Date, today: Date) -> String? {
     return nil
 }
 
-private func relativeWeekName(_ start: Date, today: Date, calendar: Calendar = .current) -> String? {
-    guard let thisWeek = calendar.dateInterval(of: .weekOfYear, for: today)?.start else { return nil }
-    switch calendar.dateComponents([.weekOfYear], from: thisWeek, to: start).weekOfYear {
-    case .some(0): return "This week"
-    case .some(1): return "Next week"
-    case .some(-1): return "Last week"
+/// Of the seven days from `start` on, whatever day the calendar starts its weeks.
+func relativeWeekName(_ start: Date, today: Date, calendar: Calendar = .current) -> String? {
+    let days = calendar.dateComponents([.day], from: start, to: calendar.startOfDay(for: today)).day ?? 0
+    switch days {
+    case 0..<7: return "This week"
+    case -7..<0: return "Next week"
+    case 7..<14: return "Last week"
     default: return nil
     }
 }
 
 /// "14 – 20 Dec", "28 Dec – 3 Jan".
-private func weekRangeText(_ start: Date, calendar: Calendar = .current) -> String {
+func weekRangeText(_ start: Date, calendar: Calendar = .current) -> String {
     let end = calendar.date(byAdding: .day, value: 6, to: start) ?? start
     if calendar.isDate(start, equalTo: end, toGranularity: .month) {
         return (start..<end).formatted(.interval.day().month(.abbreviated))
@@ -1048,9 +1099,9 @@ extension CalendarEntry.State {
 
 /// The running of one week.
 struct WeekDistance: Equatable {
-    /// "35,6"
+    /// "35,6", or "15–17" for a week the half year has an amount for.
     var km: String
-    /// "of 51,5" while the week has runs to come, "planned" in a later week.
+    /// "of 51,5" while the week has runs to come, "planned" or "easier" in a later week.
     var note = ""
     /// "30 of 51,5 km"
     var text: String
@@ -1061,22 +1112,16 @@ struct WeekDistance: Equatable {
 struct CalendarWords {
     let training: TrainingCalendar
 
-    /// What comes after "3 of 5".
-    func meaning(of intensity: DayIntensity) -> String {
-        switch intensity.level {
-        case _ where intensity.steps.contains(.missed): "missed"
-        case 1: "a light day for you"
-        case 2: "lighter than usual"
-        case 3: "a normal day for you"
-        case 4: "heavier than usual"
-        default: "one of your heaviest days"
-        }
-    }
-
     /// Under the name of the month: "134,7 km, 15 runs, 11 strength". What was
-    /// done, or what is planned in a month that has yet to begin. Empty for a
+    /// done, or what a week holds in a month that has yet to begin. Empty for a
     /// month without training: the text under its days says why.
     func summary(ofMonth month: Date) -> String {
+        if month > training.today {
+            let weeks = training.weeks(ofMonth: month).filter { training.month(of: $0.start) == month }.compactMap(\.outline?.km)
+            if let low = weeks.map(\.low).min(), let high = weeks.map(\.high).max() {
+                return "\(rangeText(.init(low: low, high: high))) km a week"
+            }
+        }
         let days = training.days(ofMonth: month)
         let done = days.flatMap(\.entries).filter { $0.state == .done }
         let shown = done.isEmpty ? days.flatMap(\.entries).filter { $0.state == .open } : done
@@ -1093,9 +1138,9 @@ struct CalendarWords {
 
     /// "17 days to your first timed 5K", or to the race of somebody who trains
     /// for a longer one. Nil when there is no day to count to.
-    func countdown(blockStart: Date, longRunDay: TrainingWeekday?) -> String? {
-        guard let race = training.race, training.plannedThrough != nil else { return nil }
-        let day = race.isSpeedGoal ? training.nextTimedFiveK(blockStart: blockStart, longRunDay: longRunDay) : race.raceDate
+    var countdown: String? {
+        guard let race = training.race else { return nil }
+        let day = race.isSpeedGoal ? training.nextTimedFiveK : training.raceDay
         let name = race.isSpeedGoal ? "your \(race.currentMeasuredAt == nil ? "first" : "next") timed 5K" : raceName(race)
         switch day.map({ training.days(from: training.today, to: $0) }) {
         case .some(0): return "Today: \(name)"
@@ -1123,14 +1168,20 @@ struct CalendarWords {
 
     /// Nil for a week without runs. 0 when all of them were missed.
     func distance(of week: CalendarWeek) -> WeekDistance? {
-        func number(_ km: Double) -> String { km.formatted(.number.precision(.fractionLength(0...1))) }
+        // Some planned days say little about a week that is not planned to its end.
+        if week.start > training.today, let last = week.days.last, !training.isPlanned(last.date), let outline = week.outline, let km = outline.km {
+            let kind = weekKindText(outline.kind)
+            return WeekDistance(
+                km: rangeText(km), note: kind ?? "", text: "\(rangeText(km)) km expected" + (kind.map { ", \($0) week" } ?? ""), isPlanned: true
+            )
+        }
         let all = week.ranKm + week.openKm
         guard all > 0 || week.days.contains(where: { $0.entries.contains { $0.isRun && $0.state == .missed } }) else { return nil }
         if week.start > training.today {
-            return WeekDistance(km: number(all), note: "planned", text: "\(runDistanceText(km: all)) planned so far", isPlanned: true)
+            return WeekDistance(km: kmNumber(all), note: "planned", text: "\(runDistanceText(km: all)) planned so far", isPlanned: true)
         }
-        guard week.openKm > 0 else { return WeekDistance(km: number(all), text: runDistanceText(km: all)) }
-        return WeekDistance(km: number(week.ranKm), note: "of \(number(all))", text: "\(number(week.ranKm)) of \(runDistanceText(km: all))")
+        guard week.openKm > 0 else { return WeekDistance(km: kmNumber(all), text: runDistanceText(km: all)) }
+        return WeekDistance(km: kmNumber(week.ranKm), note: "of \(kmNumber(all))", text: "\(kmNumber(week.ranKm)) of \(runDistanceText(km: all))")
     }
 
     func raceName(_ race: RaceGoal) -> String {
@@ -1156,6 +1207,7 @@ struct CalendarWords {
         if let race = day.race { parts.append(raceName(race)) }
         parts += day.entries.map { "\($0.title), \($0.state.title)" }
         if let intensity = day.intensity { parts.append("Intensity \(intensity.level) of \(DayIntensity.highest)") }
+        if let sketch = day.sketch.flatMap(spokenText) { parts.append(sketch) }
         if day.isEmpty { parts.append(emptyText(on: day.date)) }
         return parts.joined(separator: ". ")
     }

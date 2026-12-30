@@ -1556,7 +1556,7 @@ struct NewPlanReset: Equatable {
 
 /// "Start a new plan": keeps the athlete's history and replaces the plan.
 /// In one save it removes every open (planned) session from today on with
-/// its blocks and prescriptions, clears the coach plan, decisions and read,
+/// its blocks and prescriptions, clears the coach plan, half year, decisions and read,
 /// writes the new inputs to the profile and race goal, and starts a new plan
 /// block now. Logs, runs, readiness, past sessions, rank and chat stay.
 /// Today's open sessions go too: the athlete asked for a fresh start, and a
@@ -1608,6 +1608,7 @@ func startNewPlan(
         profile.strictFormAccepted = inputs.strictForm
         profile.painNotes = inputs.painNotes.trimmingCharacters(in: .whitespacesAndNewlines)
         profile.planBlockStartedAt = now
+        profile.season = nil
 
         let raceGoals = try modelContext.fetch(FetchDescriptor<RaceGoal>(sortBy: [SortDescriptor(\.createdAt)]))
         if inputs.isTrainingForRace {
@@ -1737,7 +1738,12 @@ func movingTimeText(seconds: Int) -> String {
 }
 
 func runDistanceText(km: Double, locale: Locale = .current) -> String {
-    "\(km.formatted(.number.precision(.fractionLength(0...1)).locale(locale))) km"
+    "\(kmNumber(km, locale: locale)) km"
+}
+
+/// With one decimal at most, rounded as the coach does: 5.25 is 5.3.
+func kmNumber(_ km: Double, locale: Locale = .current) -> String {
+    km.formatted(.number.precision(.fractionLength(0...1)).rounded(rule: .toNearestOrAwayFromZero).locale(locale))
 }
 
 /// One line of a planned run: "Strides", "4 × 20 sec", "Fast but relaxed, 80 sec easy jog between".

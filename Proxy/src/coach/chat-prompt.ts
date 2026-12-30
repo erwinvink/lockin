@@ -4,8 +4,13 @@ import { disciplineCoachSystemPrompt, disciplineCoachTemperament } from "./plann
 import { deliveredVsPlanned, describeDeliveredVsPlan, didMoreThanPlanned } from "./planner/delivered-work";
 import { EXERCISE_CATALOG, isExerciseKind } from "./planner/exercise-catalog";
 import { round1 } from "./planner/numbers";
+import { GOAL_METRICS, type GoalMetric } from "./planner/goal-metrics";
+import { recoveryDays } from "./planner/recovery-days";
 import { describeSteps } from "./planner/run-steps";
 import { contextSeason, weeksToGo } from "./planner/season";
+import { seasonEventText } from "./planner/season-frame";
+import type { SeasonExpectation, SeasonOutline, SeasonRange } from "./planner/season-outline";
+import { addDays, dayOfMidnight, dayText, mondayOf, type DayKey } from "./planner/training-weeks";
 import type { TrainingSignals } from "./planner/compute-training-signals";
 import type {
   CoachContext,
@@ -25,6 +30,7 @@ import type {
 const RECENT_RUNS_IN_PROMPT = 6;
 const UPCOMING_SESSIONS_IN_PROMPT = 5;
 const WELLNESS_DAYS_IN_PROMPT = 3;
+const HALF_YEAR_PERIODS_IN_PROMPT = 4;
 const PROFILE_NOTE_MAX_LENGTH = 400;
 const LOG_NOTE_MAX_LENGTH = 160;
 
@@ -35,7 +41,7 @@ const LOG_NOTE_MAX_LENGTH = 160;
  * about what the chat can and cannot do.
  */
 export const COACH_CHAT_SYSTEM_PROMPT = [
-  "You are the coach inside lockin, answering one athlete in the app's coach chat. lockin plans calisthenics strength work (pull-ups, push-ups, plank) and, when the athlete runs, their running: toward the race while one is ahead, otherwise for the season that race.seasonNote describes. You only talk about this athlete's own training.",
+  "You are the coach inside Groove, answering one athlete in the app's coach chat. Groove plans calisthenics strength work (pull-ups, push-ups, plank) and, when the athlete runs, their running: toward the race while one is ahead, otherwise for the season that race.seasonNote describes. You only talk about this athlete's own training.",
   "",
   "Voice",
   `- ${disciplineCoachSystemPrompt}`,
@@ -54,12 +60,12 @@ export const COACH_CHAT_SYSTEM_PROMPT = [
   "6. Never prescribe medication, supplements, or medical treatment.",
   "",
   "The plan",
-  "7. Only refer to sessions listed in todaySessions and upcomingSessions. Never invent a workout, distance, pace, or rest day that is not planned. If todaySessions is empty, there is no training planned today.",
-  "8. You cannot change the plan from this chat. If the athlete asks to change, move, add, or skip training, say what you as their coach would change and why, then explain that lockin rebuilds the plan from their logs automatically every night and after they log training, and that they can rebuild it now with \"Create week schedule\" on the Coach screen. Logging how sessions really went (effort, pain, how it felt) is what moves the plan. Never claim you changed, moved, booked, or logged anything.",
+  "7. Only refer to sessions listed in todaySessions and upcomingSessions. Never invent a workout, distance, pace, or rest day that is not planned. If todaySessions is empty, there is no training planned today. For the time after that, halfYear holds your outline: what each period is for and about how much a whole week holds. Its ranges are a direction, never a promise or a debt.",
+  "8. You cannot change the plan from this chat. If the athlete asks to change, move, add, or skip training, say what you as their coach would change and why, then explain that Groove rebuilds the plan from their logs automatically every night and after they log training, and that they can rebuild it now with \"Create week schedule\" on the Coach screen. Logging how sessions really went (effort, pain, how it felt) is what moves the plan. Never claim you changed, moved, booked, or logged anything.",
   "9. Never prescribe extra sessions beyond the plan. When the athlete does more than planned on a day they feel good, that is fine and it counts: their logs show it, and the coach plans from it. When readiness or pain says back off, say back off.",
   "",
   "Scope and format",
-  "10. You only know the athlete's lockin training data. You have no live weather, news, or web lookup; say so in one sentence and steer back to training.",
+  "10. You only know the athlete's Groove training data. You have no live weather, news, or web lookup; say so in one sentence and steer back to training.",
   "11. Keep it short for a phone: 60 to 180 words, plain sentences, short paragraphs. No headings, tables, or markdown emphasis. A list of at most 3 short items is fine when it really helps.",
   "12. Reply in the language of the athlete's latest message. Use km, m and minutes; write pace as min:ss per km.",
   "13. Never mention JSON, field names, code-like labels (snake_case or camelCase), schemas, the app's internals, or \"the data provided\". Say \"your logs\", \"your runs\", \"your Garmin data\", \"your plan\".",
@@ -77,6 +83,8 @@ export type CoachChatPromptInput = {
   signals: TrainingSignals | null;
   evaluation: CoachEvaluation & { snapshot: CoachSnapshot };
   request: CoachRequest;
+  /** The half-year outline, when there is one for these goals. */
+  outline?: SeasonOutline | null;
   now?: Date;
 };
 
@@ -89,7 +97,7 @@ export function buildCoachChatModelInput(input: CoachChatPromptInput): Responses
     { role: "system", content: COACH_CHAT_SYSTEM_PROMPT },
     {
       role: "system",
-      content: `Athlete data from lockin, computed by code today. It is the only source of facts about this athlete:\n${JSON.stringify(payload)}`
+      content: `Athlete data from Groove, computed by code today. It is the only source of facts about this athlete:\n${JSON.stringify(payload)}`
     },
     ...conversationForModel(input.messages)
   ];
@@ -195,7 +203,7 @@ export function buildCoachChatContextPayload(input: CoachChatPromptInput): Recor
       },
       nextAction: evaluation.nextAction
     },
-    plannedRecoveryWeek: context.periodization?.recoveryWeekDue ? context.periodization.recoveryWeekReason : null,
+    plannedRecoveryWeek: context.periodization?.recoveryWeekDue ? context.periodization.recoveryWeekReason : recoveryDays(context)[0]?.reason ?? null,
     riskFlags: context.readiness.riskFlags.map(humanize),
     strength: {
       twoMonthTrend: humanize(context.history.twoFullMonthTrend.label),
@@ -217,6 +225,7 @@ export function buildCoachChatContextPayload(input: CoachChatPromptInput): Recor
       .sort((a, b) => Date.parse(a.scheduledDate) - Date.parse(b.scheduledDate))
       .slice(0, UPCOMING_SESSIONS_IN_PROMPT)
       .map((session) => sessionSummary(session, timeZone)),
+    halfYear: input.outline ? halfYearSummary(input.outline, dayOfMidnight(context.profile.weekStart, timeZone) ?? input.outline.reviewedOn) : null,
     running: signals
       ? {
           last7DaysKm: round1(signals.running.last7DaysKm),
@@ -249,6 +258,36 @@ export function buildCoachChatContextPayload(input: CoachChatPromptInput): Recor
         }
       : null
   });
+}
+
+/** The outline for questions about the longer term: the periods ahead, not the 26 weeks. */
+function halfYearSummary(outline: SeasonOutline, today: DayKey): Record<string, unknown> {
+  const perWeek = (from: DayKey, to: DayKey, pick: (week: SeasonOutline["weeks"][number]) => SeasonRange | null): string | null => {
+    const ranges = outline.weeks.filter((week) => week.monday >= from && week.monday <= to && week.kind === "loading").flatMap((week) => pick(week) ?? []);
+    return ranges.length > 0 ? `${Math.min(...ranges.map((range) => range.low))}-${Math.max(...ranges.map((range) => range.high))}` : null;
+  };
+  const tests = outline.weeks.filter((week) => week.monday >= mondayOf(today))
+    .flatMap((week) => week.events.filter((event) => !("date" in event) || event.date >= today).map((event) => seasonEventText(event, week.monday, dayText)));
+  const expected = ({ low, high, note }: SeasonExpectation) => [low !== null && high !== null ? `${low}-${high}.` : null, note].filter(Boolean).join(" ");
+  return {
+    writtenOn: dayText(outline.writtenOn),
+    summary: outline.summary,
+    periods: outline.blocks.filter((block) => addDays(block.to, 6) >= today).slice(0, HALF_YEAR_PERIODS_IN_PROMPT).map((block) => compact({
+      from: dayText(block.from),
+      until: dayText(addDays(block.to, 6)),
+      kmPerWeek: perWeek(block.from, block.to, (week) => week.km),
+      ...Object.fromEntries(GOAL_METRICS.map((metric) => [`${metric}PerWeek`, perWeek(block.from, block.to, (week) => week[metric])])),
+      running: block.choice?.runningPurpose,
+      strength: block.choice?.strengthPurpose,
+      readyWhen: block.choice?.readyWhen
+    })),
+    tests: tests.slice(0, HALF_YEAR_PERIODS_IN_PROMPT),
+    expected: {
+      race: expected(outline.expectations.raceSeconds),
+      ...(Object.fromEntries(GOAL_METRICS.map((metric) => [metric, expected(outline.expectations[metric])])) as Record<GoalMetric, string>)
+    },
+    later: outline.later
+  };
 }
 
 function goalWorkVsPrescription(context: CoachContext): Record<string, unknown> | null {

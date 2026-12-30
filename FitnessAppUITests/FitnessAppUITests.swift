@@ -298,6 +298,42 @@ final class DesignScreenshotTour: XCTestCase {
         snap(app, "calendar-12-list-back-to-today", in: directory)
     }
 
+    /// The half year, and its sketch in the month.
+    func testCaptureHalfYear() throws {
+        guard let directory = screenshotDirectory else {
+            throw XCTSkip("SCREENSHOT_DIR not set; the tour only runs for design capture.")
+        }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+
+        let app = XCUIApplication()
+        app.launchArguments = ["UITesting", "SeedTwoWeeksActivity", "SeedSpeedGoal", "SeedMonthsOfTraining", "SeedHalfYear"]
+        app.launch()
+        app.openCalendar("Month")
+        snap(app, "half-year-1-month", in: directory)
+        app.buttons["Next month"].tap()
+        sleepBriefly()
+        snap(app, "half-year-2-next-month", in: directory)
+        app.buttons["Next month"].tap()
+        sleepBriefly()
+        snap(app, "half-year-3-month-after", in: directory)
+        app.buttons["Previous month"].tap()
+        sleepBriefly()
+        app.tapMonthDay("Probably a long run")
+        app.swipeUp()
+        snap(app, "half-year-4-chosen-week", in: directory)
+
+        app.openCalendar("Half year")
+        snap(app, "half-year-5-top", in: directory)
+        let running = app.descendants(matching: .any)["season-chart-running"]
+        app.reveal(running, .up)
+        running.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.7)).tap()
+        snap(app, "half-year-6-week-in-april", in: directory)
+        for page in 7...10 {
+            app.swipeUp(velocity: .slow)
+            snap(app, "half-year-\(page)-further", in: directory)
+        }
+    }
+
     /// Needs a proxy (or a stub) answering POST /coach-chat; set
     /// TEST_RUNNER_COACH_PROXY_ENDPOINT to point at it.
     func testCaptureCoachChat() throws {
@@ -470,13 +506,14 @@ final class FitnessAppUITests: XCTestCase {
 
     func testCalendarMonthShowsTheChosenDay() {
         let app = XCUIApplication()
-        app.launchArguments = ["UITesting", "SeedTwoWeeksActivity", "SeedSpeedGoal", "SeedMonthsOfTraining"]
+        app.launchArguments = ["UITesting", "SeedTwoWeeksActivity", "SeedSpeedGoal", "SeedMonthsOfTraining", "SeedHalfYear"]
         app.launch()
         app.openCalendar("Month")
 
-        // It starts with the workouts of today and how heavy they are.
+        // It starts with the workouts of today. How heavy a day is, its steps in the month say.
         XCTAssertTrue(app.buttons["week-plan-row-5K-effort repeats"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.element("Intensity [1-5] of 5, .+").exists)
+        XCTAssertTrue(app.element("Today, .+ Intensity [1-5] of 5").exists)
+        XCTAssertFalse(app.element("Intensity .+").exists, "Not explained again under the month")
         XCTAssertTrue(app.monthHeader().exists)
         XCTAssertTrue(app.element("[0-9]+ days to your first timed 5K").exists)
         XCTAssertFalse(app.buttons["calendar-today-button"].exists)
@@ -495,8 +532,17 @@ final class FitnessAppUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Workout details"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
 
+        // Next month only the half year knows, week by week.
+        app.tabBars.buttons["Calendar"].tap()
+        if !app.buttons["Next month"].isHittable { app.swipeDown() }
+        app.buttons["Next month"].tap()
+        // On the first days of a month the next one can start behind the sketch.
+        XCTAssertTrue(app.element("(Next week.*|Week of .+)").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.element("(The days can still change. )?You'll see each workout 6 days before it starts.").exists)
+        app.buttons["calendar-today-button"].tap()
+        XCTAssertTrue(app.buttons["week-plan-row-5K-effort repeats"].waitForExistence(timeout: 5))
+
         // Two months back: what the month adds up to, and the way back.
-        if !app.buttons["Previous month"].isHittable { app.swipeDown() }
         app.buttons["Previous month"].tap()
         XCTAssertTrue(app.buttons["calendar-today-button"].waitForExistence(timeout: 5))
         app.buttons["Previous month"].tap()
@@ -555,6 +601,59 @@ final class FitnessAppUITests: XCTestCase {
             XCTAssertTrue(app.monthHeader().waitForExistence(timeout: 5), name)
             XCTAssertFalse(todayButton.exists, name)
         }
+    }
+
+    func testCalendarHalfYearShowsWhatToExpect() {
+        let app = XCUIApplication()
+        app.launchArguments = ["UITesting", "SeedTwoWeeksActivity", "SeedSpeedGoal", "SeedHalfYear"]
+        app.launch()
+        app.openCalendar("Half year")
+
+        // What it may bring, and every week from this one on.
+        XCTAssertTrue(app.element("What to expect by .+").waitForExistence(timeout: 5))
+        XCTAssertTrue(app.element("5K, After a test, now about 28:45, goal 17:30").exists)
+        XCTAssertTrue(app.element("Push-ups in one set, 40–55, now .+, goal .+").exists)
+        let running = app.descendants(matching: .any)["season-chart-running"]
+        let pullUps = app.descendants(matching: .any)["season-chart-pullUps"]
+        func week(_ chart: XCUIElement) -> String { chart.value as? String ?? "" }
+        XCTAssertNotNil(week(running).range(of: "^This week, .+ planned, longest run about ", options: .regularExpression), week(running))
+
+        // A tap chooses a week in all charts, and so does a finger that slides over them.
+        running.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.7)).tap()
+        let tapped = week(running)
+        XCTAssertFalse(tapped.hasPrefix("This week"), tapped)
+        XCTAssertFalse(week(pullUps).hasPrefix("This week"), week(pullUps))
+        running.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.7))
+            .press(forDuration: 0.05, thenDragTo: running.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.7)))
+        XCTAssertNotEqual(week(running), tapped)
+
+        // "Now" under the bars leads back to this week.
+        app.buttons.matching(identifier: "season-now").firstMatch.tap()
+        XCTAssertTrue(week(running).hasPrefix("This week"), week(running))
+        running.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.7)).tap()
+        let slid = week(running)
+        XCTAssertFalse(slid.hasPrefix("This week"), slid)
+
+        // Up and down is scrolling, also when it starts on a chart.
+        let top = running.frame.minY
+        running.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.9))
+            .press(forDuration: 0.05, thenDragTo: running.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: -1)))
+        XCTAssertLessThan(running.frame.minY, top - 80, "It scrolls")
+        XCTAssertEqual(week(running), slid)
+
+        // The parts: the one that is under way is open, another one opens with a tap.
+        let parts = app.buttons.matching(identifier: "season-part")
+        app.reveal(parts.element(boundBy: 0), .up)
+        XCTAssertEqual(parts.element(boundBy: 0).value as? String, "open")
+        app.reveal(parts.element(boundBy: 1), .up)
+        XCTAssertEqual(parts.element(boundBy: 1).value as? String, "closed")
+        parts.element(boundBy: 1).tap()
+        XCTAssertTrue(app.element(".*Push-ups get more sets on two days.").waitForExistence(timeout: 5))
+        XCTAssertEqual(parts.element(boundBy: 1).value as? String, "open")
+
+        // The tab itself goes back to this week.
+        app.tabBars.buttons["Calendar"].tap()
+        XCTAssertTrue(week(running).hasPrefix("This week"), week(running))
     }
 
     func testFinishedStrengthSessionShowsWhatWasLogged() {
