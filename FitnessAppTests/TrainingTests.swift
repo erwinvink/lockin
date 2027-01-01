@@ -1,26 +1,7 @@
 import XCTest
 @testable import FitnessApp
 
-final class TrainingEngineTests: XCTestCase {
-    func testGeneratesExactWeeklySessionsFromPreferences() {
-        let engine = TrainingEngine()
-        let plan = engine.generateWeek(
-            start: Date(timeIntervalSince1970: 0),
-            weekIndex: 1,
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 4,
-                equipment: [.pullUpBar, .yogaMat],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            )
-        )
-
-        XCTAssertEqual(plan.sessions.count, 4)
-        XCTAssertTrue(plan.sessions.allSatisfy { !$0.blocks.isEmpty })
-        XCTAssertTrue(plan.sessions.allSatisfy { $0.estimatedDurationMinutes > 0 })
-        XCTAssertTrue(plan.sessions.flatMap(\.blocks).flatMap(\.sets).contains { $0.exercise == .pullUp })
-    }
-
+final class TrainingTests: XCTestCase {
     func testWorkoutDurationEstimateIncludesTimedWorkRepWorkAndRests() {
         let sessionId = UUID()
         let blockId = UUID()
@@ -50,37 +31,8 @@ final class TrainingEngineTests: XCTestCase {
         XCTAssertEqual(estimatedWorkoutDurationMinutes(for: prescriptions), 9)
     }
 
-    func testFallbackProgressesPullAndPushWithinThreeWeeks() {
-        let engine = TrainingEngine()
-        let preferences = TrainingPreferences(
-            weeklySessions: 4,
-            equipment: [.pullUpBar, .yogaMat],
-            targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-        )
-        let baseline = Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60)
-
-        let firstBuildWeek = engine.generateWeek(
-            start: Date(timeIntervalSince1970: 0),
-            weekIndex: 1,
-            baseline: baseline,
-            preferences: preferences
-        )
-        let thirdBuildWeek = engine.generateWeek(
-            start: Date(timeIntervalSince1970: 14 * 24 * 60 * 60),
-            weekIndex: 3,
-            baseline: baseline,
-            preferences: preferences
-        )
-
-        XCTAssertGreaterThan(maxReps(for: .pullUp, in: thirdBuildWeek), maxReps(for: .pullUp, in: firstBuildWeek))
-        XCTAssertGreaterThan(maxReps(for: .pushUp, in: thirdBuildWeek), maxReps(for: .pushUp, in: firstBuildWeek))
-    }
-
     func testPainSignalTriggersDeloadScoring() {
-        let outcome = TrainingEngine().score(
-            log: SessionLogInput(completed: true, pullUps: 4, pushUps: 15, plankSeconds: 45, rpe: 6, painLevel: 5, fatigueLevel: 6),
-            plannedSession: nil
-        )
+        let outcome = ScoreOutcome.finished(rpe: 6, painLevel: 5, fatigueLevel: 6)
 
         XCTAssertTrue(outcome.didTriggerDeload)
         XCTAssertGreaterThanOrEqual(outcome.consistencyDelta, 0)
@@ -88,27 +40,21 @@ final class TrainingEngineTests: XCTestCase {
     }
 
     func testMissedSessionCreatesScorePenaltyWithoutExtraLoad() {
-        let outcome = TrainingEngine().score(
-            log: SessionLogInput(completed: false, pullUps: 0, pushUps: 0, plankSeconds: 0, rpe: 1, painLevel: 0, fatigueLevel: 1),
-            plannedSession: nil
-        )
+        let outcome = ScoreOutcome.missed
 
         XCTAssertLessThan(outcome.consistencyDelta, 0)
-        XCTAssertEqual(outcome.penaltyDelta, TrainingEngine.missedSessionPenaltyPoints)
+        XCTAssertEqual(outcome.penaltyDelta, ScoreOutcome.missed.penaltyDelta)
         XCTAssertFalse(outcome.didTriggerDeload)
     }
 
     func testMissedSessionResetsConsistencyStreakImmediately() {
         let rank = RankState(consistencyScore: 40, streak: 6, bestStreak: 6)
-        let outcome = TrainingEngine().score(
-            log: SessionLogInput(completed: false, pullUps: 0, pushUps: 0, plankSeconds: 0, rpe: 1, painLevel: 0, fatigueLevel: 1),
-            plannedSession: nil
-        )
+        let outcome = ScoreOutcome.missed
 
         applyScoreOutcome(outcome, to: rank)
 
         XCTAssertEqual(rank.streak, 0)
-        XCTAssertEqual(rank.penaltyPoints, TrainingEngine.missedSessionPenaltyPoints)
+        XCTAssertEqual(rank.penaltyPoints, ScoreOutcome.missed.penaltyDelta)
         XCTAssertEqual(rank.consistencyScore, 28)
     }
 
@@ -161,21 +107,7 @@ final class TrainingEngineTests: XCTestCase {
     }
 
     func testCompletedRunLogInputScoresPositiveConsistencyAndStreak() {
-        let outcome = TrainingEngine().score(
-            log: SessionLogInput(
-                completed: true,
-                pullUps: 0,
-                pushUps: 0,
-                plankSeconds: 0,
-                loggedPullUps: false,
-                loggedPushUps: false,
-                loggedPlankSeconds: false,
-                rpe: 6,
-                painLevel: 0,
-                fatigueLevel: 5
-            ),
-            plannedSession: nil
-        )
+        let outcome = ScoreOutcome.finished(rpe: 6, fatigueLevel: 5)
 
         XCTAssertGreaterThan(outcome.consistencyDelta, 0)
         XCTAssertEqual(outcome.streakDelta, 1)
@@ -184,21 +116,7 @@ final class TrainingEngineTests: XCTestCase {
     }
 
     func testVeryWeakRunFeelTriggersDeloadScoring() {
-        let outcome = TrainingEngine().score(
-            log: SessionLogInput(
-                completed: true,
-                pullUps: 0,
-                pushUps: 0,
-                plankSeconds: 0,
-                loggedPullUps: false,
-                loggedPushUps: false,
-                loggedPlankSeconds: false,
-                rpe: 6,
-                painLevel: 0,
-                fatigueLevel: 9
-            ),
-            plannedSession: nil
-        )
+        let outcome = ScoreOutcome.finished(rpe: 6, fatigueLevel: 9)
 
         XCTAssertTrue(outcome.didTriggerDeload)
         XCTAssertEqual(outcome.streakDelta, 1)
@@ -380,8 +298,6 @@ final class TrainingEngineTests: XCTestCase {
 
         XCTAssertEqual(phases.map(\.kind), [.work, .rest, .work, .rest, .work, .rest])
         XCTAssertEqual(phases.map(\.target), [.reps(20), .seconds(60), .reps(20), .seconds(60), .reps(20), .seconds(60)])
-        XCTAssertTrue(phases[0].isManual)
-        XCTAssertFalse(phases[1].isManual)
         XCTAssertEqual(phases.last?.setNumber, 3)
     }
 
@@ -401,22 +317,12 @@ final class TrainingEngineTests: XCTestCase {
 
         XCTAssertEqual(phases.map(\.kind), [.work, .rest, .work, .rest])
         XCTAssertEqual(phases.map(\.target), [.seconds(45), .seconds(30), .seconds(45), .seconds(30)])
-        XCTAssertTrue(phases.allSatisfy { !$0.isManual })
-    }
-
-    private func maxReps(for exercise: ExerciseKind, in plan: WeeklyPlan) -> Int {
-        plan.sessions
-            .flatMap(\.blocks)
-            .flatMap(\.sets)
-            .filter { $0.exercise == exercise }
-            .map(\.reps)
-            .max() ?? 0
     }
 }
 
 // MARK: - Bug audit 2026-10 regressions
 
-extension TrainingEngineTests {
+extension TrainingTests {
     /// W9: done sessions get no reminder, and a double day gets one reminder.
     func testWorkoutReminderRequestsSkipDoneSessionsAndMergeSameDay() throws {
         var calendar = Calendar(identifier: .gregorian)
@@ -437,19 +343,6 @@ extension TrainingEngineTests {
         XCTAssertEqual(request.title, "Easy run + Push today")
         XCTAssertEqual(calendar.component(.day, from: request.fireDate), 11)
         XCTAssertEqual(calendar.component(.hour, from: request.fireDate), 9)
-    }
-
-    /// L2: the local planner never schedules on a rest day.
-    func testGenerateWeekWithOneSelectedDayPlansOnlyThatDay() throws {
-        let start = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 8)))
-        let plan = TrainingEngine().generateWeek(
-            start: start,
-            weekIndex: 0,
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(weeklySessions: 1, trainingDays: [.wednesday], equipment: [.pullUpBar], targetDate: start)
-        )
-        XCTAssertEqual(plan.sessions.count, 1)
-        XCTAssertEqual(plan.sessions.map { Calendar.current.component(.weekday, from: $0.date) }, [TrainingWeekday.wednesday.calendarWeekday])
     }
 
     // MARK: The blocks of a run
@@ -927,6 +820,41 @@ extension TrainingEngineTests {
         XCTAssertNil(timedFiveKSeconds(of: [warmup, lap("work", 3_000, 960), cooldown]), "a 3 km time trial")
         XCTAssertNil(timedFiveKSeconds(of: [warmup, lap("work", 4_200, 1_500), cooldown]), "stopped early")
         XCTAssertNil(timedFiveKSeconds(of: [warmup, lap("work", 5_000, 1_690), lap("work", 5_000, 1_700)]), "not one timed 5 km")
+    }
+
+    func testTheRunningOfTheLastEightWeeks() {
+        var calendar = Calendar(identifier: .iso8601)
+        calendar.timeZone = TimeZone(identifier: "Europe/Amsterdam")!
+        func date(_ month: Int, _ day: Int, hour: Int = 8) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: month, day: day, hour: hour))!
+        }
+        func run(_ date: Date, km: Double, climb: Int = 0, descent: Int = 0, activity: String = UUID().uuidString) -> RunLog {
+            RunLog(completedAt: date, distanceKm: km, elevationGainM: climb, elevationLossM: descent, garminActivityId: activity)
+        }
+        func session(_ date: Date, km: Double, _ discipline: Discipline = .running) -> WorkoutSession {
+            WorkoutSession(scheduledDate: date, title: "", weekIndex: 0, focus: .mixed, summary: "", discipline: discipline, plannedDistanceKm: km)
+        }
+        // On a Wednesday; its week goes from Monday the 28th to Sunday 3 January.
+        let running = WeeklyDistance(
+            runLogs: [
+                run(date(12, 29), km: 8, climb: 120, descent: 100, activity: "twice"), run(date(12, 29), km: 8, climb: 120, descent: 100, activity: "twice"),
+                run(date(12, 28, hour: 0), km: 3, climb: 10), run(date(12, 27, hour: 23), km: 12, descent: 40),
+                run(date(11, 18), km: 15), run(date(11, 17, hour: 23), km: 20), run(date(11, 9, hour: 0), km: 5), run(date(11, 8, hour: 23), km: 30)
+            ],
+            sessions: [
+                session(date(12, 29), km: 8), session(date(12, 31), km: 10), session(date(12, 30), km: 99, .strength),
+                session(date(12, 34, hour: 23), km: 1), session(date(12, 35, hour: 0), km: 50), session(date(12, 22), km: 9), session(date(11, 8), km: 50)
+            ],
+            today: date(12, 30), calendar: calendar
+        )
+        XCTAssertEqual(running.weeks.first?.start, date(11, 9, hour: 0))
+        XCTAssertEqual(running.weeks.last?.start, date(12, 28, hour: 0))
+        XCTAssertEqual(running.weeks.map(\.km), [5, 35, 0, 0, 0, 0, 12, 11])
+        XCTAssertEqual(running.weeks.map(\.plannedKm), [0, 0, 0, 0, 0, 0, 9, 19])
+        XCTAssertEqual(running.weeks.suffix(2).map(\.climbM), [0, 130])
+        XCTAssertEqual(running.weeks.suffix(2).map(\.descentM), [40, 100])
+        XCTAssertEqual(running.longestRunKm, 15, "Of the last six weeks")
+        XCTAssertEqual(WeeklyDistance(runLogs: [], sessions: [], today: date(12, 30), calendar: calendar).weeks.map(\.km), Array(repeating: 0, count: 8))
     }
 
     func testTodayShowsTheRunThatWasFinishedToday() {

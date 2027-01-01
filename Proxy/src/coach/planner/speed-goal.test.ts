@@ -7,7 +7,7 @@ import { clampRunningWeek, runningGuardrails } from "./running-guardrails";
 import { contextWith, recoveryContext, run, runningWeek, runSummary, todayPlanned } from "./running.fixtures";
 import { computeSeason, hybridCoachReadLens } from "./season";
 import { computeSpeedBlock, isTimedRun, SPEED_GOAL, speedFocusAt, TEST_EFFORT, TEST_TITLE, testWeeksAround, timeGoalOf } from "./speed-goal";
-import type { PlannedSession, RunningRequest, RunningWeek, WeeklyPlan, CoachContext } from "./types";
+import type { PlannedSession, RunningRequest, WeeklyPlan, CoachContext } from "./types";
 import { withoutLegsBeforeHardRuns } from "./validate-combined-week";
 import { validateRunningWeek } from "./validate-running-week";
 
@@ -162,6 +162,11 @@ test("the time goal is given in paces, and an estimate never reads as measured",
   const measured = (daysAgo: number) => timeGoalOf({ ...race, goalSeconds: 1050, currentSeconds: 1500, currentMeasuredAt: day(-daysAgo) }, START)?.currentIsMeasured;
   assert.equal(measured(10), true);
   assert.equal(measured(SPEED_GOAL.measuredForDays + 1), false);
+  assert.deepEqual(
+    timeGoalOf({ ...race, goalSeconds: 1050, currentSeconds: 1200, timed5Ks: [{ date: "2027-03-13T23:30:00Z", seconds: 1200 }, { date: "2027-01-16T09:00:00Z", seconds: 1290 }] }, START, "Europe/Amsterdam")?.timed5Ks,
+    [{ day: "2027-01-16", time: "21:30" }, { day: "2027-03-14", time: "20:00" }],
+    "every result stays visible, the oldest first and on the athlete's own day"
+  );
   assert.equal(timeGoalOf(race, START), undefined);
   assert.equal(timeGoalOf({ ...race, goalSeconds: "fast" as unknown as number }, START), undefined);
 });

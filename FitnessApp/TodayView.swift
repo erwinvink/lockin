@@ -69,9 +69,7 @@ struct TodayView: View {
 
     /// The race goal, while race day is still ahead.
     private var upcomingRace: RaceGoal? {
-        guard let race = raceGoals.first else { return nil }
-        let calendar = Calendar.current
-        return calendar.startOfDay(for: race.raceDate) >= calendar.startOfDay(for: today) ? race : nil
+        raceGoals.first.flatMap { daysUntilRaceDay($0.day(), now: today) >= 0 ? $0 : nil }
     }
 
     // MARK: Week context (display only)
@@ -187,9 +185,9 @@ struct TodayView: View {
 
     private func raceSign(_ race: RaceGoal) -> some View {
         Signpost(
-            eyebrow: raceSignEyebrow(race.raceDate, now: today),
+            eyebrow: raceSignEyebrow(race.day(), now: today),
             title: race.name.isEmpty ? "Race" : race.name,
-            trailing: raceCountdownText(race.raceDate, now: today),
+            trailing: raceCountdownText(race.day(), now: today),
             grade: .mountain,
             size: .small
         )
@@ -598,14 +596,6 @@ private struct RunRouteSection: View {
     var session: WorkoutSession
     var onLog: () -> Void = {}
 
-    private var purposeText: String {
-        var purpose = session.summary
-        if purpose.hasPrefix("AI: ") {
-            purpose = String(purpose.dropFirst(4))
-        }
-        return purpose.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     private var targetHeading: String {
         switch session.runTargetType {
         case .hr?: "Heart rate target"
@@ -667,8 +657,8 @@ private struct RunRouteSection: View {
                     Text(runTargetText(session: session))
                         .font(.trail(28, .bold, relativeTo: .title1))
                 }
-                if !purposeText.isEmpty {
-                    Text(purposeText)
+                if !session.purpose.isEmpty {
+                    Text(session.purpose)
                         .font(.trail(15, .regular, relativeTo: .subheadline))
                         .foregroundStyle(AppTheme.bodyText)
                         .fixedSize(horizontal: false, vertical: true)

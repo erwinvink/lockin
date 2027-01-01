@@ -1,3 +1,4 @@
+import Combine
 import SwiftUI
 import UIKit
 
@@ -577,12 +578,6 @@ struct WorkoutTimerPhase: Identifiable, Equatable {
 
     var isTimed: Bool {
         durationSeconds != nil
-    }
-
-    var isManual: Bool {
-        guard kind == .work else { return false }
-        if case .reps = target { return true }
-        return false
     }
 
     var displayValue: String {

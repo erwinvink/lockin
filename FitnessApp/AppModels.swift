@@ -3,7 +3,6 @@ import SwiftData
 
 enum LockinCurrentUser {
     static let displayName = "Erwin vink"
-    static let username = "erwin.vink"
 
     static func normalizedProfileName(_ value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -19,6 +18,14 @@ func ensureCurrentUserProfile(_ profile: UserProfile, in modelContext: ModelCont
     let normalized = LockinCurrentUser.normalizedProfileName(profile.name)
     guard profile.name != normalized else { return }
     profile.name = normalized
+    try? modelContext.save()
+}
+
+/// A race from before the app kept its day gets the one it has here and now.
+func keepRaceDay(in modelContext: ModelContext) {
+    for race in (try? modelContext.fetch(FetchDescriptor<RaceGoal>())) ?? [] where race.chosenDay.isEmpty {
+        race.setDay(race.day())
+    }
     try? modelContext.save()
 }
 
@@ -299,12 +306,6 @@ enum SessionFocus: String, Codable {
 enum PlanSource: String, Codable {
     case rules
     case ai
-}
-
-enum ValidationStatus: String, Codable {
-    case accepted
-    case clamped
-    case rejected
 }
 
 enum Discipline: String, Codable {
@@ -621,6 +622,14 @@ final class WorkoutSession {
     var plannedEffortLabel: PlannedEffortLabel? {
         PlannedEffortLabel(rawValue: plannedEffortLabelRaw)
     }
+    /// The RPE the plan asks for; nil when the session has none.
+    var plannedRPE: Int? {
+        (1...10).contains(plannedEffortTargetRPE) ? plannedEffortTargetRPE : plannedEffortLabel?.defaultTargetRPE
+    }
+    /// What the workout is for, without the mark of a planned session.
+    var purpose: String {
+        (summary.hasPrefix("AI: ") ? String(summary.dropFirst(4)) : summary).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
     var status: SessionStatus {
         get { SessionStatus(rawValue: statusRaw) ?? .planned }
         set { statusRaw = newValue.rawValue }
@@ -698,6 +707,11 @@ final class SetPrescription {
     }
     var plannedEffortStimulus: EffortStimulus? {
         EffortStimulus(rawValue: plannedEffortStimulusRaw)
+    }
+    /// One all-out set to see what the athlete can do now, when the coach said
+    /// so. The word for the intensity in plans of before is only a guess.
+    var isTest: Bool {
+        plannedEffortStimulus == .test || plannedEffortLabelRaw == PlannedEffortLabel.maxOutput.rawValue
     }
 }
 
@@ -827,7 +841,8 @@ final class CoachPlan {
     var weekStart: Date = Date()
     var summary: String = ""
     var sourceRaw: String = PlanSource.rules.rawValue
-    var validationStatusRaw: String = ValidationStatus.accepted.rawValue
+    /// Kept for plans that are already stored; nothing reads it.
+    var validationStatusRaw: String = "accepted"
     var generatedAt: Date = Date()
 
     init(
@@ -835,14 +850,12 @@ final class CoachPlan {
         weekStart: Date,
         summary: String,
         source: PlanSource,
-        validationStatus: ValidationStatus,
         generatedAt: Date = Date()
     ) {
         self.id = id
         self.weekStart = weekStart
         self.summary = summary
         self.sourceRaw = source.rawValue
-        self.validationStatusRaw = validationStatus.rawValue
         self.generatedAt = generatedAt
     }
 }
@@ -1281,7 +1294,11 @@ struct RunLap: Codable, Equatable {
 final class RaceGoal {
     var id: UUID = UUID()
     var name: String = ""
-    var raceDate: Date = Date()
+    /// The moment that was picked. On a trip it can fall on another day, so
+    /// everything else goes by `day`.
+    private var raceDate: Date = Date()
+    /// The day that was chosen, "2027-05-15". Empty for a race from before the app kept it.
+    var chosenDay: String = ""
     var distanceKm: Double = 0
     var elevationGainM: Int = 0
     var baselineWeeklyKm: Double = 0
@@ -1305,11 +1322,13 @@ final class RaceGoal {
         goalSeconds: Int = 0,
         currentSeconds: Int = 0,
         currentMeasuredAt: Date? = nil,
-        createdAt: Date = Date()
+        createdAt: Date = Date(),
+        calendar: Calendar = .current
     ) {
         self.id = id
         self.name = name
         self.raceDate = raceDate
+        self.chosenDay = calendar.text(of: raceDate)
         self.distanceKm = distanceKm
         self.elevationGainM = elevationGainM
         self.baselineWeeklyKm = baselineWeeklyKm
@@ -1320,11 +1339,24 @@ final class RaceGoal {
         self.createdAt = createdAt
     }
 
+    /// The start of race day: the day that was chosen, wherever the athlete is now.
+    func day(calendar: Calendar = .current) -> Date {
+        calendar.day(chosenDay) ?? calendar.startOfDay(for: raceDate)
+    }
+
+    func setDay(_ date: Date, calendar: Calendar = .current) {
+        raceDate = date
+        chosenDay = calendar.text(of: date)
+    }
+
     /// Races up to 10 km are about speed: they carry a time now and a goal
     /// time (SPEED_GOAL in the proxy).
     static let maxSpeedDistanceKm = 10.0
 
     var isSpeedGoal: Bool { distanceKm > 0 && distanceKm <= Self.maxSpeedDistanceKm }
+
+    /// The time over this distance for every second over 5 km (Riegel).
+    var timeFactorFrom5K: Double { pow(distanceKm / 5, 1.06) }
 }
 
 @Model
@@ -1353,6 +1385,8 @@ final class RunLog {
     var ratedInApp: Bool = false
     /// The run's laps as JSON (`[RunLap]`); nil when the watch sent none.
     var lapsData: Data? = nil
+    /// The time of the 5 km inside a timed 5K; 0 for every other run.
+    var testSeconds: Int = 0
 
     init(
         id: UUID = UUID(),
@@ -1435,37 +1469,4 @@ final class GarminDailySnapshot {
         self.restingHr = restingHr
         self.fetchedAt = fetchedAt
     }
-}
-
-struct RealWorldBenchmark: Identifiable {
-    let id = UUID()
-    let title: String
-    let value: String
-    let detail: String
-    let sourceLabel: String
-    let sourceURL: String
-
-    static let examples = [
-        RealWorldBenchmark(
-            title: "USMC pull-up PFT max",
-            value: "20-23 men / 4-12 women",
-            detail: "Official perfect-score pull-up targets vary by age and sex. A 50-pull-up goal is far above standard military max-score tables.",
-            sourceLabel: "Marine Corps scoring table",
-            sourceURL: "https://www.fitness.marines.mil/Portals/211/Docs/PFT_CFT/PFT_CFT%20Standards/Table%202-2%20Hybrid%20Pull-up%20Push-up%20Test%20Scoring%20Tables.pdf"
-        ),
-        RealWorldBenchmark(
-            title: "USMC plank PFT max",
-            value: "3:45",
-            detail: "The Marine Corps plank score is age and gender neutral. Your 5:00 plank goal is beyond the current max-score standard.",
-            sourceLabel: "Marine Corps plank table",
-            sourceURL: "https://www.fitness.marines.mil/Portals/211/Docs/PFT_CFT/PFT_CFT%20Standards/Plank%20Scoring%20Table.pdf?ver=qjyQlKiDx7i5hVOH6DCfkw%3D%3D"
-        ),
-        RealWorldBenchmark(
-            title: "ExRx strength tiers",
-            value: "Frail to Elite",
-            detail: "Bodyweight strength comparisons depend on age, sex, body weight, and strict form, so the app treats them as external references instead of app scores.",
-            sourceLabel: "ExRx strength standards",
-            sourceURL: "https://exrx.net/WorkoutTools/StrengthStandards"
-        )
-    ]
 }

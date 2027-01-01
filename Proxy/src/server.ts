@@ -23,7 +23,7 @@ import {
   type CombinedPipelineDeps,
   type Generated,
   type PipelineFailure,
-  type PlannedRunSummary,
+  type RepairInput,
   type RunningPlannerGuidance,
   type StrengthPlannerGuidance
 } from "./coach/plan-pipeline";
@@ -43,24 +43,23 @@ import {
   prepareAutoPlanTrigger,
   runDueAutoPlans,
   toAutoPlanStatus,
+  type AutoPlanAction,
   type AutoPlanDecision,
   type AutoPlanGeneratedPlan,
   type AutoPlanSource,
+  type AutoPlanStatusResponse,
   type AutoPlanTrigger
 } from "./coach/auto-plan";
 import { outlineFor, runSeasonStep, SEASON_CALL_LIMITS, sketchAfterPlan, type SeasonCall, type SeasonStepDeps } from "./coach/season-pipeline";
-import { answerCoachChat, type CoachChatModelCall } from "./coach/chat-model";
+import { answerCoachChat, extractResponseText, type CoachChatModelCall } from "./coach/chat-model";
 import { assertCoachRequestShape, buildCoachContextFromClient, parseCoachChatPayload, parseCoachRequestBody } from "./coach/chat-request";
 import { appTokenFromEnv, isAuthorizedAppRequest } from "./app-auth";
 import { createGarminEnricher } from "./garmin/garmin-enrichment";
 import { createGarminRouteHandler } from "./garmin/garmin-routes";
-import { GarminSyncInputError } from "./garmin/garmin-sync";
 import { GarminSyncStore } from "./garmin/garmin-sync-store";
 import { allowedCoachModels, coachReasoning, defaultCoachModel, filterAllowedModels, pickTextModelIDs, resolveCoachModel, withDefaultCoachModel } from "./model-selection";
 import { ClientInputError, errorResponseFor, parseJSONBody, parseJSONObjectBody, readRequestBody, RequestBodyTooLargeError } from "./http-body";
 import { fetchOpenAIResponse, recordCoachValidationFailure, type OpenAIRequestTelemetry } from "./openai-telemetry";
-import { createLockinApiHandler } from "./storage/lockin-api";
-import { LockinStore } from "./storage/lockin-store";
 
 const runtime = process.argv[2] ?? "--offline";
 if (process.argv.length > 3 || !["--offline", "--hosted", "--paid-test"].includes(runtime)) {
@@ -78,7 +77,6 @@ const garminSyncStore = new GarminSyncStore();
 const autoPlanStore = new AutoPlanStore(serverCoach.mode === "mock"
   ? process.env.AUTO_PLAN_STATE_PATH ?? join(process.cwd(), ".data", "mock-auto-plan-state.json")
   : undefined);
-const handleLockinApi = paidTest ? null : createLockinApiHandler(new LockinStore());
 const handleGarminRoutes = createGarminRouteHandler({
   syncStore: garminSyncStore, allowWorkoutWrites: serverCoach.mode === "hosted"
 });
@@ -103,10 +101,6 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
 
     if (req.headers["x-lockin-require-mock"] && access.mode !== "mock") {
       writeJSON(res, 403, { error: "Test requests require the offline coach." });
-      return;
-    }
-
-    if (await handleLockinApi?.(req, res)) {
       return;
     }
 
@@ -164,7 +158,7 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
         return;
       }
 
-      writeJSON(res, 200, normalizeCoachVerdict(generated.verdict, context, evaluation));
+      writeJSON(res, 200, normalizeCoachVerdict(generated.value, context, evaluation));
       return;
     }
 
@@ -195,66 +189,9 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
       return;
     }
 
-    if (req.method === "POST" && req.url === "/generate-week") {
-      const payload = parseCoachRequestBody(await readBody(req));
-      const model = resolveCoachModel(payload.model);
-
-      if (!payload.running) {
-        writeJSON(res, 400, { error: "running goal is required for /generate-week" });
-        return;
-      }
-
-      if (Number.isNaN(Date.parse(payload.running.raceGoal?.raceDate))) {
-        writeJSON(res, 400, { error: "running raceGoal.raceDate must be an ISO-8601 date" });
-        return;
-      }
-
-      const [skill, runningSkill] = await Promise.all([loadSkillBundle(), loadRunningSkillBundle()]);
-      const context = await enrichWithGarmin(buildCoachContextFromClient(payload), payload.userId);
-
-      const result = await runCombinedWeekPipeline(
-        combinedPipelineDeps(access, model, skill, runningSkill, context, payload, "/generate-week")
-      );
-      if (!result.ok) {
-        writePipelineFailure(res, result, context);
-        return;
-      }
-
-      logPlanAdjustments("/generate-week", result.adjustments, result.repairs);
-      writeJSON(res, 200, {
-        summary: `${result.runningWeek.summary} ${result.strengthWeek.summary}`.trim(),
-        safetyFlags: [...new Set([...result.runningWeek.safetyFlags, ...result.strengthWeek.safetyFlags])],
-        runningWeek: result.runningWeek,
-        strengthWeek: result.strengthWeek,
-        adjustments: result.adjustments
-      });
-      return;
-    }
-
-    if (req.method !== "POST" || req.url !== "/generate-week-plan") {
-      res.writeHead(404).end("Not found");
-      return;
-    }
-
-    const payload = parseCoachRequestBody(await readBody(req));
-    const model = resolveCoachModel(payload.model);
-
-    const skill = await loadSkillBundle();
-    const context = buildCoachContextFromClient(payload);
-
-    const generated = await generateStrengthOnlyResponse(access, model, skill, context, payload, "/generate-week-plan");
-    if (!generated.ok) {
-      res.writeHead(generated.status, { "content-type": "application/json" }).end(generated.body);
-      return;
-    }
-
-    res.writeHead(200, { "content-type": "application/json" }).end(generated.outputText);
+    res.writeHead(404).end("Not found");
   } catch (error) {
-    if (error instanceof GarminSyncInputError) {
-      writeJSON(res, 400, { error: error.message });
-      return;
-    }
-    const response = errorResponseFor(error, isClientInputError);
+    const response = errorResponseFor(error);
     if (response.status >= 500) {
       console.error(`${req.method} ${req.url} failed:`, error);
     }
@@ -285,49 +222,7 @@ type SeasonSkillBundle = {
   outlineSchema: Record<string, unknown>;
 };
 
-type RepairInput = {
-  messages: string[];
-  previousPlan: WeeklyPlan;
-};
-
-type RunningRepairInput = {
-  messages: string[];
-  previousPlan: RunningWeek;
-};
-
-type GenerateResult =
-  | { ok: true; outputText: string; plan: WeeklyPlan }
-  | { ok: false; status: number; body: string };
-
-type RunningGenerateResult =
-  | { ok: true; outputText: string; week: RunningWeek }
-  | { ok: false; status: number; body: string };
-
-type VerdictResult =
-  | { ok: true; verdict: CoachVerdict }
-  | { ok: false; status: number; body: string };
-
-type AutoPlanTriggerResponse = {
-  userId: string;
-  status: string;
-  action: string;
-  message: string;
-  source: AutoPlanSource | null;
-  lastGeneratedAt: string | null;
-  nextNightlyRunAt: string | null;
-  nextRetryAt: string | null;
-  planRevisionId: string | null;
-  generatedPlan: AutoPlanGeneratedPlan | null;
-  generated: boolean;
-  strengthWeek?: WeeklyPlan;
-  runningWeek?: RunningWeek;
-  combinedWeek?: {
-    summary: string;
-    safetyFlags: string[];
-    runningWeek: RunningWeek;
-    strengthWeek: WeeklyPlan;
-  };
-};
+type AutoPlanTriggerResponse = AutoPlanStatusResponse & { action: AutoPlanAction; generated: boolean };
 
 const coachVerdictSchema = {
   type: "object",
@@ -371,23 +266,14 @@ const coachVerdictSchema = {
 async function runAutoPlanTrigger(trigger: AutoPlanTrigger): Promise<AutoPlanTriggerResponse> {
   const userId = cleanString(trigger.request.userId);
   if (!userId) {
-    throw new Error("request.userId is required");
+    throw new ClientInputError("request.userId is required");
   }
 
-  const decision = await autoPlanStore.updateUser(userId, (user) => {
-    return prepareAutoPlanTrigger(user, trigger, autoPlanStore.now());
+  const { decision, status } = await autoPlanStore.updateUser(userId, (user) => {
+    const decision = prepareAutoPlanTrigger(user, trigger, autoPlanStore.now());
+    return { decision, status: toAutoPlanStatus(user, userId) };
   });
-
-  if (decision.action !== "generate") {
-    const state = await autoPlanStore.read();
-    const status = toAutoPlanStatus(state.users[userId] ?? null, userId);
-    return {
-      ...status,
-      action: decision.action,
-      generated: false,
-      generatedPlan: decision.generatedPlan ?? status.generatedPlan
-    };
-  }
+  if (decision.action !== "generate") return { ...status, action: decision.action, generated: false };
 
   // Asked before every model call: a plan that was overtaken pays for nothing more.
   const isWanted = async () => {
@@ -407,21 +293,11 @@ async function runAutoPlanTrigger(trigger: AutoPlanTrigger): Promise<AutoPlanTri
         beforeCall: async () => { if (!(await isWanted())) throw new PlanOvertakenError(); }
       }
     );
-    const plan = await autoPlanStore.updateUser(userId, (user) => {
-      return markAutoPlanGenerated(user, decision, { ...generated, planBlockId: trigger.request.planBlockId });
+    const planned = await autoPlanStore.updateUser(userId, (user) => {
+      markAutoPlanGenerated(user, decision, { ...generated, planBlockId: trigger.request.planBlockId });
+      return toAutoPlanStatus(user, userId);
     });
-    const state = await autoPlanStore.read();
-    const status = toAutoPlanStatus(state.users[userId] ?? null, userId);
-    return {
-      ...status,
-      action: decision.action,
-      message: decision.message,
-      generated: true,
-      generatedPlan: plan,
-      strengthWeek: plan.strengthWeek,
-      runningWeek: plan.runningWeek,
-      combinedWeek: plan.combinedWeek
-    };
+    return { ...planned, action: decision.action, message: decision.message, generated: true };
   } catch (error) {
     const message = error instanceof Error ? error.message : "Automatic planning failed.";
     const overtaken = await autoPlanStore.updateUser(userId, (user) => {
@@ -482,17 +358,17 @@ async function generateAutoPlan(
   const now = new Date();
   const base = buildCoachContext(payload, now);
   const enriched = access.mode === "paid-test" ? base : await enrichWithGarmin(base, payload.userId);
-  const withEarlierPlan = withStoredCurrentPlan(enriched, payload, storedPlan, now);
+  const withEarlierPlan = withStoredCurrentPlan(enriched, payload, storedPlan && { ...storedPlan, ...storedPlan.combinedWeek }, now);
   const context = fresh ? withoutCurrentPlan(withEarlierPlan) : withEarlierPlan;
   const { season, beforeCall } = forTrigger;
   const seasonOutline = season ? await season(context) : null;
 
   if (!payload.running) {
-    const result = await runStrengthWeekPipeline({ ...strengthPipelineDeps(access, model, skill, context, payload, "/plan/trigger"), beforeCall });
+    const result = await runStrengthWeekPipeline({ ...strengthPipelineDeps(access, model, skill, context, payload), beforeCall });
     if (!result.ok) {
       throw new Error(pipelineFailureMessage(result));
     }
-    logPlanAdjustments("/plan/trigger", result.adjustments, result.repairs);
+    logPlanAdjustments(result.adjustments, result.repairs);
     const strengthWeek = result.strengthWeek;
 
     return {
@@ -508,13 +384,13 @@ async function generateAutoPlan(
 
   const runningSkill = await loadRunningSkillBundle();
   const result = await runCombinedWeekPipeline({
-    ...combinedPipelineDeps(access, model, skill, runningSkill, context, payload, "/plan/trigger", seasonOutline),
+    ...combinedPipelineDeps(access, model, skill, runningSkill, context, payload, seasonOutline),
     beforeCall
   });
   if (!result.ok) {
     throw new Error(pipelineFailureMessage(result));
   }
-  logPlanAdjustments("/plan/trigger", result.adjustments, result.repairs);
+  logPlanAdjustments(result.adjustments, result.repairs);
   const { runningWeek, strengthWeek } = result;
 
   const combinedWeek = {
@@ -527,8 +403,6 @@ async function generateAutoPlan(
   return {
     weekStart: payload.weekStart,
     summary: combinedWeek.summary,
-    runningWeek,
-    strengthWeek,
     combinedWeek,
     ...(seasonOutline ? { seasonOutline } : {}),
     sketch: sketchAfterPlan({ request: payload, context, runningWeek, strengthWeek }, (line) => console.error(line))
@@ -542,26 +416,21 @@ function combinedPipelineDeps(
   runningSkill: RunningSkillBundle,
   context: CoachContext,
   payload: CoachRequest,
-  route: string,
-  outline: SeasonOutline | null = null
+  outline: SeasonOutline | null
 ): CombinedPipelineDeps {
   const direction = outline && seasonDirection(outline, payload, context, "running");
   return {
-    ...strengthPipelineDeps(access, model, skill, context, payload, route, outline),
-    generateRunning: async (guidance, repair) =>
-      toGenerated(
-        await generateRunningWeek(
-          access,
-          model,
-          runningSkill,
-          context,
-          coachTelemetry(payload, model, route, repair ? "running_repair" : "running_initial", context, Boolean(repair)),
-          repair,
-          guidance,
-          direction
-        ),
-        (result) => result.week
-      )
+    ...strengthPipelineDeps(access, model, skill, context, payload, outline),
+    generateRunning: (guidance, repair) => generateRunningWeek(
+      access,
+      model,
+      runningSkill,
+      context,
+      coachTelemetry(payload, model, "/plan/trigger", repair ? "running_repair" : "running_initial", context, Boolean(repair)),
+      repair,
+      guidance,
+      direction
+    )
   };
 }
 
@@ -571,77 +440,24 @@ function strengthPipelineDeps(
   skill: SkillBundle,
   context: CoachContext,
   payload: CoachRequest,
-  route: string,
   outline: SeasonOutline | null = null
 ): Omit<CombinedPipelineDeps, "generateRunning"> {
   const direction = outline && seasonDirection(outline, payload, context, "strength");
   return {
     context,
-    generateStrength: async (guidance, repair) =>
-      toGenerated(
-        await generateWeeklyPlan(
-          access,
-          model,
-          skill,
-          context,
-          coachTelemetry(payload, model, route, repair ? "strength_repair" : "strength_initial", context, Boolean(repair)),
-          repair,
-          guidance.plannedRuns,
-          guidance,
-          direction
-        ),
-        (result) => result.plan
-      ),
+    generateStrength: (guidance, repair) => generateWeeklyPlan(
+      access,
+      model,
+      skill,
+      context,
+      coachTelemetry(payload, model, "/plan/trigger", repair ? "strength_repair" : "strength_initial", context, Boolean(repair)),
+      repair,
+      guidance,
+      direction
+    ),
     recordValidationFailure: (phase, messages, repairAttempt) =>
-      recordCoachValidationFailure(access, coachTelemetry(payload, model, route, phase, context, repairAttempt), messages)
+      recordCoachValidationFailure(access, coachTelemetry(payload, model, "/plan/trigger", phase, context, repairAttempt), messages)
   };
-}
-
-async function generateStrengthOnlyResponse(
-  access: CoachAccess,
-  model: string,
-  skill: SkillBundle,
-  context: CoachContext,
-  payload: CoachRequest,
-  route: string
-): Promise<{ ok: true; outputText: string } | { ok: false; status: number; body: string }> {
-  const result = await runStrengthWeekPipeline(strengthPipelineDeps(access, model, skill, context, payload, route));
-  if (!result.ok) {
-    return result.reason === "upstream"
-      ? { ok: false, status: result.status, body: result.body }
-      : { ok: false, status: 422, body: JSON.stringify(pipelineFailureBody(result, context)) };
-  }
-  logPlanAdjustments(route, result.adjustments, result.repairs);
-  return { ok: true, outputText: JSON.stringify(result.strengthWeek) };
-}
-
-function toGenerated<R extends { ok: true } | { ok: false; status: number; body: string }, T>(
-  result: R,
-  pick: (result: Extract<R, { ok: true }>) => T
-): Generated<T> {
-  return result.ok
-    ? { ok: true, value: pick(result as Extract<R, { ok: true }>) }
-    : { ok: false, status: (result as { status: number }).status, body: (result as { body: string }).body };
-}
-
-function pipelineFailureBody(failure: Extract<PipelineFailure, { reason: "validation" }>, context: CoachContext) {
-  return {
-    error:
-      failure.stage === "running"
-        ? "Generated running week failed validation after one repair attempt."
-        : "Generated plan failed technical validation after one repair attempt.",
-    messages: failure.messages,
-    firstAttemptMessages: failure.firstAttemptMessages,
-    contextState: context.readiness.state
-  };
-}
-
-function writePipelineFailure(res: ServerResponse, failure: PipelineFailure, context: CoachContext) {
-  if (failure.reason === "upstream") {
-    res.writeHead(failure.status, { "content-type": "application/json" }).end(failure.body);
-    return;
-  }
-  writeJSON(res, 422, pipelineFailureBody(failure, context));
 }
 
 function pipelineFailureMessage(failure: PipelineFailure): string {
@@ -650,9 +466,9 @@ function pipelineFailureMessage(failure: PipelineFailure): string {
   return `${subject} after one repair attempt: ${failure.messages.join(" ")}`;
 }
 
-function logPlanAdjustments(route: string, adjustments: string[], repairs: number) {
+function logPlanAdjustments(adjustments: string[], repairs: number) {
   if (adjustments.length === 0 && repairs === 0) return;
-  console.log(`${route} plan guardrails: ${repairs} repair attempt(s), ${adjustments.length} clamp adjustment(s).`);
+  console.log(`/plan/trigger plan guardrails: ${repairs} repair attempt(s), ${adjustments.length} clamp adjustment(s).`);
   for (const adjustment of adjustments) {
     console.log(`  - ${adjustment}`);
   }
@@ -751,7 +567,7 @@ async function generateSeason(
 ): Promise<Generated<SeasonAnswer>> {
   if (access.mode === "mock") return { ok: true, value: mockSeason(request, context) };
   const skill = await loadSeasonSkillBundle();
-  const response = await fetchCoachResponse(access, model, {
+  return askCoach(access, model, {
     input: [
       { role: "developer", content: [SEASON_INTRO, skill.instructions, "Reference: by-goal.md", skill.byGoal].join("\n\n") },
       { role: "user", content: JSON.stringify(call.payload) }
@@ -760,9 +576,6 @@ async function generateSeason(
       format: { type: "json_schema", name: "season_outline", strict: true, schema: schemaForBlocks(skill.outlineSchema, call.blockCount) }
     }
   }, telemetry, call.timeoutMs);
-  return response.ok
-    ? { ok: true, value: JSON.parse(extractOutputText(response.json)) as SeasonAnswer }
-    : { ok: false, status: response.status, body: response.body };
 }
 
 async function generateWeeklyPlan(
@@ -771,16 +584,12 @@ async function generateWeeklyPlan(
   skill: SkillBundle,
   context: CoachContext,
   telemetry: OpenAIRequestTelemetry,
-  repair?: RepairInput,
-  plannedRuns?: PlannedRunSummary[],
-  guidance?: StrengthPlannerGuidance,
-  direction?: SeasonDirection | null
-): Promise<GenerateResult> {
-  if (access.mode === "mock") {
-    const plan = mockStrengthWeek(context, plannedRuns);
-    return { ok: true, plan, outputText: JSON.stringify(plan) };
-  }
-  const response = await fetchCoachResponse(access, model, {
+  repair: RepairInput<WeeklyPlan> | undefined,
+  guidance: StrengthPlannerGuidance,
+  direction: SeasonDirection | null
+): Promise<Generated<WeeklyPlan>> {
+  if (access.mode === "mock") return { ok: true, value: mockStrengthWeek(context, guidance.plannedRuns) };
+  return askCoach(access, model, {
     input: [
       {
         role: "developer",
@@ -793,7 +602,7 @@ async function generateWeeklyPlan(
       },
       {
         role: "user",
-        content: JSON.stringify(buildCoachPromptPayload(context, repair, plannedRuns, guidance, direction))
+        content: JSON.stringify(withRepair(buildCoachPromptPayload(context, guidance, direction), repair))
       }
     ],
     text: {
@@ -805,13 +614,6 @@ async function generateWeeklyPlan(
       }
     }
   }, telemetry);
-
-  if (!response.ok) {
-    return { ok: false, status: response.status, body: response.body };
-  }
-
-  const outputText = extractOutputText(response.json);
-  return { ok: true, outputText, plan: JSON.parse(outputText) as WeeklyPlan };
 }
 
 async function generateRunningWeek(
@@ -820,15 +622,12 @@ async function generateRunningWeek(
   skill: RunningSkillBundle,
   context: CoachContext,
   telemetry: OpenAIRequestTelemetry,
-  repair?: RunningRepairInput,
-  guidance?: RunningPlannerGuidance,
-  direction?: SeasonDirection | null
-): Promise<RunningGenerateResult> {
-  if (access.mode === "mock") {
-    const week = mockRunningWeek(context);
-    return { ok: true, week, outputText: JSON.stringify(week) };
-  }
-  const response = await fetchCoachResponse(access, model, {
+  repair: RepairInput<RunningWeek> | undefined,
+  guidance: RunningPlannerGuidance,
+  direction: SeasonDirection | null
+): Promise<Generated<RunningWeek>> {
+  if (access.mode === "mock") return { ok: true, value: mockRunningWeek(context) };
+  return askCoach(access, model, {
     input: [
       {
         role: "developer",
@@ -843,7 +642,7 @@ async function generateRunningWeek(
       },
       {
         role: "user",
-        content: JSON.stringify(buildRunningPromptPayload(context, repair, guidance, direction))
+        content: JSON.stringify(withRepair(buildRunningPromptPayload(context, guidance, direction), repair))
       }
     ],
     text: {
@@ -855,27 +654,33 @@ async function generateRunningWeek(
       }
     }
   }, telemetry);
+}
 
-  if (!response.ok) {
-    return { ok: false, status: response.status, body: response.body };
-  }
-
-  const outputText = extractOutputText(response.json);
-  return { ok: true, outputText, week: JSON.parse(outputText) as RunningWeek };
+/** The payload, with the plan to repair and what was wrong with it when there is one. */
+function withRepair(payload: Record<string, unknown>, repair: RepairInput<unknown> | undefined): Record<string, unknown> {
+  if (!repair) return payload;
+  return {
+    ...payload,
+    repairRequest: {
+      instruction:
+        "The previous plan failed technical validation. Repair it once by changing only what is needed, then return schema-valid JSON only.",
+      validationMessages: repair.messages,
+      previousPlan: repair.previousPlan
+    }
+  };
 }
 
 function buildRunningPromptPayload(
   context: CoachContext,
-  repair?: RunningRepairInput,
-  guidance?: RunningPlannerGuidance,
-  direction?: SeasonDirection | null
+  guidance: RunningPlannerGuidance,
+  direction: SeasonDirection | null
 ): Record<string, unknown> {
   const availability = runningDayAvailability(context);
-  const basePayload = {
-    coachContext: contextForPlanner(context, guidance?.continuity),
-    trainingSignals: guidance?.trainingSignals ?? null,
+  return {
+    coachContext: contextForPlanner(context, guidance.continuity),
+    trainingSignals: guidance.trainingSignals,
     outputRules: {
-      guardrails: guidance?.guardrails ?? null,
+      guardrails: guidance.guardrails,
       guardrailRule:
         "guardrails are computed by code and enforced after you answer: weekly km cap, long-run cap, run-count floor, hard-run cap and spacing, and plausible targets. Plan inside them; safety flags never waive them. Base volume decisions on trainingSignals and guardrails, not on arithmetic over recentRuns.",
       todayIsLocked: true,
@@ -891,21 +696,7 @@ function buildRunningPromptPayload(
       longRunDayOffset: context.running?.longRunDayOffset ?? null,
       deliveredWork: DELIVERED_WORK_PRINCIPLE,
       ...(direction ? { seasonOutline: direction } : {}),
-      ...(guidance?.continuity ? { continuity: guidance.continuity } : {})
-    }
-  };
-
-  if (!repair) {
-    return basePayload;
-  }
-
-  return {
-    ...basePayload,
-    repairRequest: {
-      instruction:
-        "The previous plan failed technical validation. Repair it once by changing only what is needed, then return schema-valid JSON only.",
-      validationMessages: repair.messages,
-      previousPlan: repair.previousPlan
+      ...(guidance.continuity ? { continuity: guidance.continuity } : {})
     }
   };
 }
@@ -917,9 +708,9 @@ async function generateCoachVerdict(
   trainingSignals: TrainingSignals | null,
   coachEvaluation: CoachEvaluation & { snapshot: CoachSnapshot },
   telemetry: OpenAIRequestTelemetry
-): Promise<VerdictResult> {
-  if (access.mode === "mock") return { ok: true, verdict: mockVerdict(context) };
-  const response = await fetchCoachResponse(access, model, {
+): Promise<Generated<CoachVerdict>> {
+  if (access.mode === "mock") return { ok: true, value: mockVerdict(context) };
+  return askCoach(access, model, {
     input: [
       {
         role: "system",
@@ -968,43 +759,29 @@ async function generateCoachVerdict(
       }
     }
   }, telemetry);
-
-  if (!response.ok) {
-    return { ok: false, status: response.status, body: response.body };
-  }
-
-  const outputText = extractOutputText(response.json);
-  return { ok: true, verdict: JSON.parse(outputText) as CoachVerdict };
 }
 
 function buildCoachPromptPayload(
   context: CoachContext,
-  repair?: RepairInput,
-  plannedRuns?: PlannedRunSummary[],
-  guidance?: StrengthPlannerGuidance,
-  direction?: SeasonDirection | null
+  guidance: StrengthPlannerGuidance,
+  direction: SeasonDirection | null
 ): Record<string, unknown> {
   const hasSelectedTrainingDays = context.profile.trainingDays.length > 0;
-  // The guardrails' maximum also keeps one full rest day around the runs (what the validator enforces).
-  const maxFutureStrengthSessions = guidance
-    ? guidance.maxSessionsThisWeek
-    : hasSelectedTrainingDays
-      ? Math.min(context.profile.weeklySessions, context.profile.trainingDayOffsets.length)
-      : context.profile.weeklySessions;
   const outputRules: Record<string, unknown> = {
     todayIsLocked: true,
     selectedTrainingDays: context.profile.trainingDays,
     allowedDayOffsets: context.profile.trainingDayOffsets,
-    maxFutureStrengthSessions,
+    // The guardrails' maximum also keeps one full rest day around the runs (what the validator enforces).
+    maxFutureStrengthSessions: guidance.maxSessionsThisWeek,
     plannedEffort:
       "Every session and exercise must include plannedEffort. These labels are shown in the app before training, so light must mean intentionally light, hard must mean real goal stimulus, and max_output must only be used for a deliberate test.",
     coachTemperament: disciplineCoachTemperament,
     progression:
       "strengthGuardrails.progression is computed from coachContext.plannedWork.recentGoalPerformance and the previous working prescription, and it is enforced: for each goal metric keep the week's top working target inside allowedTopTarget and its sets at or below maxSetsOnTopTarget, or use setRoute (same target, one more set) when it is offered. Earned steps: pull-ups +1 rep; push-ups +1 below 15 reps, +1-2 below 30, +1-3 from 30; plank +5-10 s below 60 s, +5-15 s from 60 s. Never increase sets and the target together. Working values never exceed strengthGuardrails.workingCaps (tests excepted). Safety text alone cannot bypass earned progression. When the latest result was clearly more than planned, or the previous prescription sat below the useful floor for the current best, allowedTopTarget is re-based to the athlete's level: plan inside it, not +1 on the old target.",
     deliveredWork: DELIVERED_WORK_PRINCIPLE,
-    strengthGuardrails: guidance?.guardrails ?? null,
+    strengthGuardrails: guidance.guardrails,
     ...(direction ? { seasonOutline: direction } : {}),
-    ...(guidance?.continuity ? { continuity: guidance.continuity } : {}),
+    ...(guidance.continuity ? { continuity: guidance.continuity } : {}),
     phase:
       "Prefix summary with exactly one adaptive phase: Build:, Offload:, Restore:, or Assessment:. Explain separately why pull-ups, push-ups, and plank progressed, held, or reduced. Do not force a four-week calendar wave.",
     scheduling: hasSelectedTrainingDays
@@ -1012,30 +789,16 @@ function buildCoachPromptPayload(
       : "Schedule at least strengthGuardrails.minSessionsThisWeek and no more than maxFutureStrengthSessions strength sessions across dayOffset 1 through 6 (a normal week has at least 3), and leave at least one complete rest day. Never schedule dayOffset 0 because today is locked."
   };
 
-  if (plannedRuns) {
-    outputRules.thisWeeksPlannedRuns = plannedRuns;
+  if (guidance.plannedRuns) {
+    outputRules.thisWeeksPlannedRuns = guidance.plannedRuns;
     outputRules.runCoordination =
       "thisWeeksPlannedRuns are fixed and running has priority. Never schedule hard, very_hard, or max_output strength on a long, tempo, interval, hill, or race-run day, and never very_hard or max_output strength (tests included) on the day before a long run or the race. The day before a run marked timedRun (a timed 5K or time trial) holds only light or medium strength. The union of run and strength offsets must leave one of offsets 1 through 6 completely unused.";
   }
 
-  const basePayload = {
-    coachContext: contextForPlanner(context, guidance?.continuity),
-    trainingSignals: guidance?.trainingSignals ?? null,
-    outputRules
-  };
-
-  if (!repair) {
-    return basePayload;
-  }
-
   return {
-    ...basePayload,
-    repairRequest: {
-      instruction:
-        "The previous plan failed technical validation. Repair it once by changing only what is needed, then return schema-valid JSON only.",
-      validationMessages: repair.messages,
-      previousPlan: repair.previousPlan
-    }
+    coachContext: contextForPlanner(context, guidance.continuity),
+    trainingSignals: guidance.trainingSignals,
+    outputRules
   };
 }
 
@@ -1049,20 +812,21 @@ function readBody(req: IncomingMessage): Promise<string> {
  * background mode. store: false, because this is health data; OpenAI then only
  * holds it for as long as the background response needs.
  */
-function fetchCoachResponse(
+async function askCoach<T>(
   access: CoachAccess,
   model: string,
   body: Record<string, unknown>,
   telemetry: OpenAIRequestTelemetry,
   timeoutMs?: number
-) {
+): Promise<Generated<T>> {
   const reasoning = coachReasoning(model);
-  return fetchOpenAIResponse(
+  const response = await fetchOpenAIResponse(
     access,
     { model, ...(reasoning ? { reasoning } : {}), store: false, ...body },
     telemetry,
     { background: access.mode === "hosted", timeoutMs }
   );
+  return response.ok ? { ok: true, value: JSON.parse(extractResponseText(response.json)) as T } : response;
 }
 
 /** The coach-chat model call: one Responses request through the telemetry wrapper. */
@@ -1084,7 +848,7 @@ function autoPlanSource(value: unknown): AutoPlanSource {
     case "post_training": return "post_training";
     case "app_active": return "app_active";
     case "nightly": return "nightly";
-    default: throw new Error("source must be manual, post_training, app_active, or nightly");
+    default: throw new ClientInputError("source must be manual, post_training, app_active, or nightly");
   }
 }
 
@@ -1116,23 +880,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isClientInputError(error: unknown): error is Error {
-  if (!(error instanceof Error)) {
-    return false;
-  }
-  return [
-    "source must be",
-    "request object is required",
-    "request.userId is required",
-    "messages array is required",
-    "at least one user chat message is required",
-    "chat message role must be",
-    "chat message text must be",
-    "chat message text is required",
-    "each chat message must be"
-  ].some((message) => error.message.includes(message));
-}
-
 async function fetchAvailableModels(access: Extract<CoachAccess, { mode: "hosted" }>): Promise<string[]> {
   const response = await coachTransport(access)("https://api.openai.com/v1/models", {
     redirect: "error",
@@ -1148,43 +895,6 @@ async function fetchAvailableModels(access: Extract<CoachAccess, { mode: "hosted
   const json = (await response.json()) as { data?: unknown };
   const data = Array.isArray(json.data) ? json.data : [];
   return filterAllowedModels(withDefaultCoachModel(pickTextModelIDs(data)));
-}
-
-function extractOutputText(response: unknown): string {
-  if (!response || typeof response !== "object") {
-    throw new Error("OpenAI response was not an object.");
-  }
-
-  const direct = (response as { output_text?: unknown }).output_text;
-  if (typeof direct === "string" && direct.trim()) {
-    return direct;
-  }
-
-  const output = (response as { output?: unknown }).output;
-  if (!Array.isArray(output)) {
-    throw new Error("OpenAI response did not include output text.");
-  }
-
-  for (const item of output) {
-    if (!item || typeof item !== "object") continue;
-    const content = (item as { content?: unknown }).content;
-    if (!Array.isArray(content)) continue;
-
-    for (const part of content) {
-      if (!part || typeof part !== "object") continue;
-      const text = (part as { text?: unknown }).text;
-      if (typeof text === "string" && text.trim()) {
-        return text;
-      }
-
-      const json = (part as { json?: unknown }).json;
-      if (json && typeof json === "object") {
-        return JSON.stringify(json);
-      }
-    }
-  }
-
-  throw new Error("OpenAI response did not include output text.");
 }
 
 async function start(): Promise<void> {

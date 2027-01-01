@@ -47,6 +47,16 @@ test("the chat sees how fast each repetition was, next to what was planned", () 
   assert.equal("repetitions" in payload.running.recentRuns[1], false);
 });
 
+test("the chat knows how every strength test went", () => {
+  const withTests = context();
+  withTests.history.strengthTests = { pushUps: [{ day: "2026-04-14", result: 26 }, { day: "2026-05-26", result: 28 }] };
+  const { athlete } = buildCoachChatContextPayload({
+    messages: [{ role: "user", text: "How did my tests go?" }],
+    context: withTests, signals: signals(), evaluation: evaluation(), request: chatRequest(), now: NOW
+  }) as { athlete: Record<string, unknown> };
+  assert.deepEqual(athlete.strengthTests, withTests.history.strengthTests);
+});
+
 test("the chat system prompt promises running toward a race only while one is planned", () => {
   assert.ok(!COACH_CHAT_SYSTEM_PROMPT.includes("running toward that race"));
   assert.match(COACH_CHAT_SYSTEM_PROMPT, /race\.seasonNote/);

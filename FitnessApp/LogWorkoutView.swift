@@ -7,15 +7,6 @@ private enum LogMetricField: Hashable {
     case plankSeconds
 }
 
-/// The RPE the plan asked for, or 0 when the session has none. Display only:
-/// the slider's starting value comes from `initialLoggedRPE(for:)`.
-private func plannedRPE(for session: WorkoutSession) -> Int {
-    if (1...10).contains(session.plannedEffortTargetRPE) {
-        return session.plannedEffortTargetRPE
-    }
-    return session.plannedEffortLabel?.defaultTargetRPE ?? 0
-}
-
 struct LogWorkoutView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
@@ -102,7 +93,7 @@ struct LogWorkoutView: View {
                 LogSessionHeader(
                     title: session.title,
                     meta: sessionMetaText,
-                    plannedRPE: plannedRPE(for: session)
+                    plannedRPE: session.plannedRPE ?? 0
                 )
 
                 LoggedWorkSection(
@@ -118,7 +109,7 @@ struct LogWorkoutView: View {
                     focusedField: $focusedLogField
                 )
 
-                EffortSection(rpe: $rpe, plannedRPE: plannedRPE(for: session))
+                EffortSection(rpe: $rpe, plannedRPE: session.plannedRPE ?? 0)
 
                 PainSection(painLevel: $painLevel)
 
@@ -369,7 +360,7 @@ struct LogRunView: View {
                     LogSessionHeader(
                         title: session.title,
                         meta: session.scheduledDate.formatted(.dateTime.weekday(.wide).day().month(.wide)),
-                        plannedRPE: plannedRPE(for: session)
+                        plannedRPE: session.plannedRPE ?? 0
                     )
                 }
 
@@ -405,7 +396,7 @@ struct LogRunView: View {
                     }
                 }
 
-                EffortSection(rpe: shownRPE, plannedRPE: session.map(plannedRPE(for:)) ?? 0, isRun: true)
+                EffortSection(rpe: shownRPE, plannedRPE: session?.plannedRPE ?? 0, isRun: true)
 
                 FeelSection(howFelt: shownFeel, title: "How did it feel?")
 
@@ -440,16 +431,12 @@ struct LogRunView: View {
         .presentationBackground(AppTheme.background)
     }
 
-    /// The time saved for that day, or else what the watch measured over the
+    /// The time saved with the run, or else what the watch measured over the
     /// timed 5 km. It only counts once it is saved.
     private func prefillTestTime() {
         guard testTimeText.isEmpty, asksTestTime, case .rate(let log, _) = mode else { return }
-        if let goal = raceGoals.first, goal.distanceKm == 5, goal.currentSeconds > 0,
-           let measuredAt = goal.currentMeasuredAt,
-           Calendar.current.isDate(measuredAt, inSameDayAs: log.completedAt) {
-            testTimeText = format(seconds: goal.currentSeconds)
-        } else if let measured = timedFiveKSeconds(of: log.laps) {
-            testTimeText = format(seconds: measured)
+        if let seconds = log.testSeconds > 0 ? log.testSeconds : timedFiveKSeconds(of: log.laps) {
+            testTimeText = format(seconds: seconds)
         }
     }
 

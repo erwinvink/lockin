@@ -206,6 +206,17 @@ test("enrichment asks for four days only and caches per user (S12)", async () =>
   assert.equal(wellnessCalls().length, 3);
 });
 
+test("a coach read and a plan at the same moment ask Garmin once", async () => {
+  const calls: string[] = [];
+  const enrich = createGarminEnricher({ fetchImpl: sidecarFetch([wellnessDay("2026-06-10")], calls), log: () => undefined });
+
+  const [read, plan] = await Promise.all([enrich(context(), "user-1"), enrich(context(), "user-1"), enrich(context(), "user-2")]);
+
+  assert.equal(plan.garmin?.wellness[0]?.hrvMs, 52);
+  assert.deepEqual(read.garmin, plan.garmin);
+  assert.equal(calls.filter((url) => url.includes("/wellness")).length, 2, "one for each athlete");
+});
+
 test("enrichment logs when the coach context goes out without Garmin data (S12)", async () => {
   const logged: string[] = [];
   const enrich = createGarminEnricher({

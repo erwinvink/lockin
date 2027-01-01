@@ -316,8 +316,11 @@ final class DesignScreenshotTour: XCTestCase {
         app.buttons["Next month"].tap()
         sleepBriefly()
         snap(app, "half-year-3-month-after", in: directory)
-        app.buttons["Previous month"].tap()
-        sleepBriefly()
+        // Back to the sketch: on the first days of a month all of it is in this one.
+        for _ in 0..<2 where app.monthDay("Probably a long run") == nil {
+            app.buttons["Previous month"].tap()
+            sleepBriefly()
+        }
         app.tapMonthDay("Probably a long run")
         app.swipeUp()
         snap(app, "half-year-4-chosen-week", in: directory)
@@ -345,7 +348,7 @@ final class DesignScreenshotTour: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["UITesting", "SeedTwoWeeksActivity"]
         app.launchEnvironment["COACH_PROXY_ENDPOINT"] = ProcessInfo.processInfo.environment["COACH_PROXY_ENDPOINT"]
-            ?? "http://127.0.0.1:8787/generate-week-plan"
+            ?? "http://127.0.0.1:8787"
         app.launch()
         XCTAssertTrue(app.staticTexts["This week"].waitForExistence(timeout: 8))
 
@@ -413,9 +416,10 @@ private extension XCUIApplication {
         buttons[style].tap()
     }
 
-    /// The name of a month in its sky, with what the month adds up to. The app is
-    /// in English, whatever the language of the phone that runs the test.
-    func monthHeader(monthsBack: Int = 0, adds: String = ".* km, [0-9]+ runs, .*") -> XCUIElement {
+    /// The name of a month in its sky, with what the month adds up to: before its
+    /// first workout is done, what is planned. The app is in English, whatever the
+    /// language of the phone that runs the test.
+    func monthHeader(monthsBack: Int = 0, adds: String = ".* km, [0-9]+ runs?.*") -> XCUIElement {
         let month = Calendar.current.date(byAdding: .month, value: -monthsBack, to: Date()) ?? Date()
         return element(month.formatted(Date.FormatStyle(locale: Locale(identifier: "en")).month(.wide)) + adds)
     }
@@ -425,23 +429,29 @@ private extension XCUIApplication {
         descendants(matching: .any).matching(NSPredicate(format: "label MATCHES %@", pattern)).firstMatch
     }
 
-    /// Taps the day of the month that says this. The months next to it are there
-    /// as well, off screen, with some of the same days.
+    /// The day of the month that says this. The months next to it are there as
+    /// well, off screen, with some of the same days.
+    func monthDay(_ text: String) -> XCUIElement? {
+        buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).allElementsBoundByIndex.first { frame.contains($0.frame) }
+    }
+
     func tapMonthDay(_ text: String) {
-        let days = buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).allElementsBoundByIndex
-        let day = days.first { frame.contains($0.frame) }
+        let day = monthDay(text)
         XCTAssertNotNil(day, "\(text) is not in this month")
         day?.tap()
     }
 
     /// Swipes until the element is there: the list only makes the days in sight,
     /// and the name of the week lies over the first one. Down goes back in time.
+    /// One swipe can carry the element past, so once it is there its place decides.
     func reveal(_ element: XCUIElement, _ direction: Swipe) {
         func isInSight() -> Bool {
             element.exists && element.isHittable && (frame.height * 0.25...frame.height * 0.85).contains(element.frame.midY)
         }
+        var direction = direction
         var attempts = 0
         while !isInSight(), attempts < 12 {
+            if element.exists { direction = element.frame.midY < frame.midY ? .down : .up }
             if direction == .up { swipeUp(velocity: .slow) } else { swipeDown(velocity: .slow) }
             attempts += 1
         }
@@ -585,9 +595,10 @@ final class FitnessAppUITests: XCTestCase {
             ("reopen", { app.tabBars.buttons["Progress"].tap(); app.tabBars.buttons["Calendar"].tap() })
         ]
         for (name, goBack) in waysBack {
-            // Until the sky is that of another month.
+            // Until the sky is that of another month, and today far enough away for
+            // its button: on the first of a month one swipe does only the former.
             var swipes = 0
-            while app.monthHeader().exists, swipes < 6 {
+            while app.monthHeader().exists || !todayButton.exists, swipes < 6 {
                 app.swipeDown(velocity: .fast)
                 swipes += 1
             }
@@ -688,6 +699,27 @@ final class FitnessAppUITests: XCTestCase {
         XCTAssertFalse(app.buttons["Consistency details and benchmarks"].exists)
     }
 
+    /// Tests of months ago, with ordinary sets and runs after them.
+    func testProgressKeepsTheTestResults() {
+        let app = XCUIApplication()
+        app.launchArguments = ["UITesting", "SeedTwoWeeksActivity", "SeedSpeedGoal", "SeedMonthsOfTraining"]
+        app.launch()
+        app.tabBars.buttons["Progress"].tap()
+        func caption(_ start: String) -> XCUIElement { app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch }
+        XCTAssertTrue(caption("Timed 5K: 29:50 on ").waitForExistence(timeout: 5))
+        let pushUps = caption("Tests: 30 on ")
+        XCTAssertTrue(pushUps.waitForExistence(timeout: 5))
+        XCTAssertTrue(pushUps.label.contains(", 42 on "), pushUps.label)
+        XCTAssertTrue(app.staticTexts["42"].exists, "Not the 28 of the last session")
+        if let directory = ProcessInfo.processInfo.environment["SCREENSHOT_DIR"] {
+            for (index, name) in ["top", "strength"].enumerated() {
+                if index > 0 { app.swipeUp() }
+                Thread.sleep(forTimeInterval: 1)
+                try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent("progress-\(name).png"))
+            }
+        }
+    }
+
     func testCoachReadAndAdvancedControlsAfterOnboarding() {
         let app = launchFreshApp()
         onboardDefault(app)
@@ -744,12 +776,13 @@ final class FitnessAppUITests: XCTestCase {
         XCTAssertTrue(app.buttons["Create profile"].exists)
     }
 
-    /// Profile > Start a new plan > confirm, on the seeded demo history. UI
-    /// tests never call the proxy, so planning takes the offline path; the
-    /// history must survive and the open plan must be gone.
+    /// Profile > Start a new plan > confirm, on the seeded demo history, with
+    /// no coach to reach (leaving Profile asks again, and a local proxy would
+    /// answer): the history must survive and the open plan must be gone.
     func testStartNewPlanKeepsHistoryAndClearsTheOpenPlan() {
         let app = XCUIApplication()
         app.launchArguments = ["UITesting", "SeedTwoWeeksActivity"]
+        app.launchEnvironment["COACH_PROXY_ENDPOINT"] = "http://127.0.0.1:9"
         app.launch()
         XCTAssertTrue(app.staticTexts["Today Simulation"].waitForExistence(timeout: 8))
 
@@ -1160,7 +1193,7 @@ final class FitnessAppUITests: XCTestCase {
         if let endpoint = usableProxyEndpoint(Bundle(for: type(of: self)).object(forInfoDictionaryKey: "CoachProxyEndpoint") as? String) {
             return endpoint
         }
-        return "http://127.0.0.1:8787/generate-week-plan"
+        return "http://127.0.0.1:8787"
     }
 
     private func usableProxyEndpoint(_ value: String?) -> String? {

@@ -4,11 +4,7 @@ import SwiftUI
 struct CoachChatView: View {
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \CoachChatMessage.createdAt) private var messages: [CoachChatMessage]
-    @Query(sort: \PerformanceLog.completedAt, order: .reverse) private var logs: [PerformanceLog]
-    @Query(sort: \WorkoutSession.scheduledDate) private var sessions: [WorkoutSession]
-    @Query(sort: \SetPrescription.orderIndex) private var prescriptions: [SetPrescription]
     @Query(sort: \RaceGoal.createdAt) private var raceGoals: [RaceGoal]
-    @Query(sort: \RunLog.completedAt, order: .reverse) private var runLogs: [RunLog]
 
     private let endpoint = LocalCoachClient.defaultEndpointString
     @AppStorage("coachModelID") private var selectedModelID = CoachModelCatalog.defaultModelID
@@ -202,16 +198,7 @@ struct CoachChatView: View {
     @MainActor
     private func requestReply(including userMessage: CoachChatMessage) async {
         do {
-            let request = makeCoachRequest(
-                profile: profile,
-                modelID: selectedModelID,
-                logs: logs,
-                sessions: sessions,
-                prescriptions: prescriptions,
-                raceGoal: raceGoals.first,
-                runLogs: runLogs,
-                weekStart: rollingPlanStart()
-            )
+            let request = try makeCoachRequestFromStore(profile: profile, modelID: selectedModelID, in: modelContext)
             let turns = CoachChatHistory.turns(from: storedMessages(), including: userMessage)
             let response = try await LocalCoachClient(endpointString: endpoint).sendCoachChat(
                 CoachChatRequest(request: request, messages: turns)

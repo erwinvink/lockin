@@ -45,7 +45,7 @@ final class CoachValidationTests: XCTestCase {
     }
 
     func testProxyUnavailableErrorExplainsLocalProxyStart() throws {
-        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:8787/generate-week-plan"))
+        let endpoint = try XCTUnwrap(URL(string: "http://127.0.0.1:8787/plan/trigger"))
         let error = CoachClientError.proxyUnavailable(endpoint, URLError(.cannotConnectToHost))
         let message = try XCTUnwrap(error.errorDescription)
 
@@ -93,11 +93,11 @@ final class CoachValidationTests: XCTestCase {
     func testSimulatorDevelopmentEndpointFallsBackToLoopbackProxy() {
         XCTAssertEqual(
             LocalCoachClient.resolvedDevelopmentEndpoint(environment: [:], isSimulator: true),
-            "http://127.0.0.1:8787/generate-week-plan"
+            "http://127.0.0.1:8787"
         )
         XCTAssertEqual(
             LocalCoachClient.resolvedDevelopmentEndpoint(environment: ["COACH_PROXY_ENDPOINT": "   "], isSimulator: true),
-            "http://127.0.0.1:8787/generate-week-plan"
+            "http://127.0.0.1:8787"
         )
     }
 
@@ -117,9 +117,9 @@ final class CoachValidationTests: XCTestCase {
             LocalCoachClient.resolvedDevelopmentEndpoint(
                 environment: [:],
                 isSimulator: false,
-                bundledEndpoint: "http://192.168.1.20:8787/generate-week-plan"
+                bundledEndpoint: "http://192.168.1.20:8787"
             ),
-            "http://192.168.1.20:8787/generate-week-plan"
+            "http://192.168.1.20:8787"
         )
     }
 
@@ -128,7 +128,7 @@ final class CoachValidationTests: XCTestCase {
             LocalCoachClient.resolvedDevelopmentEndpoint(
                 environment: [:],
                 isSimulator: false,
-                bundledEndpoint: "http://127.0.0.1:8787/generate-week-plan"
+                bundledEndpoint: "http://127.0.0.1:8787"
             ),
             LocalCoachClient.hostedEndpointString
         )
@@ -179,42 +179,42 @@ final class CoachValidationTests: XCTestCase {
     }
 
     func testHostedEndpointStringPointsAtProductionProxy() {
-        XCTAssertEqual(LocalCoachClient.hostedEndpointString, "https://lockin.elevenfactor.com/generate-week-plan")
+        XCTAssertEqual(LocalCoachClient.hostedEndpointString, "https://lockin.elevenfactor.com")
     }
 
-    func testCoachClientNormalizesBareHostedProxyHost() throws {
-        let client = try LocalCoachClient(endpointString: "lockin.elevenfactor.com")
-
-        XCTAssertEqual(client.endpoint.absoluteString, "https://lockin.elevenfactor.com/generate-week-plan")
+    func testTheAddressIsTheServerWhateverPathComesWithIt() throws {
+        for address in ["lockin.elevenfactor.com", "https://lockin.elevenfactor.com/", "https://lockin.elevenfactor.com/generate-week-plan?old=1"] {
+            XCTAssertEqual(try LocalCoachClient(endpointString: address).endpoint.absoluteString, "https://lockin.elevenfactor.com", address)
+        }
     }
 
     func testCoachClientRejectsNonHostedProxyHostsWhenLocalEndpointsDisallowed() {
         // Release behavior: only the hosted proxy over https is accepted.
         XCTAssertThrowsError(try LocalCoachClient(endpointString: "127.0.0.1:8787", allowsLocalEndpoints: false))
-        XCTAssertThrowsError(try LocalCoachClient(endpointString: "http://localhost:8787/generate-week-plan", allowsLocalEndpoints: false))
-        XCTAssertThrowsError(try LocalCoachClient(endpointString: "http://172.20.10.3:8790/generate-week-plan", allowsLocalEndpoints: false))
-        XCTAssertThrowsError(try LocalCoachClient(endpointString: "http://lockin.elevenfactor.com/generate-week-plan", allowsLocalEndpoints: false))
+        XCTAssertThrowsError(try LocalCoachClient(endpointString: "http://localhost:8787", allowsLocalEndpoints: false))
+        XCTAssertThrowsError(try LocalCoachClient(endpointString: "http://172.20.10.3:8790", allowsLocalEndpoints: false))
+        XCTAssertThrowsError(try LocalCoachClient(endpointString: "http://lockin.elevenfactor.com", allowsLocalEndpoints: false))
     }
 
     func testCoachClientAcceptsLoopbackAndPrivateHostsForLocalDevelopment() throws {
         XCTAssertEqual(
             try LocalCoachClient(endpointString: "http://127.0.0.1:8787", allowsLocalEndpoints: true).endpoint.absoluteString,
-            "http://127.0.0.1:8787/generate-week-plan"
+            "http://127.0.0.1:8787"
         )
-        XCTAssertNoThrow(try LocalCoachClient(endpointString: "http://localhost:8787/generate-week-plan", allowsLocalEndpoints: true))
-        XCTAssertNoThrow(try LocalCoachClient(endpointString: "http://192.168.1.20:8787/generate-week-plan", allowsLocalEndpoints: true))
-        XCTAssertNoThrow(try LocalCoachClient(endpointString: "http://172.20.10.3:8790/generate-week-plan", allowsLocalEndpoints: true))
+        XCTAssertNoThrow(try LocalCoachClient(endpointString: "http://localhost:8787", allowsLocalEndpoints: true))
+        XCTAssertNoThrow(try LocalCoachClient(endpointString: "http://192.168.1.20:8787", allowsLocalEndpoints: true))
+        XCTAssertNoThrow(try LocalCoachClient(endpointString: "http://172.20.10.3:8790", allowsLocalEndpoints: true))
         XCTAssertNoThrow(try LocalCoachClient(endpointString: "http://10.0.0.5:8787", allowsLocalEndpoints: true))
     }
 
     func testCoachClientDefaultsBarePrivateHostsToHTTPForLocalDevelopment() throws {
         let client = try LocalCoachClient(endpointString: "192.168.1.20:8787", allowsLocalEndpoints: true)
 
-        XCTAssertEqual(client.endpoint.absoluteString, "http://192.168.1.20:8787/generate-week-plan")
+        XCTAssertEqual(client.endpoint.absoluteString, "http://192.168.1.20:8787")
     }
 
     func testCoachClientRejectsPublicHTTPHostsEvenWithLocalEndpointsAllowed() {
-        XCTAssertThrowsError(try LocalCoachClient(endpointString: "http://example.com/generate-week-plan", allowsLocalEndpoints: true))
+        XCTAssertThrowsError(try LocalCoachClient(endpointString: "http://example.com", allowsLocalEndpoints: true))
         XCTAssertThrowsError(try LocalCoachClient(endpointString: "http://8.8.8.8:8787", allowsLocalEndpoints: true))
     }
 
@@ -230,7 +230,7 @@ final class CoachValidationTests: XCTestCase {
 
     func testCoachPlanRequestEncodesSelectedModel() throws {
         let request = CoachPlanRequest(
-            userId: LockinCurrentUser.username,
+            userId: "athlete",
             model: "gpt-5.5",
             baseline: CoachBaseline(pullUps: 1, pushUps: 2, plankSeconds: 30),
             goals: CoachGoals(pullUps: 10, pushUps: 20, plankSeconds: 120),
@@ -265,7 +265,7 @@ final class CoachValidationTests: XCTestCase {
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
 
         XCTAssertEqual(object["model"] as? String, "gpt-5.5")
-        XCTAssertEqual(object["userId"] as? String, LockinCurrentUser.username)
+        XCTAssertEqual(object["userId"] as? String, "athlete")
         XCTAssertEqual(object["profileNotes"] as? String, "Left elbow gets cranky after high pull volume.")
         XCTAssertEqual(object["trainingDays"] as? [String], ["monday", "wednesday", "friday"])
         XCTAssertEqual(object["trainingDayOffsets"] as? [Int], [1, 3, 5])
@@ -360,8 +360,7 @@ final class CoachValidationTests: XCTestCase {
             profile: profile,
             modelID: "gpt-5-mini",
             logs: [log],
-            sessions: [session],
-            weekStart: currentWeekStart()
+            sessions: [session]
         )
 
         let coachLog = try XCTUnwrap(request.trainingLogs.first)
@@ -579,457 +578,6 @@ final class CoachValidationTests: XCTestCase {
         XCTAssertEqual(verdict.planDecisionLabel, "Keep plan")
         XCTAssertTrue(verdict.coachEvaluationReasons.contains("No current readiness gate is blocking normal work."))
         XCTAssertFalse(verdict.coachSnapshotRaw.isEmpty)
-    }
-
-    func testRejectsMaxOutputPlanWhenItIsNotATest() {
-        let response = CoachPlanResponse(
-            summary: "Too hot",
-            contextState: "building",
-            safetyFlags: [],
-            sessions: [
-                CoachSessionResponse(
-                    title: "Bad pull day",
-                    dayOffset: 1,
-                    focus: "pull",
-                    plannedEffort: .effort(label: "max_output", targetRPE: 10, targetRIR: 0, stimulus: "strength"),
-                    purpose: "Too much work",
-                    estimatedDurationMinutes: 20,
-                    progressionRationale: "Unsafe",
-                    safetyNotes: [],
-                    loggingFieldsRequired: ["pullUps"],
-                    exercises: [
-                        CoachExerciseResponse(exercise: "pullUp", sets: 8, reps: 20, seconds: 0, restSeconds: 30, intensity: "Max", plannedEffort: .effort(label: "max_output", targetRPE: 10, targetRIR: 0, stimulus: "strength"))
-                    ]
-                )
-            ]
-        )
-
-        let result = CoachPlanValidator().validate(
-            response: response,
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 1,
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: Date()
-        )
-
-        XCTAssertEqual(result.status, .rejected)
-        XCTAssertTrue(result.messages.contains { $0.contains("max output") })
-    }
-
-    func testRejectsAIPlanForToday() {
-        var response = CoachPlanResponse.balancedFixture()
-        response.sessions[0].dayOffset = 0
-
-        let result = CoachPlanValidator().validate(
-            response: response,
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 4,
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: Date()
-        )
-
-        XCTAssertEqual(result.status, .rejected)
-        XCTAssertTrue(result.messages.contains { $0.contains("day offset 0 is today") })
-    }
-
-    func testRejectsAIPlanOutsideSelectedTrainingDays() {
-        var response = CoachPlanResponse.balancedFixture()
-        response.sessions = [
-            CoachPlanResponse.mixedFixture(title: "Monday", dayOffset: 1),
-            CoachPlanResponse.mixedFixture(title: "Rest day leak", dayOffset: 4),
-            CoachPlanResponse.mixedFixture(title: "Friday", dayOffset: 5)
-        ]
-
-        let result = CoachPlanValidator().validate(
-            response: response,
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 3,
-                trainingDays: [.monday, .wednesday, .friday],
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: Date(timeIntervalSince1970: 0)
-        )
-
-        XCTAssertEqual(result.status, .rejected)
-        XCTAssertTrue(result.messages.contains { $0.contains("rest day") })
-    }
-
-    func testAcceptsAIPlanWithFewerSessionsThanSelectedFutureTrainingDays() throws {
-        let weekStart = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 7)))
-        var response = CoachPlanResponse.balancedFixture()
-        response.sessions = [
-            CoachPlanResponse.mixedFixture(title: "Monday", dayOffset: 1),
-            CoachPlanResponse.mixedFixture(title: "Wednesday", dayOffset: 3)
-        ]
-
-        let result = CoachPlanValidator().validate(
-            response: response,
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 4,
-                trainingDays: [.monday, .wednesday, .friday, .saturday],
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: weekStart
-        )
-
-        XCTAssertEqual(result.status, .accepted)
-        XCTAssertTrue(result.messages.isEmpty)
-    }
-
-    func testRejectsAIPlanWithMoreSessionsThanSelectedFutureTrainingDays() throws {
-        let weekStart = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 7)))
-        let response = CoachPlanResponse.balancedFixture()
-
-        let result = CoachPlanValidator().validate(
-            response: response,
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 2,
-                trainingDays: [.friday, .saturday],
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: weekStart
-        )
-
-        XCTAssertEqual(result.status, .rejected)
-        XCTAssertTrue(result.messages.contains { $0.contains("no more than 2 future sessions") })
-    }
-
-    func testAcceptsEmptyAIPlanWhenNoSelectedFutureTrainingDaysRemain() throws {
-        let saturday = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 7, day: 4)))
-        var response = CoachPlanResponse.balancedFixture()
-        response.sessions = []
-
-        let result = CoachPlanValidator().validate(
-            response: response,
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 1,
-                trainingDays: [.saturday],
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: saturday
-        )
-
-        XCTAssertEqual(result.status, .accepted)
-        XCTAssertTrue(result.messages.isEmpty)
-    }
-
-    func testAcceptsAIPlanWithoutLocalMovementBalancePolicy() {
-        let response = CoachPlanResponse(
-            summary: "Too narrow",
-            contextState: "building",
-            safetyFlags: [],
-            sessions: (1...4).map {
-                CoachSessionResponse(
-                    title: "Pull only \($0)",
-                    dayOffset: $0,
-                    focus: "pull",
-                    plannedEffort: .effort(label: "medium", targetRPE: 6, targetRIR: 4, stimulus: "volume"),
-                    purpose: "Only pull",
-                    estimatedDurationMinutes: 20,
-                    progressionRationale: "No balance",
-                    safetyNotes: [],
-                    loggingFieldsRequired: ["pullUps"],
-                    exercises: [
-                        CoachExerciseResponse(exercise: "pullUp", sets: 3, reps: 3, seconds: 0, restSeconds: 120, intensity: "Moderate", plannedEffort: .effort(label: "medium", targetRPE: 6, targetRIR: 4, stimulus: "volume")),
-                        CoachExerciseResponse(exercise: "deadHang", sets: 2, reps: 0, seconds: 20, restSeconds: 60, intensity: "Support", plannedEffort: .effort(label: "medium", targetRPE: 6, targetRIR: 4, stimulus: "volume"))
-                    ]
-                )
-            }
-        )
-
-        let result = CoachPlanValidator().validate(
-            response: response,
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 4,
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: Date()
-        )
-
-        XCTAssertEqual(result.status, .accepted)
-        XCTAssertTrue(result.messages.isEmpty)
-    }
-
-    func testRejectsAllLightAIPlanWithoutSafetyFlags() {
-        var response = CoachPlanResponse.balancedFixture()
-        response.contextState = "building"
-        response.sessions = response.sessions.map { session in
-            var updated = session
-            updated.plannedEffort = .effort(label: "light", targetRPE: 3, targetRIR: 6, stimulus: "technique")
-            updated.exercises = updated.exercises.map { exercise in
-                var updatedExercise = exercise
-                updatedExercise.plannedEffort = .effort(label: "light", targetRPE: 3, targetRIR: 6, stimulus: "technique")
-                return updatedExercise
-            }
-            return updated
-        }
-
-        let result = CoachPlanValidator().validate(
-            response: response,
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 4,
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: Date()
-        )
-
-        XCTAssertEqual(result.status, .rejected)
-        XCTAssertTrue(result.messages.contains { $0.contains("cannot be all light") })
-    }
-
-    func testRejectsUsefulGoalWorkBelowBaselineFloor() {
-        let response = CoachPlanResponse.balancedFixture()
-
-        let result = CoachPlanValidator().validate(
-            response: response,
-            baseline: Baseline(pullUps: 5, pushUps: 40, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 4,
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: Date()
-        )
-
-        XCTAssertEqual(result.status, .rejected)
-        XCTAssertTrue(result.messages.contains { $0.contains("push-up goal work is below") })
-    }
-
-    func testRejectsStaticPlanAfterCleanFlatRecentPrescriptions() {
-        let weekStart = Date(timeIntervalSince1970: 14 * 24 * 60 * 60)
-        let result = CoachPlanValidator().validate(
-            response: .balancedFixture(),
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 4,
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: weekStart,
-            plannedSessions: [
-                previousCoachSession(scheduledDate: Date(timeIntervalSince1970: 0)),
-                previousCoachSession(scheduledDate: Date(timeIntervalSince1970: 7 * 24 * 60 * 60))
-            ],
-            trainingLogs: [
-                cleanCoachLog(completedAt: Date(timeIntervalSince1970: 6 * 24 * 60 * 60)),
-                cleanCoachLog(completedAt: Date(timeIntervalSince1970: 13 * 24 * 60 * 60))
-            ]
-        )
-
-        XCTAssertEqual(result.status, .rejected)
-        XCTAssertTrue(result.messages.contains { $0.contains("pull-up work repeats") })
-        XCTAssertTrue(result.messages.contains { $0.contains("push-up work repeats") })
-    }
-
-    /// The athlete's complaint: a day asked for 10 push-ups, he did 38 and
-    /// honestly rated it hard. Effort above the plan after clearly more work
-    /// than planned is a sign he can do more, not a warning, so the flat
-    /// prescription still has to progress.
-    func testRejectsStaticPlanAfterHardRatedSessionsThatDidMoreThanPlanned() {
-        let weekStart = Date(timeIntervalSince1970: 14 * 24 * 60 * 60)
-        let sessions = [
-            previousCoachSession(scheduledDate: Date(timeIntervalSince1970: 0)),
-            previousCoachSession(scheduledDate: Date(timeIntervalSince1970: 7 * 24 * 60 * 60))
-        ]
-        // Each session planned 3 pull-ups and 10 push-ups at RPE 7; he did
-        // the 3 pull-ups and 38 push-ups at RPE 9.
-        let logs = sessions.map { deliveredCoachLog(for: $0, pullUps: 3, pushUps: 38, rpe: 9, plannedRPE: 7) }
-        let result = CoachPlanValidator().validate(
-            response: .balancedFixture(),
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 4,
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: weekStart,
-            plannedSessions: sessions,
-            trainingLogs: logs
-        )
-
-        XCTAssertEqual(result.status, .rejected)
-        XCTAssertTrue(result.messages.contains { $0.contains("pull-up work repeats") })
-        XCTAssertTrue(result.messages.contains { $0.contains("push-up work repeats") })
-    }
-
-    /// Effort above the plan on the plan's own numbers is still a warning:
-    /// the flat prescription may stay.
-    func testAcceptsStaticPlanAfterHardRatedSessionsOnThePlannedWork() {
-        let weekStart = Date(timeIntervalSince1970: 14 * 24 * 60 * 60)
-        let sessions = [
-            previousCoachSession(scheduledDate: Date(timeIntervalSince1970: 0)),
-            previousCoachSession(scheduledDate: Date(timeIntervalSince1970: 7 * 24 * 60 * 60))
-        ]
-        // Exactly the planned 3 pull-ups and 10 push-ups, two points harder
-        // than planned.
-        let logs = sessions.map { deliveredCoachLog(for: $0, pullUps: 3, pushUps: 10, rpe: 8, plannedRPE: 6) }
-        let result = CoachPlanValidator().validate(
-            response: .balancedFixture(),
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 4,
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: weekStart,
-            plannedSessions: sessions,
-            trainingLogs: logs
-        )
-
-        XCTAssertFalse(result.messages.contains { $0.contains("work repeats") })
-    }
-
-    /// Did more than planned: a logged goal metric at least 2 reps (5 s on a
-    /// plank) or 10% above the session's plan, and none below it. The plan is
-    /// the session's highest target of that exercise, light work included,
-    /// tests excluded. The proxy uses the same rule.
-    func testDidMoreThanPlannedNeedsAClearMarginAndNoShortfall() {
-        let planned = [
-            CoachPlannedExercisePrescription(exercise: "pullUp", sets: 2, targetReps: 5, targetSeconds: 0, plannedEffortLabel: "light", plannedEffortStimulus: "technique"),
-            CoachPlannedExercisePrescription(exercise: "pushUp", sets: 3, targetReps: 12, targetSeconds: 0, plannedEffortLabel: "medium", plannedEffortStimulus: "volume"),
-            CoachPlannedExercisePrescription(exercise: "pushUp", sets: 2, targetReps: 20, targetSeconds: 0, plannedEffortLabel: "hard", plannedEffortStimulus: "strength"),
-            CoachPlannedExercisePrescription(exercise: "plank", sets: 3, targetReps: 0, targetSeconds: 60, plannedEffortLabel: "medium", plannedEffortStimulus: "volume")
-        ]
-        // Only the metrics passed in are logged.
-        func log(pullUps: Int? = nil, pushUps: Int? = nil, plankSeconds: Int? = nil) -> CoachLog {
-            var coachLog = cleanCoachLog(completedAt: Date(timeIntervalSince1970: 0))
-            coachLog.pullUps = pullUps ?? 0
-            coachLog.pushUps = pushUps ?? 0
-            coachLog.plankSeconds = plankSeconds ?? 0
-            coachLog.loggedPullUps = pullUps != nil
-            coachLog.loggedPushUps = pushUps != nil
-            coachLog.loggedPlankSeconds = plankSeconds != nil
-            return coachLog
-        }
-
-        // Push-ups: the plan is the session's highest target, the hard 20.
-        XCTAssertTrue(log(pushUps: 22).didMoreThanPlanned(planned))
-        XCTAssertFalse(log(pushUps: 21).didMoreThanPlanned(planned))
-        // Light technique work is a plan too.
-        XCTAssertTrue(log(pullUps: 7).didMoreThanPlanned(planned))
-        // Plank: 10% of 60 s is more than 5 s.
-        XCTAssertTrue(log(plankSeconds: 66).didMoreThanPlanned(planned))
-        XCTAssertFalse(log(plankSeconds: 65).didMoreThanPlanned(planned))
-        // Another metric on the plan is fine; one below it is not.
-        XCTAssertTrue(log(pullUps: 5, pushUps: 38).didMoreThanPlanned(planned))
-        XCTAssertFalse(log(pullUps: 4, pushUps: 38).didMoreThanPlanned(planned))
-        // Nothing planned to compare with.
-        XCTAssertFalse(log(pushUps: 38).didMoreThanPlanned([]))
-        // A session that tests push-ups logs the test result, not extra work:
-        // it is not compared with the back-off sets (as in the proxy).
-        let testSession = [
-            CoachPlannedExercisePrescription(exercise: "pushUp", sets: 1, targetReps: 40, targetSeconds: 0, plannedEffortLabel: "max_output", plannedEffortStimulus: "test"),
-            CoachPlannedExercisePrescription(exercise: "pushUp", sets: 2, targetReps: 10, targetSeconds: 0, plannedEffortLabel: "light", plannedEffortStimulus: "technique")
-        ]
-        XCTAssertFalse(log(pushUps: 42).didMoreThanPlanned(testSession))
-    }
-
-    func testRejectsAIPlanWithInvalidTechnicalShape() {
-        var response = CoachPlanResponse.balancedFixture()
-        response.sessions[1].dayOffset = response.sessions[0].dayOffset
-        response.sessions[2].loggingFieldsRequired = ["watts"]
-        response.sessions[3].exercises[0] = CoachExerciseResponse(exercise: "plank", sets: 0, reps: -1, seconds: 30, restSeconds: 90, intensity: "Moderate")
-
-        let result = CoachPlanValidator().validate(
-            response: response,
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 4,
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: Date()
-        )
-
-        XCTAssertEqual(result.status, .rejected)
-        XCTAssertTrue(result.messages.contains { $0.contains("strictly increasing") })
-        XCTAssertTrue(result.messages.contains { $0.contains("unknown logging field") })
-        XCTAssertTrue(result.messages.contains { $0.contains("non-positive set count") })
-        XCTAssertTrue(result.messages.contains { $0.contains("negative reps") })
-    }
-
-    func testAcceptedAIPlanConvertsToVisibleWeeklyPlan() {
-        let weekStart = Date(timeIntervalSince1970: 0)
-        let response = CoachPlanResponse.balancedFixture()
-
-        let result = CoachPlanValidator().validate(
-            response: response,
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 4,
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: weekStart
-        )
-        let plan = response.weeklyPlan(weekStart: weekStart)
-
-        XCTAssertEqual(result.status, .accepted)
-        XCTAssertEqual(plan.sessions.count, 4)
-        XCTAssertEqual(plan.sessions[2].date, Calendar.current.date(byAdding: .day, value: 5, to: Calendar.current.startOfDay(for: weekStart)))
-        XCTAssertEqual(plan.sessions[0].estimatedDurationMinutes, 40)
-        XCTAssertTrue(plan.sessions.allSatisfy { $0.summary.contains("AI:") })
-    }
-
-    func testLegacyHostedPlanWithoutPlannedEffortStillConverts() {
-        let weekStart = Date(timeIntervalSince1970: 0)
-        var response = CoachPlanResponse.balancedFixture()
-        response.safetyFlags = ["insufficient_training_history"]
-        response.sessions = response.sessions.map { session in
-            var legacySession = session
-            legacySession.plannedEffort = nil
-            legacySession.exercises = legacySession.exercises.map { exercise in
-                var legacyExercise = exercise
-                legacyExercise.plannedEffort = nil
-                return legacyExercise
-            }
-            return legacySession
-        }
-
-        let result = CoachPlanValidator().validate(
-            response: response,
-            baseline: Baseline(pullUps: 5, pushUps: 20, plankSeconds: 60),
-            preferences: TrainingPreferences(
-                weeklySessions: 4,
-                equipment: [.pullUpBar],
-                targetDate: Date(timeIntervalSinceNow: 365 * 24 * 60 * 60)
-            ),
-            weekStart: weekStart
-        )
-        let plan = response.weeklyPlan(weekStart: weekStart)
-
-        XCTAssertEqual(result.status, .accepted)
-        XCTAssertEqual(plan.sessions.first?.plannedEffort.label, .hard)
-        XCTAssertEqual(plan.sessions.first?.blocks.first?.sets.first?.plannedEffort.label, .hard)
-    }
-
-    func testAcceptedAIPlanUsesRollingUpcomingWindow() throws {
-        let calendar = Calendar.current
-        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 5, day: 22, hour: 13)))
-        let windowStart = rollingPlanStart(date: now, calendar: calendar)
-        let windowEnd = rollingPlanEnd(date: now, calendar: calendar)
-        let plan = CoachPlanResponse.balancedFixture().weeklyPlan(weekStart: windowStart)
-
-        XCTAssertEqual(plan.weekStart, windowStart)
-        XCTAssertTrue(plan.sessions.allSatisfy { $0.date >= windowStart && $0.date < windowEnd })
     }
 
     func testMakeCoachRequestWithRaceGoalFillsRunningRequest() throws {
@@ -1469,60 +1017,13 @@ final class CoachValidationTests: XCTestCase {
             profile: profile,
             modelID: "gpt-5-mini",
             logs: [],
-            sessions: [],
-            weekStart: currentWeekStart()
+            sessions: []
         )
 
         XCTAssertNil(request.running)
         let data = try JSONEncoder.coachEncoder.encode(request)
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
         XCTAssertNil(object["running"])
-    }
-
-    func testRunningWeekValidatorRejectsInvalidTechnicalShape() {
-        var week = RunningWeekResponse.ultraFixture()
-        week.sessions[0].dayOffset = 0
-        week.sessions[1].kind = "sprint"
-        week.sessions[2].dayOffset = week.sessions[1].dayOffset
-        week.sessions[2].target = RunTargetResponse(type: "pace", low: 420, high: 360)
-        week.sessions[2].distanceKm = -2
-
-        let result = RunningWeekValidator().validate(response: week, allowedDayOffsets: [])
-
-        XCTAssertEqual(result.status, .rejected)
-        XCTAssertTrue(result.messages.contains { $0.contains("day offset 0 is today") })
-        XCTAssertTrue(result.messages.contains { $0.contains("unknown kind") })
-        XCTAssertTrue(result.messages.contains { $0.contains("strictly increasing") })
-        XCTAssertTrue(result.messages.contains { $0.contains("target range") })
-        XCTAssertTrue(result.messages.contains { $0.contains("negative") })
-    }
-
-    func testRunningWeekValidatorRejectsRunsOutsideSelectedDays() {
-        let week = RunningWeekResponse.ultraFixture()
-
-        let result = RunningWeekValidator().validate(response: week, allowedDayOffsets: [1, 5])
-
-        XCTAssertEqual(result.status, .rejected)
-        XCTAssertTrue(result.messages.contains { $0.contains("non-running day") })
-    }
-
-    func testRunningWeekValidatorAcceptsValidWeekOnAllowedOffsets() {
-        let week = RunningWeekResponse.ultraFixture()
-
-        let result = RunningWeekValidator().validate(response: week, allowedDayOffsets: [1, 3, 5])
-
-        XCTAssertEqual(result.status, .accepted)
-        XCTAssertTrue(result.messages.isEmpty)
-    }
-
-    func testRunningWeekValidatorAcceptsValidWeekWithoutSelectedDays() {
-        let week = RunningWeekResponse.ultraFixture()
-
-        let result = RunningWeekValidator().validate(response: week, allowedDayOffsets: [])
-
-        XCTAssertFalse(result.messages.contains { $0.contains("non-running day") })
-        XCTAssertEqual(result.status, .accepted)
-        XCTAssertTrue(result.messages.isEmpty)
     }
 
     func testCombinedWeekResponseDecodesProxyShape() throws {
@@ -1771,197 +1272,34 @@ final class CoachValidationTests: XCTestCase {
         XCTAssertTrue(snapshot.activities.isEmpty)
     }
 
-    func testGarminPushWorkoutsBuildsSidecarPayloadFromPlannedRunningSessions() throws {
-        let calendar = Calendar.current
-        let runDate = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 13, hour: 9)))
-        let plannedRun = WorkoutSession(
-            scheduledDate: runDate,
-            title: "Hilly long run",
-            weekIndex: 0,
-            focus: .mixed,
-            summary: "AI: Build durability on climbs.",
-            estimatedDurationMinutes: 150,
-            discipline: .running,
-            runKind: .long,
-            plannedDistanceKm: 22,
-            plannedElevationM: 800,
-            runTargetType: .pace,
-            runTargetLow: 360,
-            runTargetHigh: 390,
-            runZone: "Z2"
+    func testTheWatchGetsThePlannedRunsAsTheyAreInTheApp() throws {
+        let runDate = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 13, hour: 9)))
+        let longRun = WorkoutSession(
+            scheduledDate: runDate, title: "Hilly long run", weekIndex: 0, focus: .mixed, summary: "AI: Build durability on climbs.",
+            estimatedDurationMinutes: 150, discipline: .running, runKind: .long, plannedDistanceKm: 22, plannedElevationM: 800,
+            runTargetType: .pace, runTargetLow: 360, runTargetHigh: 390, runZone: "Z2", garminWorkoutId: "existing-9001"
         )
-        let completedRun = WorkoutSession(
-            scheduledDate: runDate,
-            title: "Already done run",
-            weekIndex: 0,
-            focus: .mixed,
-            status: .completed,
-            summary: "AI: Done.",
-            discipline: .running,
-            runKind: .easy
+        // Without a target the watch gets none, not an invented pace.
+        let easyRun = WorkoutSession(
+            scheduledDate: runDate, title: "Easy shakeout", weekIndex: 0, focus: .mixed, summary: "AI: Keep it light.",
+            estimatedDurationMinutes: 30, discipline: .running, runKind: .easy
         )
-        let plannedStrength = WorkoutSession(
-            scheduledDate: runDate,
-            title: "Pull day",
-            weekIndex: 0,
-            focus: .pull,
-            summary: "AI: Strength."
+        let finishedRun = WorkoutSession(
+            scheduledDate: runDate, title: "Already done run", weekIndex: 0, focus: .mixed, status: .completed, summary: "AI: Done.",
+            discipline: .running, runKind: .easy
         )
+        let strength = WorkoutSession(scheduledDate: runDate, title: "Pull day", weekIndex: 0, focus: .pull, summary: "AI: Strength.")
 
-        let workouts = garminPushWorkouts(from: [plannedStrength, completedRun, plannedRun])
-
-        XCTAssertEqual(workouts.count, 1, "Only planned running sessions are pushable")
-        let workout = try XCTUnwrap(workouts.first)
-        XCTAssertEqual(workout.sessionId, plannedRun.id.uuidString)
-        XCTAssertEqual(workout.title, "Hilly long run")
-        XCTAssertEqual(workout.date, "2026-06-13", "The sidecar schedules by calendar date")
-        XCTAssertEqual(workout.kind, "long")
-        XCTAssertEqual(workout.distanceKm, 22)
-        XCTAssertEqual(workout.durationMinutes, 150)
-        XCTAssertEqual(workout.target, GarminPushTarget(type: "pace", low: 360, high: 390))
-        XCTAssertEqual(workout.notes, "Z2")
-    }
-
-    func testGarminPushWorkoutsKeepsUnsetTargetEmptyForSidecar() throws {
-        // build_workout treats an empty target type as no.target, so an unset
-        // app-side target must stay empty instead of inventing a pace range.
-        let zonelessEasyRun = WorkoutSession(
-            scheduledDate: Date(),
-            title: "Easy shakeout",
-            weekIndex: 0,
-            focus: .mixed,
-            summary: "AI: Keep it light.",
-            estimatedDurationMinutes: 30,
-            discipline: .running,
-            runKind: .easy
-        )
-
-        let workout = try XCTUnwrap(garminPushWorkouts(from: [zonelessEasyRun]).first)
-
-        XCTAssertEqual(workout.target, GarminPushTarget(type: "", low: 0, high: 0))
-        XCTAssertEqual(workout.notes, "")
-    }
-
-    func testGarminPushRequestEncodesSidecarContract() throws {
-        let request = GarminPushRequest(workouts: [
-            GarminPushWorkout(
-                sessionId: "9E5B2C1A-0000-0000-0000-000000000001",
-                title: "Tempo run",
-                date: "2026-06-12",
-                kind: "tempo",
-                distanceKm: 8,
-                durationMinutes: 45,
-                target: GarminPushTarget(type: "hr", low: 150, high: 162),
-                notes: "Z3"
+        XCTAssertEqual(garminSyncWorkouts(from: [strength, finishedRun, longRun, easyRun]), [
+            GarminSyncWorkout(
+                sessionId: longRun.id.uuidString, title: "Hilly long run", date: "2026-06-13", kind: "long", distanceKm: 22, durationMinutes: 150,
+                target: GarminSyncTarget(type: "pace", low: 360, high: 390), notes: "Z2", existingGarminWorkoutId: "existing-9001"
+            ),
+            GarminSyncWorkout(
+                sessionId: easyRun.id.uuidString, title: "Easy shakeout", date: "2026-06-13", kind: "easy", distanceKm: 0, durationMinutes: 30,
+                target: GarminSyncTarget(type: "", low: 0, high: 0), notes: ""
             )
         ])
-
-        let data = try JSONEncoder.coachEncoder.encode(request)
-        let object = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let workouts = try XCTUnwrap(object["workouts"] as? [[String: Any]])
-        let workout = try XCTUnwrap(workouts.first)
-
-        XCTAssertEqual(workout["sessionId"] as? String, "9E5B2C1A-0000-0000-0000-000000000001")
-        XCTAssertEqual(workout["title"] as? String, "Tempo run")
-        XCTAssertEqual(workout["date"] as? String, "2026-06-12")
-        XCTAssertEqual(workout["kind"] as? String, "tempo")
-        XCTAssertEqual(workout["distanceKm"] as? Double, 8)
-        XCTAssertEqual(workout["durationMinutes"] as? Int, 45)
-        XCTAssertEqual(workout["notes"] as? String, "Z3")
-        let target = try XCTUnwrap(workout["target"] as? [String: Any])
-        XCTAssertEqual(target["type"] as? String, "hr")
-        XCTAssertEqual(target["low"] as? Int, 150)
-        XCTAssertEqual(target["high"] as? Int, 162)
-    }
-
-    func testGarminPushResponseDecodesProxyShape() throws {
-        let json = """
-        {
-          "results": [
-            { "sessionId": "A", "garminWorkoutId": "1290881234", "scheduled": true, "error": null },
-            { "sessionId": "B", "garminWorkoutId": null, "scheduled": false, "error": "not logged in" }
-          ]
-        }
-        """
-
-        let response = try JSONDecoder.coachDecoder.decode(GarminPushResponse.self, from: Data(json.utf8))
-
-        XCTAssertNil(response.error)
-        XCTAssertEqual(response.results.count, 2)
-        XCTAssertEqual(response.results[0].sessionId, "A")
-        XCTAssertEqual(response.results[0].garminWorkoutId, "1290881234")
-        XCTAssertTrue(response.results[0].scheduled)
-        XCTAssertNil(response.results[0].error)
-        XCTAssertNil(response.results[1].garminWorkoutId)
-        XCTAssertFalse(response.results[1].scheduled)
-        XCTAssertEqual(response.results[1].error, "not logged in")
-
-        let degradedJSON = """
-        { "results": [], "error": "Garmin service is not reachable." }
-        """
-
-        let degraded = try JSONDecoder.coachDecoder.decode(GarminPushResponse.self, from: Data(degradedJSON.utf8))
-
-        XCTAssertTrue(degraded.results.isEmpty)
-        XCTAssertEqual(degraded.error, "Garmin service is not reachable.")
-    }
-
-    func testApplyGarminPushResultsStampsOnlyScheduledMatches() {
-        let scheduledRun = WorkoutSession(
-            scheduledDate: Date(),
-            title: "Tempo run",
-            weekIndex: 0,
-            focus: .mixed,
-            summary: "AI: Quality.",
-            discipline: .running,
-            runKind: .tempo
-        )
-        let failedRun = WorkoutSession(
-            scheduledDate: Date(),
-            title: "Easy run",
-            weekIndex: 0,
-            focus: .mixed,
-            summary: "AI: Recovery.",
-            discipline: .running,
-            runKind: .easy
-        )
-        let stampDate = Date(timeIntervalSince1970: 1_750_000_000)
-        let results = [
-            GarminPushResultItem(sessionId: scheduledRun.id.uuidString, garminWorkoutId: "1290881234", scheduled: true, error: nil),
-            GarminPushResultItem(sessionId: failedRun.id.uuidString, garminWorkoutId: nil, scheduled: false, error: "not logged in"),
-            GarminPushResultItem(sessionId: UUID().uuidString, garminWorkoutId: "777", scheduled: true, error: nil)
-        ]
-
-        let applied = applyGarminPushResults(results, to: [scheduledRun, failedRun], at: stampDate)
-
-        XCTAssertEqual(applied, 1, "Only the scheduled result with a matching session is applied")
-        XCTAssertEqual(scheduledRun.garminWorkoutId, "1290881234")
-        XCTAssertEqual(scheduledRun.pushedToGarminAt, stampDate)
-        XCTAssertTrue(failedRun.garminWorkoutId.isEmpty, "Failed results must not stamp the session")
-        XCTAssertNil(failedRun.pushedToGarminAt)
-    }
-
-    func testGarminSyncWorkoutsIncludesExistingGarminWorkoutIdForAdoption() throws {
-        let runDate = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 16, hour: 9)))
-        let plannedRun = WorkoutSession(
-            scheduledDate: runDate,
-            title: "Steady run",
-            weekIndex: 0,
-            focus: .mixed,
-            summary: "AI: Keep it smooth.",
-            estimatedDurationMinutes: 50,
-            discipline: .running,
-            runKind: .easy,
-            plannedDistanceKm: 8,
-            garminWorkoutId: "existing-9001",
-            pushedToGarminAt: Date(timeIntervalSince1970: 1_750_000_000)
-        )
-
-        let workout = try XCTUnwrap(garminSyncWorkouts(from: [plannedRun]).first)
-
-        XCTAssertEqual(workout.sessionId, plannedRun.id.uuidString)
-        XCTAssertEqual(workout.existingGarminWorkoutId, "existing-9001")
-        XCTAssertEqual(workout.date, "2026-06-16")
     }
 
     func testGarminSyncResponseDecodesProxyShape() throws {
@@ -2039,36 +1377,6 @@ final class CoachValidationTests: XCTestCase {
         XCTAssertTrue(failedRun.garminWorkoutId.isEmpty)
     }
 
-    func testGarminDeleteResponseDecodesProxyShape() throws {
-        let json = """
-        {
-          "results": [
-            { "workoutId": "1290881234", "deleted": true, "error": null },
-            { "workoutId": "1290889999", "deleted": false, "error": "API Error 500" }
-          ]
-        }
-        """
-
-        let response = try JSONDecoder.coachDecoder.decode(GarminDeleteResponse.self, from: Data(json.utf8))
-
-        XCTAssertNil(response.error)
-        XCTAssertEqual(response.results.count, 2)
-        XCTAssertEqual(response.results[0].workoutId, "1290881234")
-        XCTAssertTrue(response.results[0].deleted)
-        XCTAssertNil(response.results[0].error)
-        XCTAssertFalse(response.results[1].deleted)
-        XCTAssertEqual(response.results[1].error, "API Error 500")
-
-        let degradedJSON = """
-        { "results": [], "error": "Garmin service timed out." }
-        """
-
-        let degraded = try JSONDecoder.coachDecoder.decode(GarminDeleteResponse.self, from: Data(degradedJSON.utf8))
-
-        XCTAssertTrue(degraded.results.isEmpty)
-        XCTAssertEqual(degraded.error, "Garmin service timed out.")
-    }
-
     func testMakeCoachRequestMapsRunFeelScoreToCoachSummaries() throws {
         let calendar = Calendar.current
         let weekStart = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 8)))
@@ -2109,74 +1417,6 @@ private func coachVerdictFixture(sourceLogId: UUID?, createdAt: Date) -> CoachVe
     )
 }
 
-private func previousCoachSession(scheduledDate: Date) -> CoachPlannedSession {
-    CoachPlannedSession(
-        id: UUID().uuidString,
-        scheduledDate: scheduledDate,
-        title: "Previous flat work",
-        focus: "mixed",
-        status: "completed",
-        exercises: [
-            CoachPlannedExercisePrescription(
-                exercise: "pullUp",
-                sets: 4,
-                targetReps: 3,
-                targetSeconds: 0,
-                plannedEffortLabel: "hard",
-                plannedEffortStimulus: "strength"
-            ),
-            CoachPlannedExercisePrescription(
-                exercise: "pushUp",
-                sets: 3,
-                targetReps: 10,
-                targetSeconds: 0,
-                plannedEffortLabel: "medium",
-                plannedEffortStimulus: "volume"
-            )
-        ]
-    )
-}
-
-private func cleanCoachLog(completedAt: Date) -> CoachLog {
-    CoachLog(
-        id: UUID().uuidString,
-        sessionId: UUID().uuidString,
-        completedAt: completedAt,
-        pullUps: 5,
-        pushUps: 20,
-        plankSeconds: 60,
-        loggedPullUps: true,
-        loggedPushUps: true,
-        loggedPlankSeconds: true,
-        rpe: 6,
-        painLevel: 0,
-        fatigueLevel: 5,
-        notes: "",
-        plannedRPE: 7,
-        actualRPE: 6,
-        rpeDelta: -1,
-        rpeSummary: "RPE - Planned 7 | Actual 6",
-        plannedEffortLabel: "hard",
-        plannedEffortReason: "Clean build work."
-    )
-}
-
-/// The log of `session` that evening: what the athlete did and how hard it
-/// felt against the planned effort.
-private func deliveredCoachLog(for session: CoachPlannedSession, pullUps: Int, pushUps: Int, rpe: Int, plannedRPE: Int) -> CoachLog {
-    var log = cleanCoachLog(completedAt: session.scheduledDate.addingTimeInterval(18 * 60 * 60))
-    log.sessionId = session.id
-    log.pullUps = pullUps
-    log.pushUps = pushUps
-    log.loggedPlankSeconds = false
-    log.rpe = rpe
-    log.plannedRPE = plannedRPE
-    log.actualRPE = rpe
-    log.rpeDelta = rpe - plannedRPE
-    log.rpeSummary = "RPE - Planned \(plannedRPE) | Actual \(rpe)"
-    return log
-}
-
 private func runningProfileFixture(runningDays: Set<TrainingWeekday>, longRunDay: TrainingWeekday?) -> UserProfile {
     let profile = UserProfile(
         targetDate: Date(timeIntervalSince1970: 86_400),
@@ -2194,7 +1434,7 @@ private func runningProfileFixture(runningDays: Set<TrainingWeekday>, longRunDay
 /// Stands in for the coach server: keeps what the app sends and answers "no
 /// new plan" (or an error status) a moment later.
 private final class CoachServerStub: URLProtocol, @unchecked Sendable {
-    static let endpoint = "http://127.0.0.1:9/generate-week-plan"
+    static let endpoint = "http://127.0.0.1:9"
     nonisolated(unsafe) static var status = 200
     nonisolated(unsafe) static var requestBodies: [Data] = []
     static let nothingNew = Data(#"{"userId":"athlete","status":"skipped","action":"skipped","message":"No new plan.","generated":false}"#.utf8)
@@ -2409,44 +1649,78 @@ extension CoachValidationTests {
         XCTAssertEqual(defaults.string(forKey: CoachModelCatalog.selectedModelKey), "gpt-5-mini", "A later manual pick is kept")
     }
 
+    // MARK: A server plan that may take the place of the schedule
+
     /// W6: a server plan that ignores the athlete's days is not saved.
-    @MainActor
-    func testGeneratedPlanStructureMustRespectSelectedDays() throws {
+    func testAPlanHasToFitTheChosenDays() throws {
+        let days: Set<TrainingWeekday> = [.tuesday, .thursday, .saturday, .sunday]
+        XCTAssertEqual(try problems(strength: [1, 3, 5, 6], on: days, runs: [1, 3, 5], runningOn: [.tuesday, .thursday, .saturday]), [])
+        XCTAssertEqual(try problems(strength: [3], on: days, runs: []), [], "Fewer sessions than days is fine")
+        XCTAssertEqual(try problems(strength: [], on: [.monday], runs: []), [], "So is a week in which no day is left")
+
+        XCTAssertEqual(try problems(strength: [1, 2], on: days, runs: []), ["Strength session 2 is not on one of your days."])
+        XCTAssertEqual(try problems(runs: [1, 2], runningOn: [.tuesday]), ["Run 2 is not on one of your days."])
+        XCTAssertEqual(try problems(runs: [1], runningOn: [.monday]), ["Run 1 is not on one of your days."], "No running day left is no runs, not any day")
+        XCTAssertEqual(try problems(runs: [1, 2, 3, 4, 5, 6]), [], "Without chosen running days every day is fine")
+    }
+
+    /// The week starts on Monday, which is today and stays as it is.
+    func testAPlanLeavesTodayAloneAndHasOneSessionADay() throws {
+        XCTAssertEqual(try problems(strength: [0], on: [.monday], runs: []), ["Strength session 1 is not on one of your days."])
+        XCTAssertEqual(try problems(runs: [0, 7]), ["Run 1 is not on one of your days.", "Run 2 is not on one of your days."])
+        XCTAssertEqual(try problems(strength: [3, 1], on: [.tuesday, .thursday], runs: []), ["Strength session 2 does not come after the one before."])
+        XCTAssertEqual(try problems(runs: [2, 2]), ["Run 2 does not come after the one before."])
+    }
+
+    func testAPlanOnlyHasWhatTheAppKnows() throws {
+        var strength = CoachPlanResponse.balancedFixture()
+        strength.sessions = [CoachPlanResponse.mixedFixture(title: "Full body", dayOffset: 1)]
+        strength.sessions[0].focus = "legs"
+        strength.sessions[0].exercises[0].exercise = "muscleUp"
+        strength.sessions[0].exercises[1].sets = 0
+        strength.sessions[0].exercises[2].seconds = -1
+        var runs = RunningWeekResponse.ultraFixture()
+        runs.sessions[0].kind = "sprint"
+        runs.sessions[1].target = RunTargetResponse(type: "pace", low: 420, high: 360)
+        runs.sessions[2].distanceKm = -2
+
+        XCTAssertEqual(try problems(in: CombinedWeekResponse(summary: "", safetyFlags: [], runningWeek: runs, strengthWeek: strength), strengthDays: [.tuesday]), [
+            "Strength session 1 has an unknown focus.",
+            "Strength session 1 has an unknown exercise.",
+            "Strength session 1 has an impossible number of sets, reps or seconds.",
+            "Strength session 1 has an impossible number of sets, reps or seconds.",
+            "Run 1 has an unknown kind.",
+            "Run 2 has an impossible distance, time, climb or target.",
+            "Run 3 has an impossible distance, time, climb or target."
+        ])
+    }
+
+    private func problems(
+        strength: [Int] = [], on strengthDays: Set<TrainingWeekday> = [.tuesday], runs: [Int], runningOn runningDays: Set<TrainingWeekday> = []
+    ) throws -> [String] {
+        var strengthWeek = CoachPlanResponse.balancedFixture()
+        strengthWeek.sessions = strength.map { CoachPlanResponse.mixedFixture(title: "Full body", dayOffset: $0) }
+        let runningWeek = RunningWeekResponse(summary: "", safetyFlags: [], sessions: runs.map { .runFixture(title: "Run", dayOffset: $0, kind: "easy") })
+        let week = CombinedWeekResponse(summary: "", safetyFlags: [], runningWeek: runningWeek, strengthWeek: strengthWeek)
+        return try problems(in: week, strengthDays: strengthDays, runningDays: runningDays)
+    }
+
+    private func problems(
+        in week: CombinedWeekResponse, strengthDays: Set<TrainingWeekday>, runningDays: Set<TrainingWeekday> = []
+    ) throws -> [String] {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let monday = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 8)))
+        let profile = UserProfile(
+            targetDate: monday, weeklySessions: strengthDays.count, trainingDays: strengthDays, equipment: [.pullUpBar],
+            baselinePullUps: 5, baselinePushUps: 20, baselinePlankSeconds: 60
+        )
+        profile.runningDays = runningDays
         let plan = AutoPlanGeneratedPlan(
-            planRevisionId: "rev",
-            generatedAt: "2026-06-08T01:30:00Z",
-            localDate: "2026-06-08",
-            weekStart: monday,
-            source: .nightly,
-            summary: "",
-            strengthWeek: nil,
-            runningWeek: nil,
-            combinedWeek: CombinedWeekResponse(
-                summary: "",
-                safetyFlags: [],
-                runningWeek: .ultraFixture(),
-                strengthWeek: .balancedFixture()
-            )
+            planRevisionId: "rev", generatedAt: "2026-06-08T01:30:00Z", localDate: "2026-06-08", weekStart: monday, source: .nightly, summary: "",
+            combinedWeek: week
         )
-
-        let matching = UserProfile(targetDate: Date(), weeklySessions: 4, trainingDays: [.tuesday, .thursday, .saturday, .sunday], equipment: [.pullUpBar], baselinePullUps: 5, baselinePushUps: 20, baselinePlankSeconds: 60)
-        matching.runningDays = [.tuesday, .thursday, .saturday]
-        XCTAssertEqual(validateGeneratedPlanStructure(plan, profile: matching, calendar: calendar).status, .accepted)
-
-        let restDays = UserProfile(targetDate: Date(), weeklySessions: 3, trainingDays: [.monday, .wednesday, .friday], equipment: [.pullUpBar], baselinePullUps: 5, baselinePushUps: 20, baselinePlankSeconds: 60)
-        restDays.runningDays = [.tuesday, .thursday, .saturday]
-        XCTAssertEqual(validateGeneratedPlanStructure(plan, profile: restDays, calendar: calendar).status, .rejected)
-
-        let mondayRunner = UserProfile(targetDate: Date(), weeklySessions: 4, trainingDays: [.tuesday, .thursday, .saturday, .sunday], equipment: [.pullUpBar], baselinePullUps: 5, baselinePushUps: 20, baselinePlankSeconds: 60)
-        mondayRunner.runningDays = [.monday]
-        XCTAssertEqual(
-            validateGeneratedPlanStructure(plan, profile: mondayRunner, calendar: calendar).status,
-            .rejected,
-            "Selected running days with no day left this week allow zero runs, not any day"
-        )
+        return structureProblems(in: plan, profile: profile, calendar: calendar)
     }
 
     /// W8: stale watch workout ids survive an overlapping sync.
@@ -2481,7 +1755,7 @@ extension CoachValidationTests {
         let container = try ModelContainerFactory.make(inMemory: true)
 
         let message = await GarminSyncCoordinator.syncPlannedRuns(
-            endpoint: "http://127.0.0.1:\(WatchSyncStub.port)/generate-week-plan", userId: "user", planRevisionId: "plan", stalePushedIds: [], in: container.mainContext
+            endpoint: "http://127.0.0.1:\(WatchSyncStub.port)", userId: "user", planRevisionId: "plan", stalePushedIds: [], in: container.mainContext
         )
 
         XCTAssertEqual(WatchSyncStub.paths, ["/garmin/sync-plan"])
@@ -2499,8 +1773,8 @@ extension CoachValidationTests {
 
     /// X1: rule-based records are not the latest AI plan.
     func testLatestAIPlanIgnoresRulePlans() {
-        let ai = CoachPlan(weekStart: Date(), summary: "AI", source: .ai, validationStatus: .accepted, generatedAt: Date(timeIntervalSince1970: 100))
-        let rules = CoachPlan(weekStart: Date(), summary: "Deload", source: .rules, validationStatus: .clamped, generatedAt: Date(timeIntervalSince1970: 200))
+        let ai = CoachPlan(weekStart: Date(), summary: "AI", source: .ai, generatedAt: Date(timeIntervalSince1970: 100))
+        let rules = CoachPlan(weekStart: Date(), summary: "Deload", source: .rules, generatedAt: Date(timeIntervalSince1970: 200))
         XCTAssertEqual(latestAIPlan(from: [rules, ai])?.id, ai.id)
     }
 
@@ -2510,6 +1784,10 @@ extension CoachValidationTests {
         let unplanned = WorkoutSession(scheduledDate: Date(), title: "Legacy", weekIndex: 0, focus: .mixed, summary: "AI: x")
         XCTAssertEqual(initialLoggedRPE(for: light), 3)
         XCTAssertEqual(initialLoggedRPE(for: unplanned), 7)
+        XCTAssertNil(unplanned.plannedRPE)
+        light.plannedEffortTargetRPE = 0
+        XCTAssertEqual(light.plannedRPE, 3, "An effort without a number has the one of its name")
+        XCTAssertEqual(light.purpose, "x", "Without the mark of a planned session")
     }
 
     /// W10: a fresh profile gets one forced first plan, never a forced plan
@@ -2752,7 +2030,7 @@ extension CoachValidationTests {
         let url = URL(string: "http://127.0.0.1:8787/plan/trigger")!
         XCTAssertTrue(AutoPlanTriggerOutcome.proxyAnswered(despite: CoachClientError.invalidStatus(422, "invalid week")))
         XCTAssertTrue(AutoPlanTriggerOutcome.proxyAnswered(despite: CoachClientError.invalidStatus(500, nil)))
-        XCTAssertTrue(AutoPlanTriggerOutcome.proxyAnswered(despite: CoachClientError.validationFailed(["bad"])))
+        XCTAssertTrue(AutoPlanTriggerOutcome.proxyAnswered(despite: CoachClientError.invalidResponse))
         XCTAssertFalse(AutoPlanTriggerOutcome.proxyAnswered(despite: CoachClientError.invalidStatus(502, nil)))
         XCTAssertFalse(AutoPlanTriggerOutcome.proxyAnswered(despite: CoachClientError.invalidStatus(503, nil)))
         XCTAssertFalse(AutoPlanTriggerOutcome.proxyAnswered(despite: CoachClientError.proxyUnavailable(url, URLError(.cannotConnectToHost))))
@@ -2761,7 +2039,7 @@ extension CoachValidationTests {
 
     /// S5: when the proxy is locked with LOCKIN_APP_TOKEN, every call carries it.
     func testCoachClientSendsAppTokenWhenConfigured() throws {
-        var client = try LocalCoachClient(endpointString: "https://lockin.elevenfactor.com/generate-week-plan")
+        var client = try LocalCoachClient(endpointString: "https://lockin.elevenfactor.com")
         client.appToken = "secret-token"
         XCTAssertEqual(client.authorized(URLRequest(url: client.endpoint)).value(forHTTPHeaderField: "X-Lockin-App-Token"), "secret-token")
         client.appToken = nil

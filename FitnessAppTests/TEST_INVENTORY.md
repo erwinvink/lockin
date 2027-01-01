@@ -1,15 +1,26 @@
 # lockin Test Inventory
 
-This file is the durable human-readable test list for the lockin app. It records the automated tests currently in the project, the broader screen/scenario coverage already exercised, and additional tests that should be added as the app grows.
+This file is the durable human-readable test list for the lockin app. It describes most of the automated tests in the project (the test files have them all), the broader screen/scenario coverage already exercised, and additional tests that should be added as the app grows.
 
 ## Current Automated Unit Tests
 
-### Training Engine
+### Strength Level
 
-- `testGeneratesExactWeeklySessionsFromPreferences`
-  - Verifies the local training engine generates the configured number of weekly sessions.
-  - Confirms generated sessions contain workout blocks.
-  - Confirms pull-up work is included when a pull-up bar is available.
+- `testATestCountsUntilTheNextOneHoweverLongAgoItWas`, `testALowerTestCountsAtOnce`, `testABetterSetCountsUntilTheNextTest`: what the athlete can do now is the last test, or a better set since. It never expires.
+- `testASetCountsOnTheDayItWasTrained`: yesterday's session can still be logged after today's test.
+- `testThePlanStartsAtItsOwnNumbers`, `testANewPlanOnTheDayOfATestStartsAtItsOwnNumbers`: results from before "Start a new plan", or from that day, do not count, and an easy session never lowers the level.
+- `testOnlyAFinishedTestHasAResult`, `testZeroIsAResultForWhoCannotDoOneYet`: a test that was stopped, skipped or still has to come is no result, and 0 only is one for an athlete who cannot do one yet.
+- `testTheCoachGetsEveryTestAndTheBestSetSince`: also the ones from before the logs and sessions in the request.
+- `testProgressShowsTheTestsOfThisPlanAndWhatCameAfter`: the line under each exercise.
+
+### Calls to the Server
+
+- `testEveryCallHasItsOwnAddressAndTime`: all 13 calls, each with its address, time limit, body and app token, and the check that the coach is offline.
+- `testAnErrorAnswerCarriesTheMessageOfTheServer`, `testAnOldServerWithoutTheRouteSaysWhichPartIsMissing`, `testAServerThatCannotBeReachedIsNotABrokenConnection`: what the athlete reads when a call fails.
+
+### Training
+
+- `testTheRunningOfTheLastEightWeeks`: kilometres, climb and plan of each week, and the longest run of the last six. The same activity counts once.
 
 - `testPainSignalTriggersDeloadScoring`
   - Verifies a completed session with pain triggers a deload outcome.
@@ -42,9 +53,6 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testRunPaceTextFormatsSecondsPerKilometre`
   - Verifies pace formatting renders seconds per kilometre as `m:ss /km`.
 
-- `testRunTargetTextPrefersPaceThenHeartRateThenZone`
-  - Verifies the run target line prefers pace range, then heart-rate range, then zone, then the run kind.
-
 - `testRunTargetTextIgnoresEmptyRanges`
   - Confirms zero/empty target ranges fall through to the next target source.
 
@@ -62,33 +70,17 @@ This file is the durable human-readable test list for the lockin app. It records
   - Verifies the app explains the missing proxy `OPENAI_API_KEY` state.
   - Confirms the Coolify environment variable instruction is visible in the error message.
 
-- `testCoachClientDefaultsToHostedProxy`
-  - Verifies the default endpoint is `https://lockin.elevenfactor.com/generate-week-plan`.
+- `testTheAddressIsTheServerWhateverPathComesWithIt`: an old setting with a path in it still works; a server other than the hosted one is refused outside local development.
 
-- `testCoachClientNormalizesBareHostedProxyHost`
-  - Verifies entering `lockin.elevenfactor.com` still calls `/generate-week-plan`.
+- `testAPlanHasToFitTheChosenDays`, `testAPlanLeavesTodayAloneAndHasOneSessionADay`, `testAPlanOnlyHasWhatTheAppKnows`: what keeps a plan from the server out of the calendar. The training rules themselves are the server's.
 
-- `testCoachClientRejectsNonHostedProxyHosts`
-  - Verifies loopback, plain-HTTP, and other non-hosted proxy hosts are rejected instead of normalized.
+- `testTheWatchGetsThePlannedRunsAsTheyAreInTheApp`: title, day, distance, target and notes; without a target none is made up, and finished runs and strength stay out.
 
 - `testCoachPlanRequestEncodesSelectedModel`
   - Verifies the app sends the selected AI model ID and training days in coach-generation requests.
 
 - `testCoachModelCatalogFallsBackForEmptySelection`
   - Verifies empty model settings fall back to the app default model ID.
-
-- `testAcceptsAIPlanWithoutLocalMovementBalancePolicy`
-  - Verifies local validation no longer enforces movement-balance policy.
-  - Confirms coaching policy remains skill-owned.
-
-- `testRejectsAIPlanWithInvalidTechnicalShape`
-  - Verifies malformed schedules, logging fields, and exercise values are rejected.
-
-- `testRejectsStaticPlanAfterHardRatedSessionsThatDidMoreThanPlanned`
-  - Hard ratings (RPE 9, two above plan) on sessions where the athlete did clearly more than planned (38 push-ups against 10) do not hold progression back: a flat repeated prescription is still rejected.
-
-- `testAcceptsStaticPlanAfterHardRatedSessionsOnThePlannedWork`
-  - Ratings two above plan on exactly the planned work still hold progression back.
 
 - `testCoachRaceCountdownSaysHowLongAgoAPastRaceWas`
   - The Coach screen's race countdown says "Raced 14 days ago" (or "1 day ago") once the race has passed, "Race day" on race day, and weeks before it.
@@ -105,28 +97,11 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testRaceSignCountsDownUntilRaceDay`
   - Before the race the sign's eyebrow names race day and the countdown reads "Today" on race day, then days in the last two weeks and weeks before.
 
-- `testDidMoreThanPlannedNeedsAClearMarginAndNoShortfall`
-  - "Did more than planned" needs one logged goal metric at least 2 reps (5 s on a plank) or 10% above the session's highest non-test target of that exercise (light work included), and no metric below it; same rule as the proxy.
-
-- `testRejectsAIPlanForToday`
-  - Verifies AI generation cannot create a refreshed session for today.
-
-- `testRejectsAIPlanOutsideSelectedTrainingDays`
-  - Verifies AI generation honors selected future training days.
-
-- `testAcceptedAIPlanConvertsToVisibleWeeklyPlan`
-  - Verifies a balanced AI plan is accepted.
-  - Confirms AI `dayOffset` values become visible scheduled workout dates.
-  - Confirms AI-generated sessions are visibly labeled in summaries.
-
 - `testMakeCoachRequestWithRaceGoalFillsRunningRequest`
   - Verifies a saved race goal fills the running request (race date, distance, elevation, running days, long-run day, recent runs).
 
 - `testMakeCoachRequestWithoutRaceGoalLeavesRunningNil`
-  - Confirms the running request stays nil without a race goal, so the legacy strength-only route is used.
-
-- `testMakeCoachRequestCapsRecentRunsToMostRecentTwenty`
-  - Verifies recent runs sent to the coach are capped to the most recent twenty.
+  - Confirms the running request stays nil without a race goal, so the coach plans a strength week alone.
 
 - `testMakeCoachRequestOmitsLongRunDayOffsetOutsidePlannableRange`
   - Confirms a long-run day that cannot land in the plannable window is omitted instead of sent stale.
@@ -140,20 +115,8 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testMakeCoachRequestMapsRunFeelScoreToCoachSummaries`
   - Verifies run feel scores map to the coach-facing log summaries.
 
-- `testRunningWeekValidatorRejectsInvalidTechnicalShape`
-  - Verifies malformed running weeks (bad offsets, distances, targets) are rejected client-side.
-
-- `testRunningWeekValidatorRejectsRunsOutsideSelectedDays`
-  - Verifies runs scheduled outside the selected running days are rejected.
-
-- `testRunningWeekValidatorAcceptsValidWeekOnAllowedOffsets`
-  - Confirms a valid running week on allowed day offsets is accepted.
-
-- `testRunningWeekValidatorAcceptsValidWeekWithoutSelectedDays`
-  - Confirms validation passes without a running-day constraint.
-
 - `testCombinedWeekResponseDecodesProxyShape`
-  - Verifies the `POST /generate-week` combined running + strength response decodes.
+  - Verifies the week with runs and strength that `POST /plan/trigger` answers with decodes.
 
 - `testCoachChatResponseDecodesFractionalSecondDatesAndTheQuickAnswerFlag`
   - Verifies a `POST /coach-chat` answer decodes with a `toISOString()` date (`.123Z`, which plain `.iso8601` rejects on iOS 17) and without fractional seconds.
@@ -189,24 +152,6 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testAPlanThatDoesNotFitLeavesTheHalfYearAlone`
   - A skipped plan does not bring its half year either, the first time or later. Once its days are free again it comes in as a whole.
 
-- `testGarminPushWorkoutsBuildsSidecarPayloadFromPlannedRunningSessions`
-  - Verifies planned running sessions convert to the sidecar push payload (title, date, kind, distance, duration, target, notes).
-
-- `testGarminPushWorkoutsKeepsUnsetTargetEmptyForSidecar`
-  - Confirms runs without a target send an empty target instead of fabricated bounds.
-
-- `testGarminPushRequestEncodesSidecarContract`
-  - Verifies the push request JSON matches the sidecar contract exactly.
-
-- `testGarminPushResponseDecodesProxyShape`
-  - Verifies the `{results, error?}` push response decodes.
-
-- `testApplyGarminPushResultsStampsOnlyScheduledMatches`
-  - Confirms only scheduled push results stamp `garminWorkoutId`/push date onto their sessions.
-
-- `testGarminDeleteResponseDecodesProxyShape`
-  - Verifies the `{results, error?}` delete response decodes.
-
 - `testAPlanWithoutRunsIsSentToTheWatchToo`
   - A new plan without runs still goes to the proxy, which may know of workouts the app never got an id for.
 
@@ -232,10 +177,8 @@ This file is the durable human-readable test list for the lockin app. It records
   - Confirms completed history survives replacement.
   - Confirms old prescriptions/blocks for replaced planned sessions are deleted.
 
-- `testDeleteNonAIPlannedSessionsKeepsAIAndHistory`
-  - Verifies legacy rules-generated planned sessions are removed.
-  - Confirms AI planned sessions and completed history survive cleanup.
-  - Confirms blocks and prescriptions for removed planned sessions are deleted.
+- `testAStrengthWeekFromTheCoachIsSavedAsItWasPlanned`
+  - Verifies the days, focus, effort, sets and rests of a week from the coach, and the time the app fills in when the coach gave none.
 
 - `testOverduePlannedSessionsAreAutomaticallyMarkedMissed`
   - Verifies the missed sweep marks overdue planned strength sessions missed with the rank penalty.
@@ -246,9 +189,6 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testUnloggedRunningSessionGetsOneGraceDayBeforeMissed`
   - Confirms an unlogged run keeps one grace day for the overnight Garmin sync.
   - Confirms strength sessions are still missed at the start of the next day.
-
-- `testRunningSessionWithRunLogIsNeverAutoMissed`
-  - Confirms any Garmin run log — including legacy pending rows — shields the session from the missed sweep.
 
 - `testLegacyManualRunLogDoesNotBlockGarminSourceOfTruth`
   - Confirms legacy manual run rows do not satisfy completion, and do not block a later Garmin activity from completing the planned run.
@@ -292,12 +232,6 @@ This file is the durable human-readable test list for the lockin app. It records
 
 - `testPersistRunningWeekReturnsGarminWorkoutIdsOfDeletedPushedRuns`
   - Verifies replacing pushed runs returns their Garmin workout ids so the caller can delete them from the watch.
-
-- `testPersistRunningWeekWithoutReplacementReturnsNoStaleIds`
-  - Confirms persistence without replacement returns no stale Garmin ids.
-
-- `testDeleteNonAIPlannedSessionsKeepsAIRunningSessions`
-  - Confirms legacy cleanup keeps AI planned running sessions.
 
 - `testRunningDaysEmptySetRoundTripsThroughPersistence`
   - Verifies an empty running-day selection survives persistence.
@@ -379,6 +313,7 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testADayIsTimeTimesEffortComparedWithTheSixWeeksBefore`, `testRunningAndStrengthOfADayCountTogether`: the intensity of a day from 1 to 5, everything on it together.
 - `testAfterTrainingYourOwnRatingAndTimeCount`: the plan until it is done, then the athlete's own rating and the time they ran.
 - `testTheSameTrainingWeighsLessTheMoreYouHaveDone`: the fitter, the lower the score; what was missed or is older than six weeks does not count.
+- `testTheSixWeeksEndOnTheDayBefore`: day 42 before it still counts, day 43 and later training do not.
 - `testTheStepsSayWhatIsDoneAndWhatIsStillToCome`: done before open; a day that was missed altogether has the steps it would have had.
 - `testADayAlwaysHasAScoreWhenThereIsTraining`: also without a time in the plan or a rating.
 - `testTheScoreOfADayIsReadAloudWithIt`: "Easy Run, done. Intensity 3 of 5". On the screen only the steps under the day say it.
@@ -391,7 +326,8 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testTheHalfYearStaysWithThePlanItCameWith`: gone when the coach has none and after "Start a new plan", also on the same day.
 - `testTheHalfYearOnlyCountsForTheRaceItLeadsTo`: out of sight once the race is taken out, one day earlier or later, or over another distance.
 - `testARaceHasOneDayOnATrip`: one flag in the calendar, on the day that was chosen at home, and the countdown goes to that day.
-- `testATripToAnotherTimeZoneKeepsTheHalfYear`, `testTheCoachHearsTheDayThePlanStartedOnAlsoFromAnotherTimeZone`, `testTheCoachHearsTheRaceDayThatWasChosenAtHome`: the race day is read in the time zone it was written in, and the coach hears that day too; the first day of the plan, and the training weeks with it, stay where they are.
+- `testATripToAnotherTimeZoneKeepsTheRaceDayAndTheHalfYear`, `testTheCoachHearsTheDayThePlanStartedOnAlsoFromAnotherTimeZone`, `testTheCoachHearsTheRaceDayThatWasChosenAtHome`: the race is on the day that was chosen, whatever the time zone, and the coach hears that day too; the first day of the plan, and the training weeks with it, stay where they are.
+- `testARaceFromBeforeGetsItsDayWhenTheAppOpens`: a race that was saved as a moment gets its day once.
 - `testTheSketchOnlyFillsDaysTheCoachHasYetToPlan`: never over the exact plan or a real session, not in the list and not in a total.
 - `testAWeekOfTheCalendarFindsItsTrainingWeek`: training weeks start on Monday, also where the calendar starts on Sunday.
 - `testADayShowsTheTrainingWeekItIsIn`: a tapped Sunday belongs to the week it ends, whatever day the rows start on.
@@ -406,7 +342,7 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testKilometresAreRoundedLikeTheCoachDoes`: 5.25 km is 5.3 everywhere in the app.
 - `testTheAmountsAreWrittenTheWayTheyAreTrained`, `testWhatIsKnownAboutTheChosenWeek`: ranges, the scale of a chart, and the line about the chosen week.
 - `testAWeekThatIsPlannedToItsEndSaysHowMuchThePlanHas`: the kilometres of the exact plan next to the range of the half year.
-- `testAnExpectedResultSaysWhereTheAthleteIsNow`, `testTheStartOfAnExpectedResultIsTheBestOfThisPlan`: a range for one set with now and the goal, or "After a test".
+- `testAnExpectedResultSaysWhereTheAthleteIsNow`, `testAnExpectedResultStartsAtWhatTheAthleteCanDoNow`: a range for one set with now and the goal, or "After a test".
 - `testAPartOfTheHalfYearSaysWhatComesFirst`: the title and the state of every part, with what comes first when that is not running, also with words of a later coach.
 - `testAWeekTheCoachHasYetToPlanIsASketch`, `testAWeekIsASketchFromItsFirstDayWithoutAPlan`: the card of a week in a month to come, and what VoiceOver says of its days.
 - `testARaceInAWeekAheadSaysItsDayWhenThatIsKnown`: its name with its day, and no empty line without one.
@@ -415,13 +351,8 @@ This file is the durable human-readable test list for the lockin app. It records
 
 ### Journey
 
-- `testZeroBaselineThreeWeekJourneyWithMissesAndCompletedDaysUpdatesRewards`
-  - Creates a zero-baseline `ZeroPlan` profile.
-  - Sets custom goals 3 weeks in advance.
-  - Generates 3 weeks of sessions.
-  - Marks some days missed and fills in the remaining days as completed.
-  - Verifies no planned sessions remain.
-  - Verifies missed/completed counts, performance logs, penalty points, streak, and consistency.
+- `testThreeWeeksWithMissesAndFinishedDaysAddUpToTheScore`
+  - Three missed sessions, then nine finished ones through the same steps as in the app: status, logs, penalty points, streak and consistency.
 
 ### New Plan
 
@@ -440,20 +371,13 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testPlanBlockStartReadsAsCreationDateUntilANewPlanStarts`
   - Profiles from before new plans existed read `planBlockStartedAt` as `createdAt`.
 
-- `testCurrentNumbersAreTheBaselineRaisedByTheBestSetSinceTheBlockStart`
-  - Current numbers are the coach's current level: the profile baseline, raised by the best set logged since the plan block start (the best, not the latest; older than four weeks still counts); nothing logged keeps the baseline.
-
-- `testEasySessionsBelowTheBaselineNeverLowerTheCurrentNumbers`
-  - Easy or taper sessions logged below the baseline never lower the current numbers; only a retest does.
-
-- `testCurrentNumbersIgnoreLogsFromBeforeThePlanBlockStart`
-  - After a new plan with a lower retest, higher sets logged before the block start no longer count.
-
-- `testCurrentNumbersCountOnlyTheLastThreeMonthsOfLogs`
-  - A block that started long ago counts only the last three months of logs, the same logs the coach gets.
-
 - `testPlanInputsPrefillFromProfileAndRaceGoal`
   - The new-plan form starts from the profile, race goal and current numbers.
+
+- `testATimedFiveKFromBeforeGetsItsTimeWhenTheAppOpens`
+  - A time that an earlier version kept on the race goal only goes to the run of that day; an estimate does not.
+- `testEveryTimedFiveKStaysWithItsRunAndGoesToTheCoach`
+  - Every timed 5K keeps its time with its run and goes to the coach, however long ago; the goal has the latest one.
 
 - `testCoachRequestSendsPlanBlockStartAsLocalMidnight`
   - `planBlockStartedAt` is encoded as the ISO date of the block start's local midnight; legacy profiles send their creation day.
@@ -510,6 +434,9 @@ This file is the durable human-readable test list for the lockin app. It records
   - Completes onboarding.
   - Tests the Progress overview: streak, best, missed trainings, and embedded lift rings.
 
+- `testProgressKeepsTheTestResults`
+  - With months of training after them, Progress still shows the timed 5K and the strength tests with their days, and the level that came out of them.
+
 - `testCoachReadAndAdvancedControlsAfterOnboarding`
   - Completes onboarding.
   - Tests the passive Coach read surface and the Advanced disclosure with model and proxy status controls.
@@ -521,7 +448,7 @@ This file is the durable human-readable test list for the lockin app. It records
 - `testStartNewPlanKeepsHistoryAndClearsTheOpenPlan`
   - Launches with the seeded two-week activity fixture and opens Profile > Start a new plan.
   - Verifies the form is pre-filled (race name, kept current numbers 8 / 28 / 1:35), picks a session length and confirms.
-  - Planning takes the offline path (UI tests never call the proxy) and shows "Waiting for the coach".
+  - With no coach to reach, planning shows "Waiting for the coach".
   - Verifies Calendar keeps history with nothing planned, Coach shows "Coach read needed" instead of the old read, and Progress keeps its data.
 
 - `testTwoWeekSeedPreviewDataSurfaces`

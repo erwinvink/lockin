@@ -137,19 +137,12 @@ struct ExpectedResult: Equatable {
     /// Nobody measured `now` yet.
     var isEstimate = false
 
-    /// The race first, then the three exercises with their best since the plan started.
-    static func all(_ expected: SeasonOutline.Expectations, profile: UserProfile, race: RaceGoal?, logs: [PerformanceLog], calendar: Calendar = .current) -> [Self] {
-        let logs = logs.filter { $0.completedAt >= calendar.startOfDay(for: profile.planBlockStartedAt) }
-        func best(_ baseline: Int, _ value: KeyPath<PerformanceLog, Int>, _ isLogged: KeyPath<PerformanceLog, Bool>) -> Int {
-            logs.filter { $0[keyPath: isLogged] }.map { $0[keyPath: value] }.reduce(baseline, max)
-        }
+    /// The race first, then the three exercises.
+    static func all(_ expected: SeasonOutline.Expectations, profile: UserProfile, now: StrengthNumbers, race: RaceGoal?) -> [Self] {
         var results = [
-            Self(title: "Push-ups", unit: "in one set", now: best(profile.baselinePushUps, \.pushUps, \.loggedPushUps), goal: profile.goalPushUps, expected: expected.pushUps),
-            Self(title: "Pull-ups", unit: "in one set", now: best(profile.baselinePullUps, \.pullUps, \.loggedPullUps), goal: profile.goalPullUps, expected: expected.pullUps),
-            Self(
-                title: "Plank", unit: "in one hold", now: best(profile.baselinePlankSeconds, \.plankSeconds, \.loggedPlankSeconds),
-                goal: profile.goalPlankSeconds, expected: expected.plankSeconds, isTime: true
-            )
+            Self(title: "Push-ups", unit: "in one set", now: now.pushUps, goal: profile.goalPushUps, expected: expected.pushUps),
+            Self(title: "Pull-ups", unit: "in one set", now: now.pullUps, goal: profile.goalPullUps, expected: expected.pullUps),
+            Self(title: "Plank", unit: "in one hold", now: now.plankSeconds, goal: profile.goalPlankSeconds, expected: expected.plankSeconds, isTime: true)
         ]
         if let race, race.currentSeconds > 0 {
             let km = race.distanceKm

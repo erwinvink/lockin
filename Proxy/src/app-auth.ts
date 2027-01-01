@@ -13,14 +13,12 @@ export function appTokenFromEnv(env: NodeJS.ProcessEnv): string | undefined {
 
 /**
  * When an app token is configured, every request except GET /health must
- * carry it in X-Lockin-App-Token. CORS preflights (OPTIONS) can't carry
- * custom headers and serve no data, so they pass.
+ * carry it in X-Lockin-App-Token.
  */
 export function isAuthorizedAppRequest(req: AppRequest, expectedToken: string | undefined): boolean {
   if (!expectedToken) return true;
   const path = (req.url ?? "/").split("?")[0];
   if (req.method === "GET" && path === "/health") return true;
-  if (req.method === "OPTIONS") return true;
 
   const provided = req.headers[APP_TOKEN_HEADER];
   if (typeof provided !== "string" || provided.length === 0) return false;

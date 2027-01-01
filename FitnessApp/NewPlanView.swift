@@ -10,8 +10,12 @@ struct NewPlanDraft: Identifiable {
 
     @MainActor
     static func make(profile: UserProfile, raceGoal: RaceGoal?, in modelContext: ModelContext) -> NewPlanDraft {
-        let logs = (try? modelContext.fetch(FetchDescriptor<PerformanceLog>())) ?? []
-        let current = currentStrengthNumbers(profile: profile, logs: logs)
+        let current = StrengthLevel(
+            profile: profile,
+            logs: (try? modelContext.fetch(FetchDescriptor())) ?? [],
+            sessions: (try? modelContext.fetch(FetchDescriptor())) ?? [],
+            prescriptions: (try? modelContext.fetch(FetchDescriptor())) ?? []
+        ).now
         return NewPlanDraft(inputs: PlanInputs(profile: profile, raceGoal: raceGoal, current: current), current: current)
     }
 }

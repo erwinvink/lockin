@@ -8,7 +8,7 @@ import { createInterface } from "node:readline";
 import test, { type TestContext } from "node:test";
 import { syntheticWeek } from "./paid-test";
 
-const entry = ["--experimental-sqlite", "--import", require.resolve("tsx"), resolve("src/server.ts")];
+const entry = ["--import", require.resolve("tsx"), resolve("src/server.ts")];
 
 // Start the real proxy in a disposable workspace. No inherited keys, sidecar,
 // user database, scheduler, telemetry or network access in the child process.
@@ -75,18 +75,19 @@ test("a simulation with --env-file, a key and telemetry disabled never reaches O
   const chat = await request("/coach-chat", { request: week, messages: [{ role: "user", text: "How is my training?" }] });
   assert.equal(chat.usedModel, false);
   assert.ok((await request("/coach-verdict", week)).headline);
-  assert.ok((await request("/generate-week-plan", { ...week, running: undefined })).sessions.length);
+  const strengthOnly = await request("/plan/trigger", { source: "manual", force: true, request: { ...week, running: undefined, userId: "strength-only" } });
+  assert.ok(strengthOnly.generatedPlan.strengthWeek.sessions.length);
   for (let i = 0; i < 3; i++) {
-    const plan = await request("/generate-week", week);
-    assert.ok(plan.strengthWeek.sessions.length);
-    assert.ok(plan.runningWeek.sessions.length);
-    assert.match(plan.summary, /Offline preview/);
+    const triggered = await request("/plan/trigger", {
+      source: "manual", force: true, request: { ...week, userId: "test-user" }
+    });
+    assert.equal(triggered.generated, true);
+    const { combinedWeek, seasonOutline } = triggered.generatedPlan;
+    assert.ok(combinedWeek.strengthWeek.sessions.length);
+    assert.ok(combinedWeek.runningWeek.sessions.length);
+    assert.match(combinedWeek.summary, /Offline preview/);
+    assert.equal(seasonOutline, undefined, "an app that does not send the start of its plan has no half year");
   }
-  const triggered = await request("/plan/trigger", {
-    source: "manual", force: true, request: { ...week, userId: "test-user" }
-  });
-  assert.equal(triggered.generated, true);
-  assert.equal(triggered.generatedPlan.seasonOutline, undefined, "an app that does not send the start of its plan has no half year");
 
   // With the start of the plan the half-year outline comes with the week, and stays the same with the next plan.
   const planned = { source: "manual", force: true, request: { ...week, userId: "season-user", planBlockStartedAt: week.weekStart } };
@@ -101,8 +102,11 @@ test("a simulation with --env-file, a key and telemetry disabled never reaches O
   assert.ok(again.sketch.every((day: { date: string }) => day.date >= afterSixDays));
   const status = await request("/plan/status?userId=season-user");
   assert.deepEqual(status.generatedPlan.seasonOutline, season);
-  for (const route of ["sync-plan", "retry-sync", "push-workouts", "delete-workouts"]) {
+  for (const route of ["sync-plan", "retry-sync"]) {
     await request("/garmin/" + route, { userId: "test-user" }, 403);
+  }
+  for (const mistake of [{ source: "later" }, { request: undefined }, { request: { ...week, userId: " " } }, { request: { ...week, goals: {}, userId: "test-user" } }]) {
+    await request("/plan/trigger", { source: "manual", request: { ...week, userId: "test-user" }, ...mistake }, 400);
   }
   assert.ok(existsSync(join(dir, ".data/mock-auto-plan-state.json")));
   for (const file of ["outbound", ".data/auto-plan-state.json", ".data/openai-usage.jsonl"]) {
@@ -116,6 +120,10 @@ test("the deployment path still uses the upstream transport and records failure"
   await request("/models");
   await request("/plan/trigger", {}, 403, { "X-Lockin-Require-Mock": "1" });
   await request("/coach-verdict", syntheticWeek(), 403);
+  // A week is only made by /plan/trigger, only the sync changes the watch, and the training is stored on the phone.
+  for (const route of ["/generate-week", "/generate-week-plan", "/garmin/push-workouts", "/garmin/delete-workouts", "/v1/auth/register"]) {
+    await request(route, syntheticWeek(), 404);
+  }
   const routes = readFileSync(join(dir, "outbound"), "utf8").trim().split("\n");
   assert.deepEqual(routes.map(url => new URL(url).pathname), ["/v1/models", "/v1/responses"]);
   const usage = () => readFileSync(join(dir, ".data/openai-usage.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line));
@@ -235,6 +243,45 @@ test("a plan says which plan block it was made for", { timeout: 15000 }, async t
     const made = await request("/plan/trigger", { source: "manual", force: true, request: { ...week, userId, planBlockId: "block-7" } });
     assert.equal(made.generatedPlan.planBlockId, "block-7");
     assert.equal((await request(`/plan/status?userId=${userId}`)).generatedPlan.planBlockId, "block-7");
+  }
+});
+
+/** How many weeks (objects with sessions) there are anywhere in an answer. */
+const weeksIn = (value: unknown): number => value && typeof value === "object"
+  ? Object.values(value).reduce((count, part) => count + weeksIn(part), "sessions" in value ? 1 : 0)
+  : 0;
+
+test("a plan comes back with each week once, and the status says the same", { timeout: 15000 }, async t => {
+  const { request } = await startProxy(t, false);
+  const { running, ...strength } = syntheticWeek();
+  for (const [userId, week, weeks] of [["runs", { ...strength, running }, 2], ["strength-only", strength, 1]] as const) {
+    for (const source of ["manual", "app_active"]) {
+      const { action, generated, message, ...answer } = await request("/plan/trigger", { source, request: { ...week, userId } });
+      const { message: statusMessage, ...status } = await request(`/plan/status?userId=${userId}`);
+      assert.deepEqual([action, generated], source === "manual" ? ["generate", true] : ["queue", false]);
+      assert.ok(message && statusMessage);
+      assert.deepEqual(answer, status);
+      assert.equal(weeksIn(answer), weeks, userId);
+    }
+  }
+});
+
+test("the next plan builds on the one the server made before", { timeout: 15000 }, async t => {
+  const plan = { source: "manual", request: { ...syntheticWeek(), userId: "test-user" } };
+  const offline = await startProxy(t, false);
+  const { runningWeek, strengthWeek } = (await offline.request("/plan/trigger", plan)).generatedPlan.combinedWeek;
+  const { dir, request } = await startProxy(t, true, `(format) => (${JSON.stringify({ running_week_plan: runningWeek, weekly_training_plan: strengthWeek })})[format.name]`);
+  await request("/plan/trigger", plan);
+  await request("/plan/trigger", plan);
+
+  const earlierPlans = readFileSync(join(dir, "asked"), "utf8").trim().split("\n").map(line => JSON.parse(JSON.parse(line).input[1].content).coachContext.currentPlan);
+  assert.equal(earlierPlans.length, 4);
+  assert.deepEqual(earlierPlans.slice(0, 2), [undefined, undefined]);
+  const days = (sessions: { dayOffset: number }[]) => sessions.map(session => session.dayOffset);
+  for (const earlier of earlierPlans.slice(2)) {
+    assert.equal(earlier.source, "auto_plan");
+    assert.deepEqual(days(earlier.runs), days(runningWeek.sessions));
+    assert.deepEqual(days(earlier.strengthSessions), days(strengthWeek.sessions));
   }
 });
 

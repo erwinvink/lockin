@@ -9,20 +9,23 @@
 /* Begin PBXBuildFile section */
 		AA0000000000000000000101 /* FitnessApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000201 /* FitnessApp.swift */; };
 		AA0000000000000000000102 /* AppModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000202 /* AppModels.swift */; };
-		AA0000000000000000000103 /* TrainingEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000203 /* TrainingEngine.swift */; };
+		AA00000000000000000001AF /* SessionScore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002AF /* SessionScore.swift */; };
 		AA0000000000000000000104 /* Persistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000204 /* Persistence.swift */; };
 		AA0000000000000000000105 /* CoachClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000205 /* CoachClient.swift */; };
+		AA00000000000000000001B0 /* LocalCoachClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002B0 /* LocalCoachClient.swift */; };
 		AA0000000000000000000106 /* NotificationScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000206 /* NotificationScheduler.swift */; };
 		AA0000000000000000000107 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000207 /* Theme.swift */; };
 		AA0000000000000000000108 /* RootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000208 /* RootView.swift */; };
 		AA0000000000000000000109 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000209 /* Assets.xcassets */; };
-		AA0000000000000000000110 /* TrainingEngineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000210 /* TrainingEngineTests.swift */; };
+		AA0000000000000000000110 /* TrainingTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000210 /* TrainingTests.swift */; };
 		AA0000000000000000000111 /* CoachValidationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000211 /* CoachValidationTests.swift */; };
 		AA0000000000000000000112 /* FitnessAppUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000212 /* FitnessAppUITests.swift */; };
 		AA0000000000000000000113 /* PersistenceResetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000214 /* PersistenceResetTests.swift */; };
 		AA00000000000000000001A2 /* NewPlanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A2 /* NewPlanTests.swift */; };
 		AA00000000000000000001A5 /* TrainingCalendarTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A5 /* TrainingCalendarTests.swift */; };
 		AA00000000000000000001AB /* SeasonPlanTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002AB /* SeasonPlanTests.swift */; };
+		AA00000000000000000001AD /* StrengthLevelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002AD /* StrengthLevelTests.swift */; };
+		AA00000000000000000001AE /* LocalCoachClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002AE /* LocalCoachClientTests.swift */; };
 		AA0000000000000000000114 /* AppShellView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000230 /* AppShellView.swift */; };
 		AA0000000000000000000115 /* LockinComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000231 /* LockinComponents.swift */; };
 		AA0000000000000000000116 /* TrainingPlanStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000232 /* TrainingPlanStore.swift */; };
@@ -40,6 +43,7 @@
 		AA00000000000000000001A6 /* MonthLandscape.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A6 /* MonthLandscape.swift */; };
 		AA00000000000000000001A8 /* OpeningView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A8 /* OpeningView.swift */; };
 		AA00000000000000000001A9 /* SeasonPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002A9 /* SeasonPlan.swift */; };
+		AA00000000000000000001AC /* StrengthLevel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002AC /* StrengthLevel.swift */; };
 		AA00000000000000000001AA /* SeasonView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002AA /* SeasonView.swift */; };
 		AA000000000000000000011F /* CoachChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA000000000000000000023B /* CoachChatView.swift */; };
 /* End PBXBuildFile section */
@@ -64,14 +68,15 @@
 /* Begin PBXFileReference section */
 		AA0000000000000000000201 /* FitnessApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitnessApp.swift; sourceTree = "<group>"; };
 		AA0000000000000000000202 /* AppModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModels.swift; sourceTree = "<group>"; };
-		AA0000000000000000000203 /* TrainingEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingEngine.swift; sourceTree = "<group>"; };
+		AA00000000000000000002AF /* SessionScore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionScore.swift; sourceTree = "<group>"; };
 		AA0000000000000000000204 /* Persistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Persistence.swift; sourceTree = "<group>"; };
 		AA0000000000000000000205 /* CoachClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachClient.swift; sourceTree = "<group>"; };
+		AA00000000000000000002B0 /* LocalCoachClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalCoachClient.swift; sourceTree = "<group>"; };
 		AA0000000000000000000206 /* NotificationScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationScheduler.swift; sourceTree = "<group>"; };
 		AA0000000000000000000207 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		AA0000000000000000000208 /* RootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RootView.swift; sourceTree = "<group>"; };
 		AA0000000000000000000209 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
-		AA0000000000000000000210 /* TrainingEngineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingEngineTests.swift; sourceTree = "<group>"; };
+		AA0000000000000000000210 /* TrainingTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingTests.swift; sourceTree = "<group>"; };
 		AA0000000000000000000211 /* CoachValidationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachValidationTests.swift; sourceTree = "<group>"; };
 		AA0000000000000000000212 /* FitnessAppUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitnessAppUITests.swift; sourceTree = "<group>"; };
 		AA0000000000000000000213 /* FitnessApp.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = FitnessApp.entitlements; sourceTree = "<group>"; };
@@ -79,6 +84,8 @@
 		AA00000000000000000002A2 /* NewPlanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NewPlanTests.swift; sourceTree = "<group>"; };
 		AA00000000000000000002A5 /* TrainingCalendarTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrainingCalendarTests.swift; sourceTree = "<group>"; };
 		AA00000000000000000002AB /* SeasonPlanTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeasonPlanTests.swift; sourceTree = "<group>"; };
+		AA00000000000000000002AD /* StrengthLevelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrengthLevelTests.swift; sourceTree = "<group>"; };
+		AA00000000000000000002AE /* LocalCoachClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalCoachClientTests.swift; sourceTree = "<group>"; };
 		AA0000000000000000000221 /* FitnessApp.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = FitnessApp.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000222 /* FitnessAppTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FitnessAppTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		AA0000000000000000000223 /* FitnessAppUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FitnessAppUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -99,6 +106,7 @@
 		AA00000000000000000002A6 /* MonthLandscape.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MonthLandscape.swift; sourceTree = "<group>"; };
 		AA00000000000000000002A8 /* OpeningView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OpeningView.swift; sourceTree = "<group>"; };
 		AA00000000000000000002A9 /* SeasonPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeasonPlan.swift; sourceTree = "<group>"; };
+		AA00000000000000000002AC /* StrengthLevel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StrengthLevel.swift; sourceTree = "<group>"; };
 		AA00000000000000000002AA /* SeasonView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeasonView.swift; sourceTree = "<group>"; };
 		AA000000000000000000023B /* CoachChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachChatView.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -143,9 +151,10 @@
 			children = (
 				AA0000000000000000000201 /* FitnessApp.swift */,
 				AA0000000000000000000202 /* AppModels.swift */,
-				AA0000000000000000000203 /* TrainingEngine.swift */,
+				AA00000000000000000002AF /* SessionScore.swift */,
 				AA0000000000000000000204 /* Persistence.swift */,
 				AA0000000000000000000205 /* CoachClient.swift */,
+				AA00000000000000000002B0 /* LocalCoachClient.swift */,
 				AA0000000000000000000206 /* NotificationScheduler.swift */,
 				AA0000000000000000000207 /* Theme.swift */,
 				AA0000000000000000000208 /* RootView.swift */,
@@ -167,6 +176,7 @@
 				AA00000000000000000002A6 /* MonthLandscape.swift */,
 				AA00000000000000000002A8 /* OpeningView.swift */,
 				AA00000000000000000002A9 /* SeasonPlan.swift */,
+				AA00000000000000000002AC /* StrengthLevel.swift */,
 				AA00000000000000000002AA /* SeasonView.swift */,
 				AA0000000000000000000209 /* Assets.xcassets */,
 				AA0000000000000000000213 /* FitnessApp.entitlements */,
@@ -177,10 +187,12 @@
 		AA0000000000000000000602 /* FitnessAppTests */ = {
 			isa = PBXGroup;
 			children = (
-				AA0000000000000000000210 /* TrainingEngineTests.swift */,
+				AA0000000000000000000210 /* TrainingTests.swift */,
 				AA00000000000000000002A2 /* NewPlanTests.swift */,
 				AA00000000000000000002A5 /* TrainingCalendarTests.swift */,
 				AA00000000000000000002AB /* SeasonPlanTests.swift */,
+				AA00000000000000000002AD /* StrengthLevelTests.swift */,
+				AA00000000000000000002AE /* LocalCoachClientTests.swift */,
 				AA0000000000000000000211 /* CoachValidationTests.swift */,
 				AA0000000000000000000214 /* PersistenceResetTests.swift */,
 			);
@@ -336,9 +348,10 @@
 			files = (
 				AA0000000000000000000101 /* FitnessApp.swift in Sources */,
 				AA0000000000000000000102 /* AppModels.swift in Sources */,
-				AA0000000000000000000103 /* TrainingEngine.swift in Sources */,
+				AA00000000000000000001AF /* SessionScore.swift in Sources */,
 				AA0000000000000000000104 /* Persistence.swift in Sources */,
 				AA0000000000000000000105 /* CoachClient.swift in Sources */,
+				AA00000000000000000001B0 /* LocalCoachClient.swift in Sources */,
 				AA0000000000000000000106 /* NotificationScheduler.swift in Sources */,
 				AA0000000000000000000107 /* Theme.swift in Sources */,
 				AA0000000000000000000108 /* RootView.swift in Sources */,
@@ -360,6 +373,7 @@
 				AA00000000000000000001A6 /* MonthLandscape.swift in Sources */,
 				AA00000000000000000001A8 /* OpeningView.swift in Sources */,
 				AA00000000000000000001A9 /* SeasonPlan.swift in Sources */,
+				AA00000000000000000001AC /* StrengthLevel.swift in Sources */,
 				AA00000000000000000001AA /* SeasonView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -368,10 +382,12 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				AA0000000000000000000110 /* TrainingEngineTests.swift in Sources */,
+				AA0000000000000000000110 /* TrainingTests.swift in Sources */,
 				AA00000000000000000001A2 /* NewPlanTests.swift in Sources */,
 				AA00000000000000000001A5 /* TrainingCalendarTests.swift in Sources */,
 				AA00000000000000000001AB /* SeasonPlanTests.swift in Sources */,
+				AA00000000000000000001AD /* StrengthLevelTests.swift in Sources */,
+				AA00000000000000000001AE /* LocalCoachClientTests.swift in Sources */,
 				AA0000000000000000000111 /* CoachValidationTests.swift in Sources */,
 				AA0000000000000000000113 /* PersistenceResetTests.swift in Sources */,
 			);

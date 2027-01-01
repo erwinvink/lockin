@@ -89,7 +89,6 @@ struct AppShellView: View {
     @Environment(\.currentDay) private var today
     @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \WorkoutSession.scheduledDate) private var sessions: [WorkoutSession]
-    @Query(sort: \PerformanceLog.completedAt, order: .reverse) private var logs: [PerformanceLog]
     @Query private var ranks: [RankState]
     // Configuration, not state: fixed per build flavor (see LocalCoachClient).
     private let coachEndpoint = LocalCoachClient.defaultEndpointString
@@ -134,6 +133,8 @@ struct AppShellView: View {
         .environment(\.openTab) { selectedTab = $0 }
         .onAppear {
             ensureCurrentUserProfile(profile, in: modelContext)
+            keepRaceDay(in: modelContext)
+            keepFiveKTime(in: modelContext)
             refreshTrainingPlanState()
         }
         .onChange(of: scenePhase) { _, newPhase in
@@ -158,12 +159,10 @@ struct AppShellView: View {
     }
 
     private func refreshTrainingPlanState() {
-        let retainedSessions = sessions.filter { $0.status != .planned || $0.summary.hasPrefix("AI:") }
-        _ = try? deleteNonAIPlannedSessions(from: sessions, in: modelContext)
         let runLogs = (try? modelContext.fetch(FetchDescriptor<RunLog>())) ?? []
         do {
             let reconciliation = try reconcileAttachedGarminRunLogs(
-                sessions: retainedSessions,
+                sessions: sessions,
                 runLogs: runLogs,
                 ranks: ranks,
                 in: modelContext
@@ -175,10 +174,8 @@ struct AppShellView: View {
             modelContext.rollback()
         }
         _ = try? markOverduePlannedSessionsMissed(
-            from: retainedSessions,
+            from: sessions,
             runLogs: runLogs,
-            logs: logs,
-            profile: profile,
             ranks: ranks,
             in: modelContext
         )

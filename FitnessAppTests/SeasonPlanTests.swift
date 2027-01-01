@@ -22,7 +22,7 @@ final class SeasonPlanTests: XCTestCase {
     func testTheAppReadsTheHalfYearOfTheProxy() throws {
         let plan = try JSONDecoder.coachDecoder.decode(AutoPlanGeneratedPlan.self, from: Data(Self.generatedPlan(season: Self.season).utf8))
         let outline = try XCTUnwrap(plan.seasonOutline)
-        XCTAssertEqual(outline.basis, .init(timeZone: "Europe/Amsterdam", planStartedOn: "2026-12-24", race: .init(day: "2028-12-24", distanceKm: 5)))
+        XCTAssertEqual(outline.basis, .init(planStartedOn: "2026-12-24", race: .init(day: "2028-12-24", distanceKm: 5)))
         XCTAssertEqual(outline.weeks.map(\.monday), ["2026-12-28", "2027-01-11", "2027-02-15"])
         XCTAssertEqual(outline.weeks[0].km, SeasonOutline.Amount(low: 16, high: 18))
         XCTAssertEqual(outline.weeks[0].longestRunKm, 7.5)
@@ -73,46 +73,60 @@ final class SeasonPlanTests: XCTestCase {
     func testTheHalfYearOnlyCountsForTheRaceItLeadsTo() {
         let profile = makeProfile()
         var outline = outline()
-        outline.basis.timeZone = "Europe/Amsterdam"
         outline.basis.race = .init(day: "2028-12-23", distanceKm: 5)
         profile.season = SeasonPlan(outline: outline, sketch: [])
         func counts(_ race: RaceGoal?) -> Bool { profile.season(for: race, calendar: calendar) != nil }
-        let race = RaceGoal(raceDate: date(2028, 12, 23, hour: 15), distanceKm: 5, goalSeconds: 1_050)
+        let race = RaceGoal(raceDate: date(2028, 12, 23, hour: 15), distanceKm: 5, goalSeconds: 1_050, calendar: calendar)
         XCTAssertTrue(counts(race))
         race.goalSeconds = 1_000
         XCTAssertTrue(counts(race), "Another time over the same distance keeps the weeks")
-        race.raceDate = date(2028, 12, 24, hour: 1)
+        race.setDay(date(2028, 12, 24, hour: 1), calendar: calendar)
         XCTAssertFalse(counts(race), "One day later is another race day")
-        race.raceDate = date(2028, 12, 22, hour: 23)
+        race.setDay(date(2028, 12, 22, hour: 23), calendar: calendar)
         XCTAssertFalse(counts(race))
-        race.raceDate = date(2027, 5, 15)
+        race.setDay(date(2027, 5, 15), calendar: calendar)
         XCTAssertFalse(counts(race))
-        race.raceDate = date(2028, 12, 23)
+        race.setDay(date(2028, 12, 23), calendar: calendar)
         race.distanceKm = 10
         XCTAssertFalse(counts(race))
         XCTAssertFalse(counts(nil))
     }
 
-    /// Far to the east the race day that was chosen at home is already the next day.
-    func testATripToAnotherTimeZoneKeepsTheHalfYear() {
+    /// Far to the east the moment that was picked at home is already the next day, and far to the west still the
+    /// day before. The race stays on the day that was chosen, and so does the half year, also after the coach
+    /// went over it on the trip.
+    func testATripToAnotherTimeZoneKeepsTheRaceDayAndTheHalfYear() {
         let profile = makeProfile()
         var outline = outline()
-        outline.basis.timeZone = "Europe/Amsterdam"
         outline.basis.race = .init(day: "2028-12-23", distanceKm: 5)
         profile.season = SeasonPlan(outline: outline, sketch: [])
-        let race = RaceGoal(raceDate: date(2028, 12, 23, hour: 18), distanceKm: 5)
-        calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
-        XCTAssertNotNil(profile.season(for: race, calendar: calendar))
-        // The coach went over it there, and read the day as it is there.
-        outline.basis.timeZone = "Asia/Tokyo"
-        outline.basis.race?.day = "2028-12-24"
-        profile.season = SeasonPlan(outline: outline, sketch: [])
-        XCTAssertNotNil(profile.season(for: race, calendar: calendar))
+        for hour in [1, 18] {
+            calendar.timeZone = TimeZone(identifier: "Europe/Amsterdam")!
+            let race = RaceGoal(raceDate: date(2028, 12, 23, hour: hour), distanceKm: 5, calendar: calendar)
+            for zone in ["Europe/Amsterdam", "Asia/Tokyo", "Pacific/Honolulu"] {
+                calendar.timeZone = TimeZone(identifier: zone)!
+                XCTAssertEqual(race.day(calendar: calendar), date(2028, 12, 23), "\(zone), picked at \(hour)")
+                XCTAssertNotNil(profile.season(for: race, calendar: calendar), "\(zone), picked at \(hour)")
+            }
+        }
+    }
+
+    /// Until this version the app only kept the moment.
+    func testARaceFromBeforeGetsItsDayWhenTheAppOpens() throws {
+        let container = try ModelContainerFactory.make(inMemory: true)
+        let evening = try XCTUnwrap(Calendar.current.day("2027-05-15")).addingTimeInterval(20 * 3_600)
+        let race = RaceGoal(raceDate: evening, distanceKm: 5)
+        race.chosenDay = ""
+        container.mainContext.insert(race)
+        XCTAssertEqual(race.day(), Calendar.current.day("2027-05-15"))
+        keepRaceDay(in: container.mainContext)
+        XCTAssertEqual(race.chosenDay, "2027-05-15")
+        XCTAssertFalse(container.mainContext.hasChanges)
     }
 
     /// The sketch has the day that was chosen at home, so the calendar has one race day and not two.
     func testARaceHasOneDayOnATrip() {
-        let race = RaceGoal(name: "Trail", raceDate: date(2027, 2, 6, hour: 18), distanceKm: 50)
+        let race = RaceGoal(name: "Trail", raceDate: date(2027, 2, 6, hour: 18), distanceKm: 50, calendar: calendar)
         var outline = outline()
         outline.basis.race = .init(day: "2027-02-06", distanceKm: 50)
         calendar.timeZone = TimeZone(identifier: "Asia/Tokyo")!
@@ -148,16 +162,9 @@ final class SeasonPlanTests: XCTestCase {
         // Chosen in Tokyo for the 6th, early in the morning. In Europe that moment is still the 5th.
         var home = Calendar(identifier: .gregorian)
         home.timeZone = try XCTUnwrap(TimeZone(identifier: "Asia/Tokyo"))
-        let race = RaceGoal(name: "Trail", raceDate: try XCTUnwrap(home.day("2027-02-06")).addingTimeInterval(2 * 3_600), distanceKm: 50)
-        func sentDay() -> Date? {
-            makeCoachRequest(profile: profile, modelID: CoachModelCatalog.defaultModelID, logs: [], sessions: [], raceGoal: race).running?.raceGoal.raceDate
-        }
-        XCTAssertEqual(sentDay(), Calendar.current.startOfDay(for: race.raceDate), "Without a half year only the moment is known")
-        var outline = outline()
-        outline.basis.timeZone = "Asia/Tokyo"
-        outline.basis.race = .init(day: "2027-02-06", distanceKm: 50)
-        profile.season = SeasonPlan(outline: outline, sketch: [])
-        XCTAssertEqual(sentDay(), Calendar.current.day("2027-02-06"))
+        let race = RaceGoal(name: "Trail", raceDate: try XCTUnwrap(home.day("2027-02-06")).addingTimeInterval(2 * 3_600), distanceKm: 50, calendar: home)
+        let request = makeCoachRequest(profile: profile, modelID: CoachModelCatalog.defaultModelID, logs: [], sessions: [], raceGoal: race)
+        XCTAssertEqual(request.running?.raceGoal.raceDate, Calendar.current.day("2027-02-06"))
     }
 
     // MARK: On the calendar
@@ -218,7 +225,7 @@ final class SeasonPlanTests: XCTestCase {
             plannedDistanceKm: 8
         )
         let core = WorkoutSession(scheduledDate: date(2027, 1, 2, hour: 7), title: "Core", weekIndex: 0, focus: .core, summary: "")
-        let training = make([test, core], race: RaceGoal(name: "Trail", raceDate: date(2027, 2, 6, hour: 9), distanceKm: 50), sketch: [
+        let training = make([test, core], race: RaceGoal(name: "Trail", raceDate: date(2027, 2, 6, hour: 9), distanceKm: 50, calendar: calendar), sketch: [
             sketch("2027-01-12", run: "easy", strength: true), sketch("2027-01-16", run: "timed_5k", strength: true), sketch("2027-01-17", strength: true),
             sketch("2027-02-06", run: "race")
         ])
@@ -232,10 +239,10 @@ final class SeasonPlanTests: XCTestCase {
     }
 
     func testTheMonthsGoOnToTheEndOfTheHalfYear() {
-        let race = RaceGoal(name: "Trail 50", raceDate: date(2027, 2, 20, hour: 9), distanceKm: 50)
+        let race = RaceGoal(name: "Trail 50", raceDate: date(2027, 2, 20, hour: 9), distanceKm: 50, calendar: calendar)
         XCTAssertEqual(make(race: race).months.last, date(2027, 3, 1), "The weeks after the race are in it as well")
         XCTAssertEqual(make(race: race, season: false).months.last, date(2027, 2, 1))
-        race.raceDate = date(2027, 5, 15, hour: 9)
+        race.setDay(date(2027, 5, 15, hour: 9), calendar: calendar)
         XCTAssertEqual(make(race: race).months.last, date(2027, 5, 1))
     }
 
@@ -276,7 +283,7 @@ final class SeasonPlanTests: XCTestCase {
     }
 
     func testAMonthOpensWithWhatThereIsToExpect() {
-        let race = RaceGoal(name: "Trail 50", raceDate: date(2027, 5, 15, hour: 9), distanceKm: 50)
+        let race = RaceGoal(name: "Trail 50", raceDate: date(2027, 5, 15, hour: 9), distanceKm: 50, calendar: calendar)
         let training = make(race: race)
         func first(_ year: Int, _ month: Int) -> Date? { training.firstChoice(ofMonth: date(year, month, 1)) }
         XCTAssertEqual(first(2026, 12), today)
@@ -289,7 +296,7 @@ final class SeasonPlanTests: XCTestCase {
     }
 
     func testTheCountdownComesFromTheHalfYear() {
-        let goal = RaceGoal(name: "5K", raceDate: date(2028, 12, 23), distanceKm: 5, goalSeconds: 1_050, currentSeconds: 1_725)
+        let goal = RaceGoal(name: "5K", raceDate: date(2028, 12, 23), distanceKm: 5, goalSeconds: 1_050, currentSeconds: 1_725, calendar: calendar)
         func countdown(_ sessions: [WorkoutSession] = [], race: RaceGoal? = goal, season: Bool = true) -> String? {
             CalendarWords(training: make(sessions, race: race, season: season)).countdown
         }
@@ -311,9 +318,9 @@ final class SeasonPlanTests: XCTestCase {
         XCTAssertEqual(countdown([test]), "17 days to your next timed 5K")
 
         // Any other race has its own day.
-        let trail = RaceGoal(name: "Trail 50", raceDate: date(2027, 4, 11, hour: 9), distanceKm: 50)
+        let trail = RaceGoal(name: "Trail 50", raceDate: date(2027, 4, 11, hour: 9), distanceKm: 50, calendar: calendar)
         XCTAssertEqual(countdown(race: trail, season: false), "102 days to Trail 50")
-        trail.raceDate = date(2026, 12, 1)
+        trail.setDay(date(2026, 12, 1), calendar: calendar)
         XCTAssertNil(countdown(race: trail), "It is behind you")
         XCTAssertNil(countdown(race: nil))
     }
@@ -464,17 +471,10 @@ final class SeasonPlanTests: XCTestCase {
         XCTAssertEqual(guess.caption, "now about 28:45, goal 17:30")
     }
 
-    func testTheStartOfAnExpectedResultIsTheBestOfThisPlan() {
-        func log(_ day: Date, pushUps: Int, pullUps: Int? = nil) -> PerformanceLog {
-            PerformanceLog(
-                sessionId: UUID(), completedAt: day, pullUps: pullUps ?? 0, pushUps: pushUps, plankSeconds: 0, loggedPullUps: pullUps != nil, loggedPushUps: true,
-                loggedPlankSeconds: false, rpe: 7, painLevel: 0, fatigueLevel: 5, notes: ""
-            )
-        }
-        let logs = [log(date(2026, 10, 1), pushUps: 60, pullUps: 12), log(date(2026, 12, 26), pushUps: 34), log(date(2026, 12, 29), pushUps: 18, pullUps: 3)]
-        let race = RaceGoal(name: "5K", raceDate: date(2028, 12, 23), distanceKm: 5, goalSeconds: 1_050, currentSeconds: 1_725)
+    func testAnExpectedResultStartsAtWhatTheAthleteCanDoNow() {
+        let race = RaceGoal(name: "5K", raceDate: date(2028, 12, 23), distanceKm: 5, goalSeconds: 1_050, currentSeconds: 1_725, calendar: calendar)
         func results(_ race: RaceGoal?) -> [ExpectedResult] {
-            ExpectedResult.all(outline().expectations, profile: makeProfile(), race: race, logs: logs, calendar: calendar)
+            ExpectedResult.all(outline().expectations, profile: makeProfile(), now: StrengthNumbers(pullUps: 5, pushUps: 34, plankSeconds: 60), race: race)
         }
         XCTAssertEqual(results(race).map(\.title), ["5K", "Push-ups", "Pull-ups", "Plank"])
         XCTAssertEqual(results(race).map(\.unit), ["", "in one set", "in one set", "in one hold"], "The bars count a whole week")

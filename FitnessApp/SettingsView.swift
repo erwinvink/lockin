@@ -414,9 +414,9 @@ private struct RaceGoalEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Signpost(
-                eyebrow: raceSignEyebrow(goal.raceDate),
+                eyebrow: raceSignEyebrow(goal.day()),
                 title: goal.name.isEmpty ? "Race" : goal.name,
-                trailing: raceCountdownText(goal.raceDate),
+                trailing: raceCountdownText(goal.day()),
                 grade: .mountain,
                 size: .small
             )
@@ -533,8 +533,8 @@ private struct RaceGoalEditor: View {
 
     private var raceDateBinding: Binding<Date> {
         Binding(
-            get: { goal.raceDate },
-            set: { goal.raceDate = $0; onGoalChange() }
+            get: { goal.day() },
+            set: { goal.setDay($0); onGoalChange() }
         )
     }
 

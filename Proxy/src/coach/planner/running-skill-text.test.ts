@@ -71,6 +71,12 @@ test("a timed 5K has two easy days on both sides", () => {
   assert.match(FIVE_K, /keep the next two days/);
 });
 
+// speed-goal.ts sends every timed 5K there has been, however long ago.
+test("the timed 5Ks show what each block brought, and the current time sets the pace", () => {
+  const section = FIVE_K.split("\n## ").find((text) => text.startsWith("Goal pace and current pace"));
+  assert.match(section ?? "", /`timed5Ks`.*paces come from the current time/);
+});
+
 test("the running skill describes a workout the way run-steps.ts adds it up", () => {
   assert.match(SKILL, /one fewer than the repetitions/);
   assert.match(SKILL, /add up to `distanceKm`/);

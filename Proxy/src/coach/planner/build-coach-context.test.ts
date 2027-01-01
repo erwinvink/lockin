@@ -156,6 +156,10 @@ test("records the latest past assessment date per goal", () => {
       plannedGoalSession("old-test", "2026-05-01T08:00:00Z", "completed", "pullUp", 1, 8, "test"),
       plannedGoalSession("new-test", "2026-06-15T08:00:00Z", "completed", "pullUp", 1, 9, "test"),
       plannedGoalSession("future-test", "2026-07-20T08:00:00Z", "planned", "pullUp", 1, 10, "test")
+    ],
+    trainingLogs: [
+      trainingLog("2026-05-01T09:00:00Z", { sessionId: "old-test", pullUps: 8 }),
+      trainingLog("2026-06-15T09:00:00Z", { sessionId: "new-test", pullUps: 9 })
     ]
   });
 
@@ -1710,7 +1714,8 @@ test("one shortfall in the recent window is not a decline; two are", () => {
 test("the latest test date counts tests done or planned for today, not missed ones", () => {
   const latest = (sessions: CoachRequest["plannedSessions"]) => buildCoachContext(baseRequest({
     weekStart: "2026-07-13T00:00:00Z",
-    plannedSessions: sessions
+    plannedSessions: sessions,
+    trainingLogs: [trainingLog("2026-06-01T09:00:00Z", { sessionId: "done", pushUps: 40 })]
   }), new Date("2026-07-13T01:30:00Z")).plannedWork.recentGoalPerformance?.pushUps.latestTestDate;
 
   const done = plannedGoalSession("done", "2026-06-01T00:00:00Z", "completed", "pushUp", 1, 40, "test");

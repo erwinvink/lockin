@@ -17,8 +17,6 @@ function fakeRequest(chunks: Array<string | Buffer>, headers: Record<string, str
   return Object.assign(Readable.from(chunks), { headers }) as unknown as IncomingMessage;
 }
 
-const noLegacyErrors = (error: unknown): error is Error => false;
-
 test("reads a UTF-8 body, even when a character is split across chunks", async () => {
   const euro = Buffer.from("€", "utf8");
   const body = await readRequestBody(fakeRequest([Buffer.from("{\"note\":\"5 "), euro.subarray(0, 1), euro.subarray(1), Buffer.from("\"}")]));
@@ -38,21 +36,18 @@ test("treats invalid or empty JSON as a client error", () => {
 });
 
 test("maps errors to 413, 400, or a generic 500", () => {
-  assert.deepEqual(errorResponseFor(new RequestBodyTooLargeError(2 * 1024 * 1024), noLegacyErrors), {
+  assert.deepEqual(errorResponseFor(new RequestBodyTooLargeError(2 * 1024 * 1024)), {
     status: 413,
     body: { error: "request body must be 2 MB or less" }
   });
-  assert.deepEqual(errorResponseFor(new ClientInputError("messages array is required"), noLegacyErrors), {
+  assert.deepEqual(errorResponseFor(new ClientInputError("messages array is required")), {
     status: 400,
     body: { error: "messages array is required" }
   });
-  const legacy = (error: unknown): error is Error => error instanceof Error && error.message.startsWith("source must be");
-  assert.equal(errorResponseFor(new Error("source must be manual"), legacy).status, 400);
-
-  const fault = errorResponseFor(new Error("ENOENT: /srv/app/.data/secret-path.json"), noLegacyErrors);
+  const fault = errorResponseFor(new Error("ENOENT: /srv/app/.data/secret-path.json"));
   assert.equal(fault.status, 500);
   assert.equal(fault.body.error, INTERNAL_ERROR_MESSAGE);
-  assert.equal(errorResponseFor("not even an error", noLegacyErrors).status, 500);
+  assert.equal(errorResponseFor("not even an error").status, 500);
 });
 
 test("an oversized upload gets a 413 response instead of a dropped connection", async () => {
@@ -61,7 +56,7 @@ test("an oversized upload gets a 413 response instead of a dropped connection", 
       await readRequestBody(req, 1024);
       res.writeHead(200).end("{}");
     } catch (error) {
-      const response = errorResponseFor(error, noLegacyErrors);
+      const response = errorResponseFor(error);
       res.setHeader("connection", "close");
       res.writeHead(response.status, { "content-type": "application/json" }).end(JSON.stringify(response.body));
     }

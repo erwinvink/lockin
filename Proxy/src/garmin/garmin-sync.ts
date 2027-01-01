@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { ClientInputError } from "../http-body";
 import { deleteWorkouts, pushWorkouts, type GarminDeleteResponse, type GarminPushResponse, type GarminRequestOptions } from "./garmin-client";
 import {
   GarminSyncStore,
@@ -84,7 +85,7 @@ export async function submitGarminSyncPlan(
   const userId = cleanId(request.userId);
   const planRevisionId = cleanId(request.planRevisionId);
   if (!userId || !planRevisionId) {
-    throw new GarminSyncInputError("userId and planRevisionId are required");
+    throw new ClientInputError("userId and planRevisionId are required");
   }
 
   const workouts = asWorkouts(request.workouts ?? []);
@@ -110,7 +111,7 @@ export async function retryGarminSync(
   const resolved = { ...defaultDeps, ...deps };
   const userId = cleanId(userIdInput);
   if (!userId) {
-    throw new GarminSyncInputError("userId is required");
+    throw new ClientInputError("userId is required");
   }
 
   return store.updateUser(userId, async (user, state) => {
@@ -132,7 +133,7 @@ export async function retryGarminSync(
 export async function getGarminSyncStatus(store: GarminSyncStore, userIdInput: string): Promise<GarminSyncPlanResponse> {
   const userId = cleanId(userIdInput);
   if (!userId) {
-    throw new GarminSyncInputError("userId is required");
+    throw new ClientInputError("userId is required");
   }
 
   const state = await store.read();
@@ -573,5 +574,3 @@ function finiteNumber(value: unknown): number {
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
-
-export class GarminSyncInputError extends Error {}
