@@ -12,7 +12,6 @@ struct TodayView: View {
     @Query(sort: \PerformanceLog.completedAt, order: .reverse) private var performanceLogs: [PerformanceLog]
     @Query(sort: \GarminDailySnapshot.date, order: .reverse) private var snapshots: [GarminDailySnapshot]
     @Query(sort: \RaceGoal.createdAt) private var raceGoals: [RaceGoal]
-    @Query private var ranks: [RankState]
 
     var profile: UserProfile
     @State private var loggingSession: WorkoutSession?
@@ -36,14 +35,8 @@ struct TodayView: View {
         nextFuturePlannedSession(from: sessions, now: today)
     }
 
-    private var rank: RankState {
-        ranks.first ?? RankState()
-    }
-
     private var streakSnapshot: TrainingStreakSnapshot {
-        let computed = trainingStreakSnapshot(from: sessions, now: today)
-        if computed.best > 0 { return computed }
-        return TrainingStreakSnapshot(current: rank.streak, best: rank.displayedBestStreak)
+        trainingStreakSnapshot(from: sessions, now: today)
     }
 
     /// Morning readiness only counts when the snapshot is from today or

@@ -163,9 +163,9 @@ struct LogWorkoutView: View {
             notes: notes
         )
 
-        let result: (log: PerformanceLog, outcome: ScoreOutcome)
+        let log: PerformanceLog
         do {
-            result = try recordStrengthLog(entry, for: session, in: modelContext)
+            log = try recordStrengthLog(entry, for: session, in: modelContext)
         } catch {
             // Nothing was saved; keep the sheet open so the athlete can retry.
             isSaving = false
@@ -173,8 +173,8 @@ struct LogWorkoutView: View {
             return
         }
 
-        let sourceLogID = result.log.id
-        let didTriggerDeload = result.outcome.didTriggerDeload
+        let sourceLogID = log.id
+        let didTriggerDeload = session.status == .deload
         Task {
             await afterTrainingLogged(
                 endpoint: endpoint,

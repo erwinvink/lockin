@@ -30,8 +30,6 @@ final class NewPlanTests: XCTestCase {
         let modelContext = container.mainContext
         let profile = profileFixture()
         modelContext.insert(profile)
-        let rank = RankState(consistencyScore: 42, streak: 3, bestStreak: 5)
-        modelContext.insert(rank)
 
         let completed = insertSession("Pull Capacity", day: -3, status: .completed, in: modelContext)
         let missed = insertSession("Mixed Session", day: -2, status: .missed, in: modelContext)
@@ -93,9 +91,6 @@ final class NewPlanTests: XCTestCase {
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<RunLog>()).count, 1)
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<GarminDailySnapshot>()).count, 1)
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<CoachChatMessage>()).map(\.text), ["How is my week?"])
-        let ranks = try modelContext.fetch(FetchDescriptor<RankState>())
-        XCTAssertEqual(ranks.map(\.consistencyScore), [42])
-        XCTAssertEqual(ranks.map(\.bestStreak), [5])
 
         // The old plan, its decisions and the read that judged it are cleared.
         XCTAssertTrue(try modelContext.fetch(FetchDescriptor<CoachPlan>()).isEmpty)

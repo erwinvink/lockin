@@ -31,37 +31,10 @@ final class TrainingTests: XCTestCase {
         XCTAssertEqual(estimatedWorkoutDurationMinutes(for: prescriptions), 9)
     }
 
-    func testPainSignalTriggersDeloadScoring() {
-        let outcome = ScoreOutcome.finished(rpe: 6, painLevel: 5, fatigueLevel: 6)
-
-        XCTAssertTrue(outcome.didTriggerDeload)
-        XCTAssertGreaterThanOrEqual(outcome.consistencyDelta, 0)
-        XCTAssertEqual(outcome.penaltyDelta, 0)
-    }
-
-    func testMissedSessionCreatesScorePenaltyWithoutExtraLoad() {
-        let outcome = ScoreOutcome.missed
-
-        XCTAssertLessThan(outcome.consistencyDelta, 0)
-        XCTAssertEqual(outcome.penaltyDelta, ScoreOutcome.missed.penaltyDelta)
-        XCTAssertFalse(outcome.didTriggerDeload)
-    }
-
-    func testMissedSessionResetsConsistencyStreakImmediately() {
-        let rank = RankState(consistencyScore: 40, streak: 6, bestStreak: 6)
-        let outcome = ScoreOutcome.missed
-
-        applyScoreOutcome(outcome, to: rank)
-
-        XCTAssertEqual(rank.streak, 0)
-        XCTAssertEqual(rank.penaltyPoints, ScoreOutcome.missed.penaltyDelta)
-        XCTAssertEqual(rank.consistencyScore, 28)
-    }
-
-    func testDisplayedBestStreakNeverTrailsCurrentStreak() {
-        let rank = RankState(streak: 5, bestStreak: 2)
-
-        XCTAssertEqual(rank.displayedBestStreak, 5)
+    func testPainOrFeelingVeryWeakAsksForADeload() {
+        XCTAssertTrue(asksForDeload(painLevel: 4, fatigueLevel: 6))
+        XCTAssertTrue(asksForDeload(fatigueLevel: ReadinessScale.fatigueLevel(fromHowFelt: 1)))
+        XCTAssertFalse(asksForDeload(painLevel: 3, fatigueLevel: ReadinessScale.fatigueLevel(fromHowFelt: 2)))
     }
 
     func testTrainingStreakCountsUniqueTrainingDaysNotSessions() throws {
@@ -87,6 +60,21 @@ final class TrainingTests: XCTestCase {
         XCTAssertEqual(snapshot.best, 2)
     }
 
+    func testAMissedDayEndsTheStreakAndTheBestOneStays() throws {
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let statuses: [SessionStatus] = [.completed, .partial, .deload, .completed, .missed, .completed]
+        let sessions = try statuses.enumerated().map { index, status in
+            WorkoutSession(
+                scheduledDate: try XCTUnwrap(calendar.date(byAdding: .day, value: index - 5, to: today)),
+                title: "Day \(index)", weekIndex: 0, focus: .mixed, status: status, summary: ""
+            )
+        }
+
+        XCTAssertEqual(trainingStreakSnapshot(from: sessions), TrainingStreakSnapshot(current: 1, best: 3))
+        XCTAssertEqual(trainingStreakSnapshot(from: []), TrainingStreakSnapshot(current: 0, best: 0))
+    }
+
     func testTodayOnlyTreatsCurrentDaySessionsAsDue() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
@@ -104,23 +92,6 @@ final class TrainingTests: XCTestCase {
         XCTAssertTrue(duePlannedSessions(from: [overdue], now: now, calendar: calendar).isEmpty)
         XCTAssertEqual(overduePlannedSessions(from: [future, dueToday, overdue], runLogs: [], now: now, calendar: calendar).map(\.id), [overdue.id])
         XCTAssertEqual(duePlannedSessions(from: [future, dueToday, overdue], now: now, calendar: calendar).map(\.id), [dueToday.id])
-    }
-
-    func testCompletedRunLogInputScoresPositiveConsistencyAndStreak() {
-        let outcome = ScoreOutcome.finished(rpe: 6, fatigueLevel: 5)
-
-        XCTAssertGreaterThan(outcome.consistencyDelta, 0)
-        XCTAssertEqual(outcome.streakDelta, 1)
-        XCTAssertEqual(outcome.penaltyDelta, 0)
-        XCTAssertFalse(outcome.didTriggerDeload)
-    }
-
-    func testVeryWeakRunFeelTriggersDeloadScoring() {
-        let outcome = ScoreOutcome.finished(rpe: 6, fatigueLevel: 9)
-
-        XCTAssertTrue(outcome.didTriggerDeload)
-        XCTAssertEqual(outcome.streakDelta, 1)
-        XCTAssertGreaterThanOrEqual(outcome.consistencyDelta, 0)
     }
 
     func testHowFeltMapsToExactFatigueLevels() {

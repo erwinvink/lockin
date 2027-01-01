@@ -522,7 +522,6 @@ final class WorkoutSession {
     var weekIndex: Int = 0
     var focusRaw: String = SessionFocus.mixed.rawValue
     var statusRaw: String = SessionStatus.planned.rawValue
-    var scoreImpact: Int = 0
     var summary: String = ""
     var plannedEffortLabelRaw: String = ""
     var plannedEffortTargetRPE: Int = 0
@@ -554,7 +553,6 @@ final class WorkoutSession {
         weekIndex: Int,
         focus: SessionFocus,
         status: SessionStatus = .planned,
-        scoreImpact: Int = 0,
         summary: String,
         plannedEffort: PlannedEffort? = nil,
         estimatedDurationMinutes: Int = 0,
@@ -581,7 +579,6 @@ final class WorkoutSession {
         self.weekIndex = weekIndex
         self.focusRaw = focus.rawValue
         self.statusRaw = status.rawValue
-        self.scoreImpact = scoreImpact
         self.summary = summary
         self.plannedEffortLabelRaw = plannedEffort?.label.rawValue ?? ""
         self.plannedEffortTargetRPE = plannedEffort?.targetRPE ?? 0
@@ -802,36 +799,6 @@ final class PerformanceLog {
 
     private static func normalizedPlannedRPE(_ value: Int) -> Int {
         (1...10).contains(value) ? value : 0
-    }
-}
-
-@Model
-final class RankState {
-    var id: UUID = UUID()
-    var consistencyScore: Int = 0
-    var streak: Int = 0
-    var bestStreak: Int = 0
-    var penaltyPoints: Int = 0
-    var updatedAt: Date = Date()
-
-    init(
-        id: UUID = UUID(),
-        consistencyScore: Int = 0,
-        streak: Int = 0,
-        bestStreak: Int = 0,
-        penaltyPoints: Int = 0,
-        updatedAt: Date = Date()
-    ) {
-        self.id = id
-        self.consistencyScore = consistencyScore
-        self.streak = streak
-        self.bestStreak = bestStreak
-        self.penaltyPoints = penaltyPoints
-        self.updatedAt = updatedAt
-    }
-
-    var displayedBestStreak: Int {
-        max(bestStreak, streak)
     }
 }
 

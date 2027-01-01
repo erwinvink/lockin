@@ -163,7 +163,7 @@ func seedMonthsOfTraining(in modelContext: ModelContext, now: Date = Date(), cal
     func strength(_ focus: SessionFocus, _ title: String, on day: Date, week: Int, status: SessionStatus) {
         let isTest = week % 6 == 0
         let session = insertPreviewSession(
-            date: day, title: title, weekIndex: 0, focus: focus, status: status, scoreImpact: 0,
+            date: day, title: title, weekIndex: 0, focus: focus, status: status,
             summary: "AI: Strict work from the generated week.", pullTarget: 5, pushTarget: 18, plankTarget: 60, plannedRPE: isTest ? 10 : 7, in: modelContext
         )
         guard status == .completed else { return }
@@ -353,9 +353,6 @@ func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(
     profile.runningDays = [.tuesday, .thursday, .saturday]
     profile.longRunDay = .saturday
 
-    let rank = RankState()
-    modelContext.insert(rank)
-
     let completedSeed: [(offset: Int, title: String, focus: SessionFocus, pullUps: Int, pushUps: Int, plank: Int, plannedRPE: Int, rpe: Int, pain: Int, fatigue: Int, notes: String)] = [
         (-14, "Pull Baseline Build", .pull, 5, 20, 60, 7, 7, 0, 5, "Clean reps. Grip felt solid."),
         (-12, "Push Volume", .push, 5, 22, 65, 8, 7, 0, 5, "Push-ups moved easier than expected."),
@@ -372,7 +369,6 @@ func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(
         weekIndex: 1,
         focus: .mixed,
         status: .missed,
-        scoreImpact: ScoreOutcome.missed.consistencyDelta,
         summary: "AI: Missed because the day got away. Counted as a missed training, not extra volume.",
         pullTarget: 5,
         pushTarget: 18,
@@ -382,14 +378,13 @@ func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(
 
     var latestLogID: UUID?
     for (index, seed) in completedSeed.enumerated() {
-        let status: SessionStatus = seed.pain >= 4 || seed.fatigue >= 9 ? .deload : .completed
+        let status: SessionStatus = asksForDeload(painLevel: seed.pain, fatigueLevel: seed.fatigue) ? .deload : .completed
         let session = insertPreviewSession(
             date: day(seed.offset),
             title: seed.title,
             weekIndex: index < 3 ? 0 : 1,
             focus: seed.focus,
             status: status,
-            scoreImpact: 0,
             summary: status == .deload ? "AI: Deloaded from readiness signal." : "AI: Completed strict work from generated week.",
             pullTarget: max(1, seed.pullUps - 1),
             pushTarget: max(3, seed.pushUps - 4),
@@ -413,14 +408,6 @@ func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(
         )
         modelContext.insert(log)
         latestLogID = log.id
-
-        let outcome = ScoreOutcome.finished(rpe: seed.rpe, painLevel: seed.pain, fatigueLevel: seed.fatigue)
-        session.scoreImpact = outcome.consistencyDelta
-        applyScoreOutcome(outcome, to: rank)
-
-        if index == 2 {
-            applyScoreOutcome(.missed, to: rank)
-        }
     }
 
     _ = insertPreviewSession(
@@ -429,7 +416,6 @@ func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(
         weekIndex: 2,
         focus: .mixed,
         status: .planned,
-        scoreImpact: 0,
         summary: "AI: Today preview session for simulation. Log this one from Today.",
         pullTarget: 4,
         pushTarget: 24,
@@ -444,7 +430,6 @@ func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(
         weekIndex: 2,
         focus: .pull,
         status: .planned,
-        scoreImpact: 0,
         summary: "AI: Future open pull session. Today stays untouched.",
         pullTarget: 4,
         pushTarget: 22,
@@ -457,7 +442,6 @@ func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(
         weekIndex: 2,
         focus: .core,
         status: .planned,
-        scoreImpact: 0,
         summary: "AI: Future open core session. Today stays untouched.",
         pullTarget: 4,
         pushTarget: 22,
@@ -641,7 +625,6 @@ private func insertPreviewSession(
     weekIndex: Int,
     focus: SessionFocus,
     status: SessionStatus,
-    scoreImpact: Int,
     summary: String,
     pullTarget: Int,
     pushTarget: Int,
@@ -660,7 +643,6 @@ private func insertPreviewSession(
         weekIndex: weekIndex,
         focus: focus,
         status: status,
-        scoreImpact: scoreImpact,
         summary: summary,
         plannedEffort: sessionEffort
     )

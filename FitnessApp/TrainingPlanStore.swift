@@ -26,8 +26,8 @@ struct TrainingStreakSnapshot: Equatable {
     var best: Int
 }
 
-/// Display streaks as training days, not scored sessions. Multiple completed
-/// sessions on the same calendar day count once; any missed training day resets
+/// Streaks count training days, not sessions. Multiple completed sessions on
+/// the same calendar day count once; any missed training day resets
 /// the run. Rest days do not break the streak because they were never planned.
 func trainingStreakSnapshot(
     from sessions: [WorkoutSession],
@@ -111,7 +111,6 @@ func nextFuturePlannedSession(from sessions: [WorkoutSession], now: Date = Date(
 func markOverduePlannedSessionsMissed(
     from sessions: [WorkoutSession],
     runLogs: [RunLog],
-    ranks: [RankState],
     in modelContext: ModelContext,
     now: Date = Date(),
     calendar: Calendar = .current
@@ -119,14 +118,8 @@ func markOverduePlannedSessionsMissed(
     let overdueSessions = overduePlannedSessions(from: sessions, runLogs: runLogs, now: now, calendar: calendar)
     guard !overdueSessions.isEmpty else { return 0 }
 
-    let rank = ranks.first ?? RankState()
-    if ranks.isEmpty {
-        modelContext.insert(rank)
-    }
-
     for session in overdueSessions {
         session.status = .missed
-        applyScoreOutcome(.missed, to: rank)
     }
 
     try modelContext.save()
@@ -152,62 +145,23 @@ func garminRunCompletionStatus(for session: WorkoutSession, actualDistanceKm: Do
     return nil
 }
 
-/// Garmin owns run completion. This marks the matched planned/missed session
-/// completed or partial immediately when the activity arrives.
+/// Garmin owns run completion. This marks the matched session completed or
+/// partial as soon as the activity arrives, also when it was missed or logged
+/// by hand. Only a deload the athlete asked for stays as it is.
 @discardableResult
-func completeRunFromGarmin(
-    session: WorkoutSession,
-    log: RunLog,
-    ranks: [RankState],
-    in modelContext: ModelContext
-) throws -> SessionStatus? {
+func completeRunFromGarmin(session: WorkoutSession, log: RunLog) -> SessionStatus? {
+    log.needsConfirmation = false
     guard let completionStatus = garminRunCompletionStatus(for: session, actualDistanceKm: log.distanceKm) else {
         log.sessionId = RunLog.unattachedSessionId
-        log.needsConfirmation = false
         return nil
     }
+    guard session.status != .deload else { return .deload }
 
-    log.needsConfirmation = false
-    let previousStatus = session.status
-    let shouldApplyScore = previousStatus == .planned || previousStatus == .missed || session.scoreImpact == 0
-    if !shouldApplyScore {
-        // Already scored (for example from a manual log). Keep a deload the
-        // athlete reported; otherwise Garmin decides completed vs partial.
-        guard previousStatus != .deload else { return session.status }
-        if previousStatus == .partial, completionStatus == .completed {
-            // Garmin shows the "partial" run was a full one: add the missing
-            // credit and the streak day the partial didn't give. As below, a
-            // very weak feel from Garmin does not make it a deload.
-            let full = ScoreOutcome.finished(rpe: log.rpe, fatigueLevel: ReadinessScale.fatigueLevel(fromHowFelt: 3))
-            let rank = ranks.first ?? RankState()
-            if ranks.isEmpty { modelContext.insert(rank) }
-            applyScoreOutcome(
-                ScoreOutcome(consistencyDelta: full.consistencyDelta - session.scoreImpact, streakDelta: full.streakDelta),
-                to: rank
-            )
-            session.scoreImpact = full.consistencyDelta
-        }
-        session.status = completionStatus
-        return session.status
+    if session.status == .planned || session.status == .missed {
+        // New training data, unless it was logged by hand: the coach read must catch up.
+        UserDefaults.standard.set(true, forKey: CoachVerdictRefreshFlag.needsRefreshKey)
     }
-
-    let rank = ranks.first ?? RankState()
-    if ranks.isEmpty { modelContext.insert(rank) }
-
-    if previousStatus == .missed {
-        refundMissedSessionPenalty(on: rank)
-    }
-
     session.status = completionStatus
-
-    let outcome = completionStatus == .completed
-        ? ScoreOutcome.finished(rpe: 0, fatigueLevel: ReadinessScale.fatigueLevel(fromHowFelt: 3))
-        : .partialRun(completionRatio: garminRunCompletionRatio(plannedDistanceKm: session.plannedDistanceKm, actualDistanceKm: log.distanceKm))
-    applyScoreOutcome(outcome, to: rank)
-    session.scoreImpact = outcome.consistencyDelta
-
-    // A Garmin-matched run is new training data — the coach read must catch up.
-    UserDefaults.standard.set(true, forKey: CoachVerdictRefreshFlag.needsRefreshKey)
     return completionStatus
 }
 
@@ -248,18 +202,22 @@ func initialLoggedRPE(for session: WorkoutSession) -> Int {
     return 7
 }
 
-/// Saves a strength log: the log row, the session status, and the score.
-/// A session that the missed sweep already closed can still be logged (the
-/// miss is refunded); a session that already has a log cannot be logged
-/// again. Rolls back and rethrows when the save fails, so nothing half-saved
-/// lingers in the context.
+/// Pain, or feeling very weak: the next work has to get easier.
+func asksForDeload(painLevel: Int = 0, fatigueLevel: Int) -> Bool {
+    painLevel >= 4 || fatigueLevel >= 9
+}
+
+/// Saves a strength log: the log row and the session status. A session that
+/// the missed sweep already closed can still be logged; a session that already
+/// has a log cannot be logged again. Rolls back and rethrows when the save
+/// fails, so nothing half-saved lingers in the context.
 @discardableResult
 func recordStrengthLog(
     _ entry: StrengthLogEntry,
     for session: WorkoutSession,
     in modelContext: ModelContext,
     now: Date = Date()
-) throws -> (log: PerformanceLog, outcome: ScoreOutcome) {
+) throws -> PerformanceLog {
     guard session.status == .planned || session.status == .missed else { throw SessionLoggingError.alreadyLogged }
     let sessionId = session.id
     let existingLogs = try modelContext.fetch(FetchDescriptor<PerformanceLog>(predicate: #Predicate { $0.sessionId == sessionId }))
@@ -286,22 +244,10 @@ func recordStrengthLog(
         )
         modelContext.insert(log)
 
-        let rank = try modelContext.fetch(FetchDescriptor<RankState>()).first ?? {
-            let rank = RankState()
-            modelContext.insert(rank)
-            return rank
-        }()
-        if session.status == .missed {
-            refundMissedSessionPenalty(on: rank)
-        }
-
-        let outcome = ScoreOutcome.finished(rpe: entry.rpe, painLevel: entry.painLevel, fatigueLevel: fatigueLevel)
-        session.status = outcome.didTriggerDeload ? .deload : .completed
-        applyScoreOutcome(outcome, to: rank)
-        session.scoreImpact = outcome.consistencyDelta
+        session.status = asksForDeload(painLevel: entry.painLevel, fatigueLevel: fatigueLevel) ? .deload : .completed
         try modelContext.save()
         UserDefaults.standard.set(true, forKey: CoachVerdictRefreshFlag.needsRefreshKey)
-        return (log, outcome)
+        return log
     } catch {
         modelContext.rollback()
         throw error
@@ -361,31 +307,18 @@ func recordManualRun(
             try saveFiveKResult(seconds: testSeconds, of: log, in: modelContext)
         }
 
-        let rank = try modelContext.fetch(FetchDescriptor<RankState>()).first ?? {
-            let rank = RankState()
-            modelContext.insert(rank)
-            return rank
-        }()
-        if session.status == .missed {
-            refundMissedSessionPenalty(on: rank)
-        }
-
-        let ratio = garminRunCompletionRatio(plannedDistanceKm: session.plannedDistanceKm, actualDistanceKm: distanceKm)
-        let fatigueLevel = ReadinessScale.fatigueLevel(fromHowFelt: entry.howFelt)
-        let outcome: ScoreOutcome
-        let status: SessionStatus
         // Feel decides first: a run cut short because the athlete felt
         // terrible is a deload, not merely a partial.
-        if let ratio, ratio < garminFullRunCompletionRatio, fatigueLevel < 9 {
-            outcome = .partialRun(completionRatio: ratio)
+        let status: SessionStatus
+        if asksForDeload(fatigueLevel: ReadinessScale.fatigueLevel(fromHowFelt: entry.howFelt)) {
+            status = .deload
+        } else if let ratio = garminRunCompletionRatio(plannedDistanceKm: session.plannedDistanceKm, actualDistanceKm: distanceKm),
+                  ratio < garminFullRunCompletionRatio {
             status = .partial
         } else {
-            outcome = .finished(rpe: entry.rpe, fatigueLevel: fatigueLevel)
-            status = outcome.didTriggerDeload ? .deload : .completed
+            status = .completed
         }
         session.status = status
-        applyScoreOutcome(outcome, to: rank)
-        session.scoreImpact = outcome.consistencyDelta
         try modelContext.save()
         UserDefaults.standard.set(true, forKey: CoachVerdictRefreshFlag.needsRefreshKey)
         return status
@@ -398,8 +331,7 @@ func recordManualRun(
 /// Lets the athlete rate a run Garmin completed, or change its rating. Nil is
 /// what they did not touch: that stays as it is, also when Garmin's rating came
 /// in meanwhile. Choosing "very weak" asks for a deload (the result) and turns
-/// the completed session into one; the score already counted the run, so it is
-/// not scored again.
+/// the completed session into one.
 @discardableResult
 func rateRun(
     _ log: RunLog,
@@ -422,7 +354,7 @@ func rateRun(
         if let notes {
             log.notes = notes.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        let asksDeload = isNewFeel && ReadinessScale.fatigueLevel(fromHowFelt: feel) >= 9
+        let asksDeload = isNewFeel && asksForDeload(fatigueLevel: ReadinessScale.fatigueLevel(fromHowFelt: feel))
         if asksDeload, let session, session.status == .completed {
             session.status = .deload
         }
@@ -677,10 +609,8 @@ struct GarminAttachedLogReconciliation: Equatable {
 func reconcileAttachedGarminRunLogs(
     sessions: [WorkoutSession],
     runLogs: [RunLog],
-    ranks: [RankState],
-    in modelContext: ModelContext,
     calendar: Calendar = .current
-) throws -> GarminAttachedLogReconciliation {
+) -> GarminAttachedLogReconciliation {
     let logsBySessionId = Dictionary(
         grouping: runLogs.filter {
             $0.source == .garmin &&
@@ -689,7 +619,6 @@ func reconcileAttachedGarminRunLogs(
         },
         by: \.sessionId
     )
-    var availableRanks = ranks
     var result = GarminAttachedLogReconciliation()
 
     for session in sessions.sorted(by: { $0.scheduledDate < $1.scheduledDate }) {
@@ -700,20 +629,7 @@ func reconcileAttachedGarminRunLogs(
         }
         guard let strongestLog = sameDayLogs.max(by: { $0.distanceKm < $1.distanceKm }) else { continue }
 
-        if garminRunCompletionStatus(for: session, actualDistanceKm: strongestLog.distanceKm) != nil,
-           availableRanks.isEmpty {
-            let rank = RankState()
-            modelContext.insert(rank)
-            availableRanks = [rank]
-        }
-
-        let completionStatus = try completeRunFromGarmin(
-            session: session,
-            log: strongestLog,
-            ranks: availableRanks,
-            in: modelContext
-        )
-
+        let completionStatus = completeRunFromGarmin(session: session, log: strongestLog)
         switch completionStatus {
         case .some(.completed):
             result.completedRuns += 1
@@ -736,11 +652,10 @@ func reconcileAttachedGarminRunLogs(
 /// Ingests synced Garmin running activities. An activity landing on the same
 /// calendar day as a planned — or already auto-missed — running session
 /// becomes the session's source-of-truth completion or partial completion
-/// immediately. A missed session matching here means the run happened but
-/// synced after the missed sweep, so the miss penalty is refunded.
+/// immediately: the run of a missed one synced after the missed sweep.
 /// An activity matching no session is still real training history: imported as
 /// a standalone Garmin RunLog (sessionId = RunLog.unattachedSessionId) so
-/// volume, baselines, and the coaches see it without touching sessions/scores.
+/// volume, baselines, and the coaches see it without touching sessions.
 @discardableResult
 func matchGarminActivities(
     _ activities: [GarminActivityResponse],
@@ -748,15 +663,8 @@ func matchGarminActivities(
     existingRunLogs: [RunLog],
     in modelContext: ModelContext,
     calendar: Calendar = .current
-) throws -> GarminActivityIngest {
-    let ranks = try modelContext.fetch(FetchDescriptor<RankState>())
-    let reconciliation = try reconcileAttachedGarminRunLogs(
-        sessions: sessions,
-        runLogs: existingRunLogs,
-        ranks: ranks,
-        in: modelContext,
-        calendar: calendar
-    )
+) -> GarminActivityIngest {
+    let reconciliation = reconcileAttachedGarminRunLogs(sessions: sessions, runLogs: existingRunLogs, calendar: calendar)
     let existingGarminRunLogs = existingRunLogs.filter { $0.source == .garmin }
     let existingLogsByActivityId = Dictionary(
         grouping: existingGarminRunLogs.filter { !$0.garminActivityId.isEmpty },
@@ -849,8 +757,7 @@ func matchGarminActivities(
                 }
                 modelContext.delete(replaceableLog)
             }
-            let ranks = try modelContext.fetch(FetchDescriptor<RankState>())
-            let completionStatus = try completeRunFromGarmin(session: session, log: log, ranks: ranks, in: modelContext)
+            let completionStatus = completeRunFromGarmin(session: session, log: log)
             switch completionStatus {
             case .some(.completed):
                 ingest.completedRuns += 1
@@ -1081,7 +988,7 @@ func performGarminSync(endpoint: String, userId: String, in modelContext: ModelC
         // meanwhile).
         let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
         let existingRunLogs = try modelContext.fetch(FetchDescriptor<RunLog>())
-        let ingested = try matchGarminActivities(
+        let ingested = matchGarminActivities(
             snapshot.activities,
             sessions: sessions,
             existingRunLogs: existingRunLogs,
@@ -1230,7 +1137,6 @@ func wipeAllData(in modelContext: ModelContext) throws {
     try deleteAll(SetPrescription.self, in: modelContext)
     try deleteAll(WorkoutBlock.self, in: modelContext)
     try deleteAll(WorkoutSession.self, in: modelContext)
-    try deleteAll(RankState.self, in: modelContext)
     try deleteAll(RunLog.self, in: modelContext)
     try deleteAll(RaceGoal.self, in: modelContext)
     try deleteAll(GarminDailySnapshot.self, in: modelContext)
@@ -1367,7 +1273,7 @@ struct NewPlanReset: Equatable {
 /// In one save it removes every open (planned) session from today on with
 /// its blocks and prescriptions, clears the coach plan, half year, decisions and read,
 /// writes the new inputs to the profile and race goal, and starts a new plan
-/// block now. Logs, runs, readiness, past sessions, rank and chat stay.
+/// block now. Logs, runs, readiness, past sessions and chat stay.
 /// Today's open sessions go too: the athlete asked for a fresh start, and a
 /// replan never fills today, so leaving them would turn into misses.
 /// Removed watch workouts join the stale queue only once the save succeeds;
