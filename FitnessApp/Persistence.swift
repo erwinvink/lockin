@@ -11,7 +11,6 @@ enum ModelContainerFactory {
             WorkoutBlock.self,
             SetPrescription.self,
             PerformanceLog.self,
-            RankState.self,
             CoachPlan.self,
             CoachDecision.self,
             CoachVerdict.self,

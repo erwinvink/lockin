@@ -22,27 +22,13 @@ This file is the durable human-readable test list for the lockin app. It describ
 
 - `testTheRunningOfTheLastEightWeeks`: kilometres, climb and plan of each week, and the longest run of the last six. The same activity counts once.
 
-- `testPainSignalTriggersDeloadScoring`
-  - Verifies a completed session with pain triggers a deload outcome.
-  - Confirms deload credit does not create penalty points.
+- `testPainOrFeelingVeryWeakAsksForADeload`: pain from 4, or "very weak"; anything less does not.
 
-- `testMissedSessionCreatesScorePenaltyWithoutExtraLoad`
-  - Verifies a missed session creates a negative consistency outcome.
-  - Confirms missed sessions create penalty points.
-  - Confirms missed sessions do not trigger unsafe extra training load.
-
-- `testMissedSessionResetsConsistencyStreakImmediately`
-  - Confirms missed sessions reset the consistency streak immediately.
+- `testTrainingStreakCountsUniqueTrainingDaysNotSessions`, `testAMissedDayEndsTheStreakAndTheBestOneStays`: the streak on screen, worked out from the sessions.
 
 - `testTodayOnlyTreatsCurrentDaySessionsAsDue`
   - Confirms Today treats only current-day planned sessions as due.
   - Confirms overdue sessions go to the missed sweep and future sessions stay scheduled.
-
-- `testCompletedRunLogInputScoresPositiveConsistencyAndStreak`
-  - Verifies a completed run log scores positive consistency and a +1 streak without any max-test fields.
-
-- `testVeryWeakRunFeelTriggersDeloadScoring`
-  - Verifies a very weak run feel (high fatigue) triggers deload scoring while still counting the completion.
 
 - `testHowFeltMapsToExactFatigueLevels`
   - Confirms the 1-5 "how it felt" scale maps to the exact engine fatigue levels (10/8/5/2/0).
@@ -158,7 +144,7 @@ This file is the durable human-readable test list for the lockin app. It describ
 ### Persistence, Reset, and Journey State
 
 - `testWipeAllDataDeletesEveryModel`
-  - Verifies reset deletes profile, sessions, blocks, prescriptions, logs, rank, coach plans, and coach decisions.
+  - Verifies reset deletes profile, sessions, blocks, prescriptions, logs, coach plans, and coach decisions.
 
 - `testCoachChatHistoryPrunesToTheNewestMessages`
   - Verifies on-device coach chat history is pruned to the newest 200 messages.
@@ -181,27 +167,26 @@ This file is the durable human-readable test list for the lockin app. It describ
   - Verifies the days, focus, effort, sets and rests of a week from the coach, and the time the app fills in when the coach gave none.
 
 - `testOverduePlannedSessionsAreAutomaticallyMarkedMissed`
-  - Verifies the missed sweep marks overdue planned strength sessions missed with the rank penalty.
-
-- `testOverduePlannedRunningSessionIsMarkedMissedWithSameRankPenalty`
-  - Verifies a running session past the grace day is missed with the same streak/penalty/consistency impact as strength.
+  - Verifies the missed sweep marks overdue planned strength sessions missed, and nothing else.
 
 - `testUnloggedRunningSessionGetsOneGraceDayBeforeMissed`
-  - Confirms an unlogged run keeps one grace day for the overnight Garmin sync.
+  - Confirms an unlogged run keeps one grace day for the overnight Garmin sync, and is missed after it.
   - Confirms strength sessions are still missed at the start of the next day.
 
 - `testLegacyManualRunLogDoesNotBlockGarminSourceOfTruth`
   - Confirms legacy manual run rows do not satisfy completion, and do not block a later Garmin activity from completing the planned run.
 
-- `testGarminCompletionOnMissedSessionRefundsMissAndScoresNormally`
-  - Walks the Monday-run-synced-on-Wednesday trace: sweep misses the run, a late Garmin sync completes it and refunds.
-  - Verifies the miss penalty/consistency refund is exact, completion scores normally, and no app-side confirmation is needed.
+- `testALateGarminRunCompletesTheMissedSession`
+  - Walks the Monday-run-synced-on-Wednesday trace: sweep misses the run, a late Garmin sync completes it without a confirmation in the app, and the streak comes back.
 
-- `testGarminCompletionOnPlannedSessionScoresImmediately`
-  - Verifies Garmin completion completes the session, scores immediately, and clears any legacy pending flag.
+- `testGarminCompletesThePlannedRunImmediately`
+  - Verifies Garmin completion completes the session and clears any legacy pending flag.
 
 - `testGarminCompletionOnShortPlannedRunMarksPartial`
-  - Verifies a meaningful Garmin run below 80% of planned distance marks the session partial, grants partial credit, and does not add a full streak.
+  - Verifies a meaningful Garmin run below 80% of planned distance marks the session partial.
+
+- `testAStoreWithTheOldScoreOpensWithAllTraining`
+  - A store from before January 2027, with the score that the app no longer keeps, opens with its sessions and is not moved aside.
 
 - `testWipeAllDataDeletesRunningModels`
   - Verifies reset also deletes race goals, run logs, and wellness snapshots.
@@ -278,7 +263,7 @@ This file is the durable human-readable test list for the lockin app. It describ
   - `testRatingCorrectedInGarminReplacesTheEarlierOne`, `testSyncWithoutRatingOrLapsKeepsWhatTheRunHas`: a correction in Garmin follows, a missing key changes nothing.
   - `testRatingChangedInTheAppStaysAfterTheNextSync`, `testSavingARunWithTheSameRatingKeepsFollowingGarmin`, `testGarminRatingCountsOverTheManualLogItReplaces`: Garmin's rating counts until the athlete changes it in the app.
   - `testSavingOnlyANoteKeepsARatingThatArrivedMeanwhile`, `testChangingOnlyTheEffortKeepsTheFeel`: saving the run screen only changes what the athlete touched.
-  - `testVeryWeakGarminFeelKeepsTheRunCompleted`, `testVeryWeakGarminFeelGivesACorrectedPartialRunItsFullCredit`: only "very weak" chosen in the app turns a session into a deload.
+  - `testVeryWeakGarminFeelKeepsTheRunCompleted`, `testVeryWeakGarminFeelCompletesAPartialRun`: only "very weak" chosen in the app turns a session into a deload.
   - `testSavingAnUnratedRunWithoutChoosingARatingKeepsItUnrated`, `testEffortWithoutAFeelLeavesTheFeelUnknown`, `testOlderUnratedRunCountsAsUnrated`, `testEffortAloneDoesNotMakeAnOlderUnratedRunFeelNormal`: the app never makes up a rating.
   - `testRepetitionLapsAreTheWorkLegsOfAStructuredRun`, `testOnlyQualityRunsHaveRepetitions`: which laps count as repetitions.
 
@@ -351,15 +336,15 @@ This file is the durable human-readable test list for the lockin app. It describ
 
 ### Journey
 
-- `testThreeWeeksWithMissesAndFinishedDaysAddUpToTheScore`
-  - Three missed sessions, then nine finished ones through the same steps as in the app: status, logs, penalty points, streak and consistency.
+- `testThreeWeeksWithMissesAndFinishedDaysAddUpToTheStreak`
+  - Three missed sessions, then nine finished ones through the same steps as in the app: status, logs and streak.
 
 ### New Plan
 
 - `testStartNewPlanKeepsHistoryAndReplacesTheOpenPlan`
   - Removes every planned session from today on with its blocks and prescriptions; keeps completed, missed, overdue-planned and today's completed sessions.
   - Queues only the pushed Garmin workout id for deletion.
-  - Keeps performance logs, run logs, readiness snapshots, rank and coach chat; clears coach plans, decisions and reads.
+  - Keeps performance logs, run logs, readiness snapshots and coach chat; clears coach plans, decisions and reads.
   - Writes the new inputs to the profile, sets `planBlockStartedAt` to now, and edits the race goal in place so its run-history baselines stay.
 
 - `testStartNewPlanWithoutARaceRemovesTheRaceGoal`
@@ -492,12 +477,12 @@ This file is the durable human-readable test list for the lockin app. It describ
   - Still useful: editing numeric log fields, support-only sessions, pain/fatigue deload UI path.
 
 - Progress
-  - Covered: overview, consistency, penalties, Lifts, History, Consistency navigation.
+  - Covered: overview, consistency, Lifts, History, Consistency navigation.
   - Still useful: progress rings after varied pull-up/push-up/plank values.
 
 - Consistency
   - Covered: consistency details screen and benchmark anchors.
-  - Still useful: score behavior after varied completion and miss patterns.
+  - Still useful: the streak after varied completion and miss patterns.
 
 - Coach
   - Covered: automatic plan status, Context model settings, Rules.
@@ -548,9 +533,6 @@ This file is the durable human-readable test list for the lockin app. It describ
 - Add unit test for current-week replacement boundaries:
   - Verify replacement does not delete past planned sessions.
   - Verify replacement does not delete future completed sessions.
-
-- Add unit test for consistency score boundaries:
-  - Verify missed and completed sessions clamp consistency at zero and update streaks correctly.
 
 - Add UI test for reset cancellation:
   - Tap reset.

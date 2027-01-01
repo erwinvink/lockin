@@ -75,7 +75,6 @@ final class PersistenceResetTests: XCTestCase {
             fatigueLevel: 5,
             notes: "Temporary"
         )
-        let rank = RankState(consistencyScore: 10)
         let plan = CoachPlan(weekStart: Date(), summary: "Temporary", source: .rules)
         let decision = CoachDecision(planId: plan.id, rationale: "Temporary", safetyFlags: ["temporary"])
         let verdict = CoachVerdict(
@@ -94,7 +93,6 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(block)
         modelContext.insert(prescription)
         modelContext.insert(log)
-        modelContext.insert(rank)
         modelContext.insert(plan)
         modelContext.insert(decision)
         modelContext.insert(verdict)
@@ -108,7 +106,6 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<WorkoutBlock>()).count, 0)
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<SetPrescription>()).count, 0)
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<PerformanceLog>()).count, 0)
-        XCTAssertEqual(try modelContext.fetch(FetchDescriptor<RankState>()).count, 0)
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<CoachPlan>()).count, 0)
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<CoachDecision>()).count, 0)
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<CoachVerdict>()).count, 0)
@@ -313,13 +310,11 @@ final class PersistenceResetTests: XCTestCase {
             baselinePushUps: 12,
             baselinePlankSeconds: 45
         )
-        let rank = RankState(consistencyScore: 30, streak: 4, bestStreak: 4)
         let overdue = WorkoutSession(scheduledDate: yesterday, title: "Past work", weekIndex: 1, focus: .pull, summary: "Past")
         let dueToday = WorkoutSession(scheduledDate: today, title: "Today work", weekIndex: 1, focus: .mixed, summary: "Today")
         let future = WorkoutSession(scheduledDate: tomorrow, title: "Future work", weekIndex: 1, focus: .push, summary: "Future")
 
         modelContext.insert(profile)
-        modelContext.insert(rank)
         modelContext.insert(overdue)
         modelContext.insert(dueToday)
         modelContext.insert(future)
@@ -328,7 +323,6 @@ final class PersistenceResetTests: XCTestCase {
         let processed = try markOverduePlannedSessionsMissed(
             from: [future, overdue, dueToday],
             runLogs: [],
-            ranks: [rank],
             in: modelContext,
             now: now,
             calendar: calendar
@@ -338,59 +332,6 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertEqual(overdue.status, .missed)
         XCTAssertEqual(dueToday.status, .planned)
         XCTAssertEqual(future.status, .planned)
-        XCTAssertEqual(rank.penaltyPoints, ScoreOutcome.missed.penaltyDelta)
-        XCTAssertEqual(rank.streak, 0)
-        XCTAssertEqual(rank.consistencyScore, 18)
-    }
-
-    func testOverduePlannedRunningSessionIsMarkedMissedWithSameRankPenalty() throws {
-        let container = try ModelContainerFactory.make(inMemory: true)
-        let modelContext = container.mainContext
-        var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
-        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 10, hour: 12)))
-        let today = calendar.startOfDay(for: now)
-        // Past the one-day Garmin sync grace window, so the run is truly missed.
-        let twoDaysAgo = try XCTUnwrap(calendar.date(byAdding: .day, value: -2, to: today))
-        let profile = UserProfile(
-            targetDate: now,
-            weeklySessions: 4,
-            equipment: [.pullUpBar, .yogaMat],
-            baselinePullUps: 3,
-            baselinePushUps: 12,
-            baselinePlankSeconds: 45
-        )
-        let rank = RankState(consistencyScore: 30, streak: 4, bestStreak: 4)
-        let overdueRun = WorkoutSession(
-            scheduledDate: twoDaysAgo,
-            title: "Skipped easy run",
-            weekIndex: 0,
-            focus: .mixed,
-            summary: "AI: Easy aerobic run",
-            discipline: .running,
-            runKind: .easy,
-            plannedDistanceKm: 8
-        )
-
-        modelContext.insert(profile)
-        modelContext.insert(rank)
-        modelContext.insert(overdueRun)
-        try modelContext.save()
-
-        let processed = try markOverduePlannedSessionsMissed(
-            from: [overdueRun],
-            runLogs: [],
-            ranks: [rank],
-            in: modelContext,
-            now: now,
-            calendar: calendar
-        )
-
-        XCTAssertEqual(processed, 1)
-        XCTAssertEqual(overdueRun.status, .missed)
-        XCTAssertEqual(rank.streak, 0)
-        XCTAssertEqual(rank.penaltyPoints, ScoreOutcome.missed.penaltyDelta)
-        XCTAssertEqual(rank.consistencyScore, 30 + ScoreOutcome.missed.consistencyDelta)
     }
 
     func testUnloggedRunningSessionGetsOneGraceDayBeforeMissed() throws {
@@ -410,7 +351,6 @@ final class PersistenceResetTests: XCTestCase {
             baselinePushUps: 12,
             baselinePlankSeconds: 45
         )
-        let rank = RankState(consistencyScore: 30, streak: 4, bestStreak: 4)
         let yesterdayRun = plannedRunFixture(scheduledDate: yesterday, distanceKm: 8, title: "Yesterday run")
         let twoDaysAgoRun = plannedRunFixture(scheduledDate: twoDaysAgo, distanceKm: 10, title: "Two days ago run")
         let yesterdayStrength = WorkoutSession(
@@ -422,7 +362,6 @@ final class PersistenceResetTests: XCTestCase {
         )
 
         modelContext.insert(profile)
-        modelContext.insert(rank)
         modelContext.insert(yesterdayRun)
         modelContext.insert(twoDaysAgoRun)
         modelContext.insert(yesterdayStrength)
@@ -431,7 +370,6 @@ final class PersistenceResetTests: XCTestCase {
         let processed = try markOverduePlannedSessionsMissed(
             from: [yesterdayRun, twoDaysAgoRun, yesterdayStrength],
             runLogs: [],
-            ranks: [rank],
             in: modelContext,
             now: now,
             calendar: calendar
@@ -459,14 +397,12 @@ final class PersistenceResetTests: XCTestCase {
             baselinePushUps: 12,
             baselinePlankSeconds: 45
         )
-        let rank = RankState(consistencyScore: 30, streak: 4, bestStreak: 4)
         let pendingLoggedRun = plannedRunFixture(scheduledDate: threeDaysAgo, distanceKm: 8, title: "Pending run")
         let confirmedLoggedRun = plannedRunFixture(scheduledDate: threeDaysAgo, distanceKm: 12, title: "Confirmed run")
         let pendingLog = RunLog(sessionId: pendingLoggedRun.id, completedAt: threeDaysAgo, distanceKm: 8.1, source: .garmin, needsConfirmation: true)
         let confirmedLog = RunLog(sessionId: confirmedLoggedRun.id, completedAt: threeDaysAgo, distanceKm: 12.2, source: .garmin, needsConfirmation: false)
 
         modelContext.insert(profile)
-        modelContext.insert(rank)
         modelContext.insert(pendingLoggedRun)
         modelContext.insert(confirmedLoggedRun)
         modelContext.insert(pendingLog)
@@ -476,18 +412,14 @@ final class PersistenceResetTests: XCTestCase {
         let processed = try markOverduePlannedSessionsMissed(
             from: [pendingLoggedRun, confirmedLoggedRun],
             runLogs: [pendingLog, confirmedLog],
-            ranks: [rank],
             in: modelContext,
             now: now,
             calendar: calendar
         )
 
         XCTAssertEqual(processed, 0)
-        XCTAssertEqual(pendingLoggedRun.status, .planned, "Foreground reconciliation owns the transition; the missed sweep must not penalize real Garmin history")
+        XCTAssertEqual(pendingLoggedRun.status, .planned, "Foreground reconciliation owns the transition; the missed sweep leaves real Garmin history alone")
         XCTAssertEqual(confirmedLoggedRun.status, .planned, "A same-day Garmin log shields the session from the blind missed sweep")
-        XCTAssertEqual(rank.penaltyPoints, 0)
-        XCTAssertEqual(rank.consistencyScore, 30)
-        XCTAssertEqual(rank.streak, 4)
     }
 
     func testReconcileAttachedGarminRunLogMarksLegacyPlannedRunPartialExactlyOnce() throws {
@@ -496,7 +428,6 @@ final class PersistenceResetTests: XCTestCase {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let runDay = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 27, hour: 8)))
-        let rank = RankState(consistencyScore: 30, streak: 4, bestStreak: 4)
         let plannedRun = plannedRunFixture(
             scheduledDate: calendar.startOfDay(for: runDay),
             distanceKm: 15,
@@ -511,35 +442,27 @@ final class PersistenceResetTests: XCTestCase {
             source: .garmin,
             needsConfirmation: true
         )
-        modelContext.insert(rank)
         modelContext.insert(plannedRun)
         modelContext.insert(legacyLog)
         try modelContext.save()
 
-        let first = try reconcileAttachedGarminRunLogs(
+        let first = reconcileAttachedGarminRunLogs(
             sessions: [plannedRun],
             runLogs: [legacyLog],
-            ranks: [rank],
-            in: modelContext,
             calendar: calendar
         )
-        let second = try reconcileAttachedGarminRunLogs(
+        let second = reconcileAttachedGarminRunLogs(
             sessions: [plannedRun],
             runLogs: [legacyLog],
-            ranks: [rank],
-            in: modelContext,
             calendar: calendar
         )
 
         XCTAssertEqual(first.partialRuns, 1)
         XCTAssertEqual(first.changedCount, 1)
-        XCTAssertEqual(second.changedCount, 0, "A reconciled session must not be scored twice on the next foreground refresh")
+        XCTAssertEqual(second.changedCount, 0, "A reconciled session is left alone on the next foreground refresh")
         XCTAssertEqual(plannedRun.status, .partial)
-        XCTAssertEqual(plannedRun.scoreImpact, 6)
         XCTAssertEqual(legacyLog.sessionId, plannedRun.id)
         XCTAssertFalse(legacyLog.needsConfirmation)
-        XCTAssertEqual(rank.consistencyScore, 36)
-        XCTAssertEqual(rank.streak, 4)
     }
 
     func testReconcileAttachedGarminRunLogsRequiresExactSessionAndCalendarDay() throws {
@@ -549,7 +472,6 @@ final class PersistenceResetTests: XCTestCase {
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let runDay = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 27, hour: 8)))
         let nextDay = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: runDay))
-        let rank = RankState(consistencyScore: 30, streak: 4, bestStreak: 4)
         let plannedRun = plannedRunFixture(scheduledDate: runDay, distanceKm: 15)
         let anotherSessionLog = RunLog(
             sessionId: UUID(),
@@ -567,17 +489,14 @@ final class PersistenceResetTests: XCTestCase {
             source: .garmin,
             needsConfirmation: true
         )
-        modelContext.insert(rank)
         modelContext.insert(plannedRun)
         modelContext.insert(anotherSessionLog)
         modelContext.insert(wrongDayLog)
         try modelContext.save()
 
-        let result = try reconcileAttachedGarminRunLogs(
+        let result = reconcileAttachedGarminRunLogs(
             sessions: [plannedRun],
             runLogs: [anotherSessionLog, wrongDayLog],
-            ranks: [rank],
-            in: modelContext,
             calendar: calendar
         )
 
@@ -585,7 +504,6 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertEqual(plannedRun.status, .planned)
         XCTAssertTrue(anotherSessionLog.needsConfirmation)
         XCTAssertTrue(wrongDayLog.needsConfirmation)
-        XCTAssertEqual(rank.consistencyScore, 30)
     }
 
     func testWrongDayGarminLogDoesNotShieldOverduePlannedRun() throws {
@@ -622,7 +540,6 @@ final class PersistenceResetTests: XCTestCase {
         let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 10, hour: 12)))
         let runDay = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 7, hour: 8)))
         let profile = UserProfile(targetDate: now, weeklySessions: 4, equipment: [.pullUpBar], baselinePullUps: 3, baselinePushUps: 12, baselinePlankSeconds: 45)
-        let rank = RankState(consistencyScore: 30, streak: 4, bestStreak: 4)
         let plannedRun = plannedRunFixture(scheduledDate: runDay, distanceKm: 15)
         let tinyLog = RunLog(
             sessionId: plannedRun.id,
@@ -633,22 +550,18 @@ final class PersistenceResetTests: XCTestCase {
             needsConfirmation: true
         )
         modelContext.insert(profile)
-        modelContext.insert(rank)
         modelContext.insert(plannedRun)
         modelContext.insert(tinyLog)
         try modelContext.save()
 
-        let reconciliation = try reconcileAttachedGarminRunLogs(
+        let reconciliation = reconcileAttachedGarminRunLogs(
             sessions: [plannedRun],
             runLogs: [tinyLog],
-            ranks: [rank],
-            in: modelContext,
             calendar: calendar
         )
         let missed = try markOverduePlannedSessionsMissed(
             from: [plannedRun],
             runLogs: [tinyLog],
-            ranks: [rank],
             in: modelContext,
             now: now,
             calendar: calendar
@@ -676,7 +589,6 @@ final class PersistenceResetTests: XCTestCase {
             baselinePushUps: 12,
             baselinePlankSeconds: 45
         )
-        let rank = RankState(consistencyScore: 30, streak: 4, bestStreak: 4)
         let plannedRun = plannedRunFixture(scheduledDate: runDay, distanceKm: 12)
         let manualLog = RunLog(
             sessionId: plannedRun.id,
@@ -687,7 +599,6 @@ final class PersistenceResetTests: XCTestCase {
             needsConfirmation: false
         )
         modelContext.insert(profile)
-        modelContext.insert(rank)
         modelContext.insert(plannedRun)
         modelContext.insert(manualLog)
         try modelContext.save()
@@ -695,7 +606,6 @@ final class PersistenceResetTests: XCTestCase {
         let processed = try markOverduePlannedSessionsMissed(
             from: [plannedRun],
             runLogs: [manualLog],
-            ranks: [rank],
             in: modelContext,
             now: now,
             calendar: calendar
@@ -703,7 +613,7 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertEqual(processed, 1, "Legacy manual rows do not satisfy Garmin-owned run completion")
         XCTAssertEqual(plannedRun.status, .missed)
 
-        let matched = try matchGarminActivities(
+        let matched = matchGarminActivities(
             [garminActivityFixture(startTime: "2026-06-08 07:01:33")],
             sessions: [plannedRun],
             existingRunLogs: [manualLog],
@@ -729,7 +639,7 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(missedRun)
         try modelContext.save()
 
-        let matched = try matchGarminActivities(
+        let matched = matchGarminActivities(
             [garminActivityFixture(startTime: "2026-06-08 07:01:33")],
             sessions: [missedRun],
             existingRunLogs: [],
@@ -747,13 +657,13 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertEqual(missedRun.status, .completed, "Garmin matching, not feedback, completes the session")
     }
 
-    func testGarminCompletionOnMissedSessionRefundsMissAndScoresNormally() throws {
+    func testALateGarminRunCompletesTheMissedSession() throws {
         let container = try ModelContainerFactory.make(inMemory: true)
         let modelContext = container.mainContext
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         // Monday-run-synced-on-Wednesday trace: the sweep marks Monday's run
-        // missed, the late Garmin sync completes it and refunds the miss.
+        // missed, the late Garmin sync completes it, and the streak comes back.
         let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 10, hour: 8)))
         let monday = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 8, hour: 18)))
         let profile = UserProfile(
@@ -764,28 +674,23 @@ final class PersistenceResetTests: XCTestCase {
             baselinePushUps: 12,
             baselinePlankSeconds: 45
         )
-        let rank = RankState(consistencyScore: 30, streak: 4, bestStreak: 4)
         let mondayRun = plannedRunFixture(scheduledDate: monday, distanceKm: 12, title: "Monday easy run")
         modelContext.insert(profile)
-        modelContext.insert(rank)
         modelContext.insert(mondayRun)
         try modelContext.save()
 
         let processed = try markOverduePlannedSessionsMissed(
             from: [mondayRun],
             runLogs: [],
-            ranks: [rank],
             in: modelContext,
             now: now,
             calendar: calendar
         )
         XCTAssertEqual(processed, 1)
         XCTAssertEqual(mondayRun.status, .missed)
-        XCTAssertEqual(rank.penaltyPoints, ScoreOutcome.missed.penaltyDelta)
-        XCTAssertEqual(rank.consistencyScore, 18)
-        XCTAssertEqual(rank.streak, 0)
+        XCTAssertEqual(trainingStreakSnapshot(from: [mondayRun], now: now, calendar: calendar).current, 0)
 
-        let matched = try matchGarminActivities(
+        let matched = matchGarminActivities(
             [garminActivityFixture(startTime: "2026-06-08 18:05:00")],
             sessions: [mondayRun],
             existingRunLogs: [],
@@ -796,23 +701,18 @@ final class PersistenceResetTests: XCTestCase {
         let log = try XCTUnwrap(modelContext.fetch(FetchDescriptor<RunLog>()).first)
 
         XCTAssertEqual(mondayRun.status, .completed)
+        XCTAssertEqual(trainingStreakSnapshot(from: [mondayRun], now: now, calendar: calendar).current, 1)
         XCTAssertFalse(log.needsConfirmation)
         XCTAssertEqual(log.rpe, 0)
         XCTAssertNil(log.ratedFeel)
-        XCTAssertEqual(rank.penaltyPoints, 0, "The miss penalty is refunded exactly")
-        XCTAssertEqual(rank.consistencyScore, 40, "Refund restores 30, then normal completion adds 10")
-        XCTAssertEqual(rank.streak, 1, "Streak history is not rewritten; completion adds one from the reset")
-        XCTAssertEqual(rank.bestStreak, 4)
-        XCTAssertEqual(mondayRun.scoreImpact, 10)
     }
 
-    func testGarminCompletionOnPlannedSessionScoresImmediately() throws {
+    func testGarminCompletesThePlannedRunImmediately() throws {
         let container = try ModelContainerFactory.make(inMemory: true)
         let modelContext = container.mainContext
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let runDay = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 10, hour: 9)))
-        let rank = RankState(consistencyScore: 30, streak: 4, bestStreak: 4)
         let plannedRun = plannedRunFixture(scheduledDate: runDay, distanceKm: 12)
         let pendingLog = RunLog(
             sessionId: plannedRun.id,
@@ -822,22 +722,16 @@ final class PersistenceResetTests: XCTestCase {
             source: .garmin,
             needsConfirmation: true
         )
-        modelContext.insert(rank)
         modelContext.insert(plannedRun)
         modelContext.insert(pendingLog)
         try modelContext.save()
 
-        try completeRunFromGarmin(session: plannedRun, log: pendingLog, ranks: [rank], in: modelContext)
+        completeRunFromGarmin(session: plannedRun, log: pendingLog)
 
         XCTAssertEqual(plannedRun.status, .completed)
         XCTAssertFalse(pendingLog.needsConfirmation)
         XCTAssertEqual(pendingLog.rpe, 0)
         XCTAssertNil(pendingLog.ratedFeel)
-        XCTAssertEqual(rank.penaltyPoints, 0)
-        XCTAssertEqual(rank.consistencyScore, 40, "Garmin completion earns base completion credit immediately")
-        XCTAssertEqual(rank.streak, 5)
-        XCTAssertEqual(rank.bestStreak, 5)
-        XCTAssertEqual(plannedRun.scoreImpact, 10)
     }
 
     func testGarminCompletionOnShortPlannedRunMarksPartial() throws {
@@ -846,7 +740,6 @@ final class PersistenceResetTests: XCTestCase {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let runDay = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 17, hour: 9)))
-        let rank = RankState(consistencyScore: 30, streak: 4, bestStreak: 4)
         let plannedRun = plannedRunFixture(scheduledDate: runDay, distanceKm: 12)
         let shortLog = RunLog(
             sessionId: plannedRun.id,
@@ -857,21 +750,15 @@ final class PersistenceResetTests: XCTestCase {
             source: .garmin,
             needsConfirmation: true
         )
-        modelContext.insert(rank)
         modelContext.insert(plannedRun)
         modelContext.insert(shortLog)
         try modelContext.save()
 
-        let status = try completeRunFromGarmin(session: plannedRun, log: shortLog, ranks: [rank], in: modelContext)
+        let status = completeRunFromGarmin(session: plannedRun, log: shortLog)
 
         XCTAssertEqual(status, .partial)
         XCTAssertEqual(plannedRun.status, .partial)
         XCTAssertFalse(shortLog.needsConfirmation)
-        XCTAssertEqual(rank.penaltyPoints, 0)
-        XCTAssertEqual(rank.consistencyScore, 34, "A 42% run gets partial credit, not full completion credit")
-        XCTAssertEqual(rank.streak, 4, "Partial keeps the existing streak alive but does not increment it")
-        XCTAssertEqual(rank.bestStreak, 4)
-        XCTAssertEqual(plannedRun.scoreImpact, 4)
     }
 
     func testWipeAllDataDeletesRunningModels() throws {
@@ -1404,7 +1291,7 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(plannedRun)
         try modelContext.save()
 
-        let matched = try matchGarminActivities(
+        let matched = matchGarminActivities(
             [garminActivityFixture(startTime: "2026-06-08 07:01:33")],
             sessions: [plannedRun],
             existingRunLogs: [],
@@ -1445,7 +1332,7 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(plannedRun)
         try modelContext.save()
 
-        let matched = try matchGarminActivities(
+        let matched = matchGarminActivities(
             [garminActivityFixture(id: "23279129314", startTime: "2026-06-17 09:07:10", distanceKm: 5.0, movingSeconds: 1_761, elevationGainM: 11, averageHr: 141, averagePaceSecPerKm: 352)],
             sessions: [plannedRun],
             existingRunLogs: [],
@@ -1462,7 +1349,6 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertEqual(log.garminActivityId, "23279129314")
         XCTAssertEqual(log.distanceKm, 5.0)
         XCTAssertEqual(plannedRun.status, .partial)
-        XCTAssertEqual(plannedRun.scoreImpact, 4)
     }
 
     func testMatchGarminActivitiesLeavesTinyRunStandalone() throws {
@@ -1475,7 +1361,7 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(plannedRun)
         try modelContext.save()
 
-        let matched = try matchGarminActivities(
+        let matched = matchGarminActivities(
             [garminActivityFixture(id: "tiny", startTime: "2026-06-17 09:07:10", distanceKm: 2.0)],
             sessions: [plannedRun],
             existingRunLogs: [],
@@ -1519,7 +1405,7 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(existingStandalone)
         try modelContext.save()
 
-        let matched = try matchGarminActivities(
+        let matched = matchGarminActivities(
             [garminActivityFixture(id: "23279129314", startTime: "2026-06-17 09:07:10", distanceKm: 5.0, movingSeconds: 1_761, elevationGainM: 11, averageHr: 141, averagePaceSecPerKm: 352)],
             sessions: [plannedRun],
             existingRunLogs: [previewLog, existingStandalone],
@@ -1562,7 +1448,7 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(alreadyIngested)
         try modelContext.save()
 
-        let matched = try matchGarminActivities(
+        let matched = matchGarminActivities(
             [garminActivityFixture(startTime: "2026-06-08 07:01:33")],
             sessions: [plannedRun],
             existingRunLogs: [alreadyIngested],
@@ -1587,7 +1473,7 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(longRun)
         try modelContext.save()
 
-        let matched = try matchGarminActivities(
+        let matched = matchGarminActivities(
             [garminActivityFixture(startTime: "2026-06-08 07:01:33", distanceKm: 20.5)],
             sessions: [shortRun, longRun],
             existingRunLogs: [],
@@ -1629,7 +1515,7 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(duplicateEasyRun)
         try modelContext.save()
 
-        let matched = try matchGarminActivities(
+        let matched = matchGarminActivities(
             [garminActivityFixture(startTime: "2026-06-30 15:01:07", distanceKm: 5.09, elevationGainM: 151)],
             sessions: [duplicateEasyRun, hillRun],
             existingRunLogs: [],
@@ -1664,7 +1550,7 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(runTomorrow)
         try modelContext.save()
 
-        let matched = try matchGarminActivities(
+        let matched = matchGarminActivities(
             [garminActivityFixture(startTime: "2026-06-08 07:01:33", distanceKm: 9.36)],
             sessions: [strengthToday, runTomorrow],
             existingRunLogs: [],
@@ -1693,10 +1579,10 @@ final class PersistenceResetTests: XCTestCase {
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let activity = garminActivityFixture(startTime: "2026-06-08 07:01:33")
 
-        _ = try matchGarminActivities([activity], sessions: [], existingRunLogs: [], in: modelContext, calendar: calendar)
+        _ = matchGarminActivities([activity], sessions: [], existingRunLogs: [], in: modelContext, calendar: calendar)
         try modelContext.save()
         let existing = try modelContext.fetch(FetchDescriptor<RunLog>())
-        let second = try matchGarminActivities([activity], sessions: [], existingRunLogs: existing, in: modelContext, calendar: calendar)
+        let second = matchGarminActivities([activity], sessions: [], existingRunLogs: existing, in: modelContext, calendar: calendar)
         try modelContext.save()
 
         XCTAssertEqual(second.importedRuns, 0)
@@ -1857,7 +1743,7 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(plannedRun)
         try modelContext.save()
 
-        let matched = try matchGarminActivities(
+        let matched = matchGarminActivities(
             [
                 garminActivityFixture(id: "111", startTime: "2026-06-08 06:00:00", activityType: "cycling"),
                 garminActivityFixture(id: "222", startTime: "2026-06-08 07:01:33"),
@@ -1885,7 +1771,7 @@ final class PersistenceResetTests: XCTestCase {
 
         // A session already holding a Garmin log is not a candidate on later
         // syncs either; the new activity imports standalone instead.
-        let rematch = try matchGarminActivities(
+        let rematch = matchGarminActivities(
             [garminActivityFixture(id: "444", startTime: "2026-06-08 19:00:00")],
             sessions: [plannedRun],
             existingRunLogs: logs,
@@ -1897,13 +1783,11 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<RunLog>()).count, 3)
     }
 
-    func testThreeWeeksWithMissesAndFinishedDaysAddUpToTheScore() throws {
+    func testThreeWeeksWithMissesAndFinishedDaysAddUpToTheStreak() throws {
         let container = try ModelContainerFactory.make(inMemory: true)
         let modelContext = container.mainContext
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
-        let rank = RankState()
-        modelContext.insert(rank)
         // Every other day; the first three have passed.
         let sessions = try (0..<12).map { index in
             WorkoutSession(
@@ -1914,7 +1798,7 @@ final class PersistenceResetTests: XCTestCase {
         sessions.forEach(modelContext.insert)
         try modelContext.save()
 
-        XCTAssertEqual(try markOverduePlannedSessionsMissed(from: sessions, runLogs: [], ranks: [rank], in: modelContext), 3)
+        XCTAssertEqual(try markOverduePlannedSessionsMissed(from: sessions, runLogs: [], in: modelContext), 3)
         for (index, session) in sessions.dropFirst(3).enumerated() {
             let entry = StrengthLogEntry(
                 pullUps: index + 1, pushUps: 8 + index * 2, plankSeconds: 30 + index * 10,
@@ -1926,10 +1810,8 @@ final class PersistenceResetTests: XCTestCase {
 
         XCTAssertEqual(sessions.map(\.status), Array(repeating: .missed, count: 3) + Array(repeating: .completed, count: 9))
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<PerformanceLog>()).count, 9)
-        XCTAssertEqual(rank.penaltyPoints, 75)
-        XCTAssertEqual(rank.streak, 9)
-        XCTAssertEqual(rank.consistencyScore, 90)
-        XCTAssertEqual(rank.bestStreak, 9)
+        let lastDay = try XCTUnwrap(sessions.last).scheduledDate
+        XCTAssertEqual(trainingStreakSnapshot(from: sessions, now: lastDay), TrainingStreakSnapshot(current: 9, best: 9))
     }
 
     /// The coach's strength week as the athlete finds it in the calendar.
@@ -2056,13 +1938,12 @@ extension PersistenceResetTests {
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let day = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 8, hour: 9)))
         let run = plannedRunFixture(scheduledDate: day, distanceKm: 12)
-        context.insert(RankState())
         context.insert(run)
         try context.save()
         let sync = { (activity: GarminActivityResponse) in
             _ = container
             let logs = try context.fetch(FetchDescriptor<RunLog>())
-            let ingest = try matchGarminActivities([activity], sessions: [run], existingRunLogs: logs, in: context, calendar: calendar)
+            let ingest = matchGarminActivities([activity], sessions: [run], existingRunLogs: logs, in: context, calendar: calendar)
             try context.save()
             return ingest
         }
@@ -2205,7 +2086,6 @@ extension PersistenceResetTests {
     func testGarminRatingCountsOverTheManualLogItReplaces() throws {
         let fixture = try garminRunFixture()
         fixture.run.status = .completed
-        fixture.run.scoreImpact = 10
         fixture.context.insert(RunLog(sessionId: fixture.run.id, completedAt: fixture.run.scheduledDate, distanceKm: 11, rpe: 7, feelScore: 4, notes: "Calf tight", source: .manual))
         try fixture.context.save()
 
@@ -2233,17 +2113,15 @@ extension PersistenceResetTests {
     }
 
     /// The same when Garmin shows that a run logged as partly done was a full one.
-    func testVeryWeakGarminFeelGivesACorrectedPartialRunItsFullCredit() throws {
+    func testVeryWeakGarminFeelCompletesAPartialRun() throws {
         let fixture = try garminRunFixture()
         fixture.run.status = .partial
-        fixture.run.scoreImpact = 5
         fixture.context.insert(RunLog(sessionId: fixture.run.id, completedAt: fixture.run.scheduledDate, distanceKm: 5, rpe: 7, feelScore: 3, source: .manual))
         try fixture.context.save()
 
         _ = try fixture.sync(garminActivityFixture(startTime: Self.runDay, rpe: 5, feel: 1))
 
         XCTAssertEqual(fixture.run.status, .completed)
-        XCTAssertEqual(fixture.run.scoreImpact, 10)
     }
 
     /// The rating screen used to start at the planned effort, and saving stored it.
@@ -2417,12 +2295,10 @@ extension PersistenceResetTests {
     }
 
     /// W1: runs can be completed without Garmin.
-    func testRecordManualRunCompletesPlannedRunAndScores() throws {
+    func testRecordManualRunCompletesPlannedRun() throws {
         let container = try ModelContainerFactory.make(inMemory: true)
         let modelContext = container.mainContext
-        let rank = RankState(consistencyScore: 20, streak: 2, bestStreak: 2)
         let run = plannedRunFixture(scheduledDate: Calendar.current.startOfDay(for: Date()), distanceKm: 10)
-        modelContext.insert(rank)
         modelContext.insert(run)
         try modelContext.save()
 
@@ -2440,24 +2316,15 @@ extension PersistenceResetTests {
         XCTAssertEqual(log.rpe, 5)
         XCTAssertEqual(log.feelScore, 4)
         XCTAssertEqual(log.averagePaceSecPerKm, 347)
-        XCTAssertEqual(rank.streak, 3)
-        XCTAssertGreaterThan(rank.consistencyScore, 20)
         XCTAssertEqual(confirmedRunLogs(from: [log]).count, 1, "Manual runs count as real running volume")
     }
 
-    func testRecordManualRunWithVeryWeakFeelDeloadsAndRefundsMiss() throws {
+    func testRecordManualRunWithVeryWeakFeelDeloadsAMissedRun() throws {
         let container = try ModelContainerFactory.make(inMemory: true)
         let modelContext = container.mainContext
-        let rank = RankState(
-            consistencyScore: 8,
-            streak: 0,
-            bestStreak: 3,
-            penaltyPoints: ScoreOutcome.missed.penaltyDelta
-        )
         let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: Calendar.current.startOfDay(for: Date())))
         let run = plannedRunFixture(scheduledDate: yesterday, distanceKm: 10)
         run.status = .missed
-        modelContext.insert(rank)
         modelContext.insert(run)
         try modelContext.save()
 
@@ -2468,7 +2335,6 @@ extension PersistenceResetTests {
         )
 
         XCTAssertEqual(status, .deload)
-        XCTAssertEqual(rank.penaltyPoints, 0, "Late log refunds the miss penalty")
         XCTAssertThrowsError(try recordManualRun(
             RunLogEntry(distanceKm: 10, movingSeconds: 3_600, rpe: 8, howFelt: 1, notes: ""),
             for: run,
@@ -2484,15 +2350,13 @@ extension PersistenceResetTests {
         let runDay = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 8)))
         let run = plannedRunFixture(scheduledDate: runDay, distanceKm: 12)
         run.status = .completed
-        run.scoreImpact = 10
         let manual = RunLog(sessionId: run.id, completedAt: runDay, distanceKm: 11, rpe: 6, feelScore: 4, notes: "Calf tight", source: .manual)
         manual.testSeconds = 1_650
-        modelContext.insert(RankState())
         modelContext.insert(run)
         modelContext.insert(manual)
         try modelContext.save()
 
-        let ingest = try matchGarminActivities(
+        let ingest = matchGarminActivities(
             [garminActivityFixture(startTime: "2026-06-08 07:01:33")],
             sessions: [run],
             existingRunLogs: [manual],
@@ -2554,7 +2418,6 @@ extension PersistenceResetTests {
         let container = try ModelContainerFactory.make(inMemory: true)
         let modelContext = container.mainContext
         let run = plannedRunFixture(scheduledDate: Calendar.current.startOfDay(for: Date()), distanceKm: 10)
-        modelContext.insert(RankState())
         modelContext.insert(run)
         try modelContext.save()
 
@@ -2580,25 +2443,22 @@ extension PersistenceResetTests {
         XCTAssertEqual(Set(confirmed.map(\.id)), [garmin.id, manualOtherDay.id])
     }
 
-    /// W1 review: a manual partial that Garmin shows was a full run gets the
-    /// full credit and its streak day.
-    func testGarminUpgradeOfManualPartialRunAddsMissingCredit() throws {
+    /// W1 review: a manual partial that Garmin shows was a full run is a full
+    /// run, with its streak day. A deload the athlete reported stays one.
+    func testGarminCorrectsAManualPartialRunButKeepsADeload() throws {
         let container = try ModelContainerFactory.make(inMemory: true)
         let modelContext = container.mainContext
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try XCTUnwrap(TimeZone(secondsFromGMT: 0))
         let runDay = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 6, day: 8)))
-        let rank = RankState(consistencyScore: 6, streak: 2, bestStreak: 2)
         let run = plannedRunFixture(scheduledDate: runDay, distanceKm: 12)
         run.status = .partial
-        run.scoreImpact = 6
         let manual = RunLog(sessionId: run.id, completedAt: runDay, distanceKm: 6, rpe: 5, feelScore: 3, source: .manual)
-        modelContext.insert(rank)
         modelContext.insert(run)
         modelContext.insert(manual)
         try modelContext.save()
 
-        _ = try matchGarminActivities(
+        _ = matchGarminActivities(
             [garminActivityFixture(startTime: "2026-06-08 07:01:33")],
             sessions: [run],
             existingRunLogs: [manual],
@@ -2607,9 +2467,11 @@ extension PersistenceResetTests {
         )
 
         XCTAssertEqual(run.status, .completed)
-        XCTAssertEqual(run.scoreImpact, 10)
-        XCTAssertEqual(rank.consistencyScore, 10)
-        XCTAssertEqual(rank.streak, 3)
+
+        let eased = plannedRunFixture(scheduledDate: runDay, distanceKm: 12)
+        eased.status = .deload
+        XCTAssertEqual(completeRunFromGarmin(session: eased, log: RunLog(sessionId: eased.id, completedAt: runDay, distanceKm: 12, source: .garmin)), .deload)
+        XCTAssertEqual(eased.status, .deload)
     }
 
     /// C1 review: a store that can't be read (file protection, permissions)
@@ -2655,10 +2517,9 @@ extension PersistenceResetTests {
         XCTAssertEqual(late.map(\.id), [plannedYesterdayRun.id, missedYesterday.id])
     }
 
-    func testRecordStrengthLogOnMissedSessionRefundsMissAndRejectsSecondLog() throws {
+    func testAMissedStrengthSessionCanStillBeLoggedOnce() throws {
         let container = try ModelContainerFactory.make(inMemory: true)
         let modelContext = container.mainContext
-        let rank = RankState(consistencyScore: 18, streak: 0, bestStreak: 4, penaltyPoints: ScoreOutcome.missed.penaltyDelta)
         let session = WorkoutSession(
             scheduledDate: Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? Date(),
             title: "Late pull",
@@ -2668,7 +2529,6 @@ extension PersistenceResetTests {
             summary: "AI: x",
             plannedEffort: .hard()
         )
-        modelContext.insert(rank)
         modelContext.insert(session)
         try modelContext.save()
 
@@ -2677,12 +2537,10 @@ extension PersistenceResetTests {
             loggedPullUps: true, loggedPushUps: false, loggedPlankSeconds: false,
             rpe: 7, painLevel: 0, howFelt: 3, notes: ""
         )
-        let result = try recordStrengthLog(entry, for: session, in: modelContext)
+        let log = try recordStrengthLog(entry, for: session, in: modelContext)
 
         XCTAssertEqual(session.status, .completed)
-        XCTAssertEqual(result.log.plannedRPE, 7)
-        XCTAssertEqual(rank.penaltyPoints, 0)
-        XCTAssertEqual(rank.consistencyScore, 18 + 12 + result.outcome.consistencyDelta)
+        XCTAssertEqual(log.plannedRPE, 7)
         XCTAssertThrowsError(try recordStrengthLog(entry, for: session, in: modelContext))
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<PerformanceLog>()).count, 1)
         XCTAssertTrue(try modelContext.fetch(FetchDescriptor<CoachPlan>()).isEmpty, "Logging never creates fake coach plans")
@@ -2734,6 +2592,34 @@ extension PersistenceResetTests {
         XCTAssertEqual(freshReadinessSnapshot(from: [stale, yesterday], now: now, calendar: calendar)?.id, yesterday.id)
     }
 
+    /// Until January 2027 the store also held a score: a record of its own, and
+    /// points with every session. An update takes those out and nothing else.
+    func testAStoreWithTheOldScoreOpensWithAllTraining() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "lockin-store-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: directory)
+            UserDefaults.standard.removeObject(forKey: ModelContainerFactory.recoveredStoreBackupKey)
+        }
+        let storeURL = directory.appending(path: "default.store")
+        let day = Calendar.current.startOfDay(for: Date())
+        try autoreleasepool {
+            let schema = Schema([StoreWithScore.RankState.self, StoreWithScore.WorkoutSession.self])
+            let old = try ModelContainer(for: schema, configurations: [ModelConfiguration(schema: schema, url: storeURL, cloudKitDatabase: .none)])
+            old.mainContext.insert(StoreWithScore.RankState())
+            old.mainContext.insert(StoreWithScore.WorkoutSession(scheduledDate: day, title: "Push test"))
+            try old.mainContext.save()
+        }
+
+        let container = try ModelContainerFactory.make(cloudKitEnabled: false, storeURL: storeURL)
+        let sessions = try container.mainContext.fetch(FetchDescriptor<WorkoutSession>())
+        XCTAssertEqual(sessions.map(\.title), ["Push test"])
+        XCTAssertEqual(sessions.map(\.status), [.completed])
+        XCTAssertEqual(sessions.map(\.scheduledDate), [day])
+        let files = try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))
+        XCTAssertFalse(files.contains { $0.contains("unreadable") }, "The store was moved aside: \(files)")
+    }
+
     /// C1: an unreadable store is moved aside instead of crashing every launch.
     func testUnreadableStoreIsMovedAsideAndReplaced() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "lockin-store-\(UUID().uuidString)")
@@ -2746,10 +2632,34 @@ extension PersistenceResetTests {
         try Data("this is not a sqlite database".utf8).write(to: storeURL)
 
         let container = try ModelContainerFactory.make(cloudKitEnabled: false, storeURL: storeURL)
-        container.mainContext.insert(RankState())
+        container.mainContext.insert(CoachChatMessage(role: .user, text: "Hello"))
         try container.mainContext.save()
 
         let files = try FileManager.default.contentsOfDirectory(atPath: directory.path(percentEncoded: false))
         XCTAssertTrue(files.contains { $0.hasPrefix("default.store.unreadable-") }, "Backup of the unreadable store is kept: \(files)")
+    }
+}
+
+private enum StoreWithScore {
+    @Model
+    final class RankState {
+        var consistencyScore: Int = 40
+        var penaltyPoints: Int = 25
+
+        init() {}
+    }
+
+    @Model
+    final class WorkoutSession {
+        var id: UUID = UUID()
+        var scheduledDate: Date = Date()
+        var title: String = ""
+        var statusRaw: String = "completed"
+        var scoreImpact: Int = 10
+
+        init(scheduledDate: Date, title: String) {
+            self.scheduledDate = scheduledDate
+            self.title = title
+        }
     }
 }

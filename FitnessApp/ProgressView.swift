@@ -7,25 +7,18 @@ struct ProgressView: View {
     @Query(sort: \PerformanceLog.completedAt, order: .reverse) private var logs: [PerformanceLog]
     @Query(sort: \WorkoutSession.scheduledDate) private var sessions: [WorkoutSession]
     @Query private var prescriptions: [SetPrescription]
-    @Query private var ranks: [RankState]
     @Query(sort: \GarminDailySnapshot.date, order: .reverse) private var snapshots: [GarminDailySnapshot]
     @Query(sort: \RunLog.completedAt, order: .reverse) private var runLogs: [RunLog]
     @Query(sort: \RaceGoal.createdAt) private var raceGoals: [RaceGoal]
 
     var profile: UserProfile
 
-    private var rank: RankState {
-        ranks.first ?? RankState()
-    }
-
     private var missedTrainingCount: Int {
         sessions.filter { $0.status == .missed }.count
     }
 
     private var streakSnapshot: TrainingStreakSnapshot {
-        let computed = trainingStreakSnapshot(from: sessions, now: today)
-        if computed.best > 0 { return computed }
-        return TrainingStreakSnapshot(current: rank.streak, best: rank.displayedBestStreak)
+        trainingStreakSnapshot(from: sessions, now: today)
     }
 
     var body: some View {

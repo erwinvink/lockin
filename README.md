@@ -20,7 +20,7 @@ Core app flow:
 - Generate an AI week from the hosted coach proxy.
 - Show today's due workout with sets, reps, holds, rest, planned effort, RPE target, and estimated duration.
 - Let the athlete check off work, log actual performance, RPE, pain, fatigue, and notes. The actual-RPE slider starts at the planned RPE.
-- Let the athlete log a session the morning after: yesterday's unlogged sessions stay on Today, and logging one that was already marked missed refunds the miss.
+- Let the athlete log a session the morning after: yesterday's unlogged sessions stay on Today, also when they were already marked missed.
 - Track streak, best streak, missed trainings, and latest measured progress against goals.
 - Keep every strength test and every timed 5K, however long ago. What the athlete can do now is the last test, or a better set since then. That number never expires: only a newer test can lower it.
 - After a pain or "very weak" log, ask the coach for a new plan; if no new plan arrives, deload the next planned strength session on the device.
@@ -110,7 +110,6 @@ The most useful iOS source files for the Android builder:
 - `FitnessApp/LocalCoachClient.swift` - every call to the proxy, and which addresses are allowed
 - `FitnessApp/TrainingPlanStore.swift` - persistence behavior for generated plans
 - `FitnessApp/StrengthLevel.swift` - what the athlete can do now: the last test, and any better set since
-- `FitnessApp/SessionScore.swift` - what a finished or missed session does to the streak, and when the next one has to be lighter
 - `FitnessApp/TodayView.swift` - today's workout and logging flow
 - `FitnessApp/TrainingCalendar.swift` - which sessions and runs belong to which day, week and month, and how heavy a day is
 - `FitnessApp/CalendarView.swift` - the month and the list of what was done and what is planned

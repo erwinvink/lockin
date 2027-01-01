@@ -89,7 +89,6 @@ struct AppShellView: View {
     @Environment(\.currentDay) private var today
     @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \WorkoutSession.scheduledDate) private var sessions: [WorkoutSession]
-    @Query private var ranks: [RankState]
     // Configuration, not state: fixed per build flavor (see LocalCoachClient).
     private let coachEndpoint = LocalCoachClient.defaultEndpointString
     @AppStorage("coachModelID") private var selectedModelID = CoachModelCatalog.defaultModelID
@@ -161,24 +160,13 @@ struct AppShellView: View {
     private func refreshTrainingPlanState() {
         let runLogs = (try? modelContext.fetch(FetchDescriptor<RunLog>())) ?? []
         do {
-            let reconciliation = try reconcileAttachedGarminRunLogs(
-                sessions: sessions,
-                runLogs: runLogs,
-                ranks: ranks,
-                in: modelContext
-            )
-            if reconciliation.changedCount > 0 {
+            if reconcileAttachedGarminRunLogs(sessions: sessions, runLogs: runLogs).changedCount > 0 {
                 try modelContext.save()
             }
         } catch {
             modelContext.rollback()
         }
-        _ = try? markOverduePlannedSessionsMissed(
-            from: sessions,
-            runLogs: runLogs,
-            ranks: ranks,
-            in: modelContext
-        )
+        _ = try? markOverduePlannedSessionsMissed(from: sessions, runLogs: runLogs, in: modelContext)
         guard !ProcessInfo.processInfo.arguments.contains("UITesting") else { return }
         Task { await refreshWorkoutReminders(in: modelContext) }
         syncGarminIfDue()

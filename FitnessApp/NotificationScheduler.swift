@@ -79,7 +79,7 @@ func workoutReminderRequests(
             identifier: "workout-day-\(Int(day.timeIntervalSince1970))",
             fireDate: fireDate,
             title: daySessions.map(\.title).joined(separator: " + ") + " today",
-            body: details.isEmpty ? "Skip it and the score pays." : "\(details) — skip it and the score pays."
+            body: details.isEmpty ? "Skip it and your streak ends." : "\(details) — skip it and your streak ends."
         )
     }
 }

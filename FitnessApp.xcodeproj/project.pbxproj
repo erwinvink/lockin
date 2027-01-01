@@ -9,7 +9,6 @@
 /* Begin PBXBuildFile section */
 		AA0000000000000000000101 /* FitnessApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000201 /* FitnessApp.swift */; };
 		AA0000000000000000000102 /* AppModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000202 /* AppModels.swift */; };
-		AA00000000000000000001AF /* SessionScore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002AF /* SessionScore.swift */; };
 		AA0000000000000000000104 /* Persistence.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000204 /* Persistence.swift */; };
 		AA0000000000000000000105 /* CoachClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0000000000000000000205 /* CoachClient.swift */; };
 		AA00000000000000000001B0 /* LocalCoachClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA00000000000000000002B0 /* LocalCoachClient.swift */; };
@@ -68,7 +67,6 @@
 /* Begin PBXFileReference section */
 		AA0000000000000000000201 /* FitnessApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FitnessApp.swift; sourceTree = "<group>"; };
 		AA0000000000000000000202 /* AppModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModels.swift; sourceTree = "<group>"; };
-		AA00000000000000000002AF /* SessionScore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionScore.swift; sourceTree = "<group>"; };
 		AA0000000000000000000204 /* Persistence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Persistence.swift; sourceTree = "<group>"; };
 		AA0000000000000000000205 /* CoachClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoachClient.swift; sourceTree = "<group>"; };
 		AA00000000000000000002B0 /* LocalCoachClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalCoachClient.swift; sourceTree = "<group>"; };
@@ -151,7 +149,6 @@
 			children = (
 				AA0000000000000000000201 /* FitnessApp.swift */,
 				AA0000000000000000000202 /* AppModels.swift */,
-				AA00000000000000000002AF /* SessionScore.swift */,
 				AA0000000000000000000204 /* Persistence.swift */,
 				AA0000000000000000000205 /* CoachClient.swift */,
 				AA00000000000000000002B0 /* LocalCoachClient.swift */,
@@ -348,7 +345,6 @@
 			files = (
 				AA0000000000000000000101 /* FitnessApp.swift in Sources */,
 				AA0000000000000000000102 /* AppModels.swift in Sources */,
-				AA00000000000000000001AF /* SessionScore.swift in Sources */,
 				AA0000000000000000000104 /* Persistence.swift in Sources */,
 				AA0000000000000000000105 /* CoachClient.swift in Sources */,
 				AA00000000000000000001B0 /* LocalCoachClient.swift in Sources */,

@@ -97,7 +97,6 @@ struct OnboardingView: View {
             painNotes: inputs.painNotes
         )
         modelContext.insert(profile)
-        modelContext.insert(RankState())
         if inputs.isTrainingForRace {
             let goal = RaceGoal()
             inputs.apply(to: goal)
