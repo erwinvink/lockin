@@ -9,6 +9,7 @@ import { recoveryDays } from "./planner/recovery-days";
 import { describeSteps } from "./planner/run-steps";
 import { contextSeason, weeksToGo } from "./planner/season";
 import { seasonEventText } from "./planner/season-frame";
+import { hardRunText } from "./planner/season-hard-runs";
 import type { SeasonExpectation, SeasonOutline, SeasonRange } from "./planner/season-outline";
 import { addDays, dayOfMidnight, dayText, mondayOf, type DayKey } from "./planner/training-weeks";
 import type { TrainingSignals } from "./planner/compute-training-signals";
@@ -60,7 +61,7 @@ export const COACH_CHAT_SYSTEM_PROMPT = [
   "6. Never prescribe medication, supplements, or medical treatment.",
   "",
   "The plan",
-  "7. Only refer to sessions listed in todaySessions and upcomingSessions. Never invent a workout, distance, pace, or rest day that is not planned. If todaySessions is empty, there is no training planned today. For the time after that, halfYear holds your outline: what each period is for and about how much a whole week holds. Its ranges are a direction, never a promise or a debt.",
+  "7. Only refer to sessions listed in todaySessions and upcomingSessions. Never invent a workout, distance, pace, or rest day that is not planned. If todaySessions is empty, there is no training planned today. For the time after that, halfYear holds your outline: what each period is for, about how much a whole week holds and how its hard runs grow. Its amounts are a direction, never a promise or a debt.",
   "8. You cannot change the plan from this chat. If the athlete asks to change, move, add, or skip training, say what you as their coach would change and why, then explain that Groove rebuilds the plan from their logs automatically every night and after they log training, and that they can rebuild it now with \"Create week schedule\" on the Coach screen. Logging how sessions really went (effort, pain, how it felt) is what moves the plan. Never claim you changed, moved, booked, or logged anything.",
   "9. Never prescribe extra sessions beyond the plan. When the athlete does more than planned on a day they feel good, that is fine and it counts: their logs show it, and the coach plans from it. When readiness or pain says back off, say back off.",
   "",
@@ -263,8 +264,9 @@ export function buildCoachChatContextPayload(input: CoachChatPromptInput): Recor
 
 /** The outline for questions about the longer term: the periods ahead, not the 26 weeks. */
 function halfYearSummary(outline: SeasonOutline, today: DayKey): Record<string, unknown> {
-  const perWeek = (from: DayKey, to: DayKey, pick: (week: SeasonOutline["weeks"][number]) => SeasonRange | null): string | null => {
-    const ranges = outline.weeks.filter((week) => week.monday >= from && week.monday <= to && week.kind === "loading").flatMap((week) => pick(week) ?? []);
+  const normalWeeks = ({ from, to }: { from: DayKey; to: DayKey }) => outline.weeks.filter((week) => week.monday >= from && week.monday <= to && week.kind === "loading");
+  const perWeek = (weeks: SeasonOutline["weeks"], pick: (week: SeasonOutline["weeks"][number]) => SeasonRange | null): string | null => {
+    const ranges = weeks.flatMap((week) => pick(week) ?? []);
     return ranges.length > 0 ? `${Math.min(...ranges.map((range) => range.low))}-${Math.max(...ranges.map((range) => range.high))}` : null;
   };
   const tests = outline.weeks.filter((week) => week.monday >= mondayOf(today))
@@ -273,15 +275,24 @@ function halfYearSummary(outline: SeasonOutline, today: DayKey): Record<string, 
   return {
     writtenOn: dayText(outline.writtenOn),
     summary: outline.summary,
-    periods: outline.blocks.filter((block) => addDays(block.to, 6) >= today).slice(0, HALF_YEAR_PERIODS_IN_PROMPT).map((block) => compact({
-      from: dayText(block.from),
-      until: dayText(addDays(block.to, 6)),
-      kmPerWeek: perWeek(block.from, block.to, (week) => week.km),
-      ...Object.fromEntries(GOAL_METRICS.map((metric) => [`${metric}PerWeek`, perWeek(block.from, block.to, (week) => week[metric])])),
-      running: block.choice?.runningPurpose,
-      strength: block.choice?.strengthPurpose,
-      readyWhen: block.choice?.readyWhen
-    })),
+    ...(outline.usualWeekKm ? { usualKmPerWeekForThisGoal: `${outline.usualWeekKm.low}-${outline.usualWeekKm.high}` } : {}),
+    ...(outline.heldBackBy ? { heldBackBy: outline.heldBackBy } : {}),
+    ...(outline.evidence ? { basedOn: outline.evidence.map((entry) => entry.text) } : {}),
+    periods: outline.blocks.filter((block) => addDays(block.to, 6) >= today).slice(0, HALF_YEAR_PERIODS_IN_PROMPT).map((block) => {
+      const weeks = normalWeeks(block);
+      return compact({
+        from: dayText(block.from),
+        until: dayText(addDays(block.to, 6)),
+        kmPerWeek: perWeek(weeks, (week) => week.km),
+        runsPerWeek: weeks.at(-1)?.runs,
+        /** One normal week after the other. */
+        hardRuns: weeks.flatMap((week) => (week.hardRuns?.length ? [week.hardRuns.map(hardRunText).join(" + ")] : [])),
+        ...Object.fromEntries(GOAL_METRICS.map((metric) => [`${metric}PerWeek`, perWeek(weeks, (week) => week[metric])])),
+        running: block.choice?.runningPurpose,
+        strength: block.choice?.strengthPurpose,
+        readyWhen: block.choice?.readyWhen
+      });
+    }),
     tests: tests.slice(0, HALF_YEAR_PERIODS_IN_PROMPT),
     expected: {
       race: expected(outline.expectations.raceSeconds),

@@ -1509,6 +1509,16 @@ func kmNumber(_ km: Double, locale: Locale = .current) -> String {
     km.formatted(.number.precision(.fractionLength(0...1)).rounded(rule: .toNearestOrAwayFromZero).locale(locale))
 }
 
+/// The length of a part of a run: "400 m", "1.6 km".
+func runStepLength(meters: Int, locale: Locale = .current) -> String {
+    meters >= 1_000 ? "\((Double(meters) / 1_000).formatted(.number.precision(.fractionLength(0...2)).locale(locale))) km" : "\(meters) m"
+}
+
+/// "20 sec", "3 min"
+func runStepLength(seconds: Int) -> String {
+    seconds < 120 ? "\(seconds) sec" : durationText(seconds: seconds)
+}
+
 /// One line of a planned run: "Strides", "4 × 20 sec", "Fast but relaxed, 80 sec easy jog between".
 struct RunWorkoutLine: Equatable {
     var title: String
@@ -1526,12 +1536,7 @@ func runWorkoutLines(for session: WorkoutSession, locale: Locale = .current) -> 
     let steps = session.runSteps
     guard steps.count > 1 else { return [] }
     func length(_ step: RunStep) -> String {
-        if let seconds = step.seconds {
-            return seconds < 120 ? "\(seconds) sec" : durationText(seconds: seconds)
-        }
-        return step.meters >= 1_000
-            ? "\((Double(step.meters) / 1_000).formatted(.number.precision(.fractionLength(0...2)).locale(locale))) km"
-            : "\(step.meters) m"
+        step.seconds.map { runStepLength(seconds: $0) } ?? runStepLength(meters: step.meters, locale: locale)
     }
     // Compared as shown: the metres of a timed step are only an estimate.
     func isSame(_ index: Int, as step: RunStep) -> Bool {

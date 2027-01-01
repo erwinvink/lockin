@@ -331,9 +331,26 @@ final class DesignScreenshotTour: XCTestCase {
         app.reveal(running, .up)
         running.coordinate(withNormalizedOffset: CGVector(dx: 0.52, dy: 0.7)).tap()
         snap(app, "half-year-6-week-in-april", in: directory)
-        for page in 7...10 {
+        running.coordinate(withNormalizedOffset: CGVector(dx: 0.7, dy: 0.7)).tap()
+        snap(app, "half-year-7-week-in-may", in: directory)
+        app.swipeUp(velocity: .slow)
+        snap(app, "half-year-8-hard-runs", in: directory)
+        app.swipeUp(velocity: .slow)
+        snap(app, "half-year-9-strength", in: directory)
+        let parts = app.buttons.matching(identifier: "season-part")
+        app.reveal(parts.element(boundBy: 0), .up)
+        app.swipeUp(velocity: .slow)
+        snap(app, "half-year-10-first-part", in: directory)
+        app.reveal(parts.element(boundBy: 1), .up)
+        parts.element(boundBy: 1).tap()
+        app.swipeUp(velocity: .slow)
+        snap(app, "half-year-11-tempo-part", in: directory)
+        parts.element(boundBy: 1).tap()
+        app.reveal(parts.element(boundBy: 6), .up)
+        snap(app, "half-year-12-closed-parts", in: directory)
+        for page in 13...14 {
             app.swipeUp(velocity: .slow)
-            snap(app, "half-year-\(page)-further", in: directory)
+            snap(app, "half-year-\(page)-sources", in: directory)
         }
     }
 
@@ -622,14 +639,15 @@ final class FitnessAppUITests: XCTestCase {
 
         // What it may bring, and every week from this one on.
         XCTAssertTrue(app.element("What to expect by .+").waitForExistence(timeout: 5))
-        XCTAssertTrue(app.element("5K, After a test, now about 28:45, goal 17:30").exists)
+        XCTAssertTrue(app.element("5K, Test on .+, now about 28:45, goal 17:30").exists)
         XCTAssertTrue(app.element("Push-ups in one set, 40–55, now .+, goal .+").exists)
         let running = app.descendants(matching: .any)["season-chart-running"]
         let pullUps = app.descendants(matching: .any)["season-chart-pullUps"]
         func week(_ chart: XCUIElement) -> String { chart.value as? String ?? "" }
-        XCTAssertNotNil(week(running).range(of: "^This week, .+ planned, longest run about ", options: .regularExpression), week(running))
+        XCTAssertNotNil(week(running).range(of: "^This week, building week 1 of 2, [0-9]+ runs, (longest|timed 5K on) ", options: .regularExpression), week(running))
 
-        // A tap chooses a week in all charts, and so does a finger that slides over them.
+        // A tap chooses a week in all charts, and so does a finger that slides over them. The charts stay where they are.
+        let place = running.frame.minY
         running.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.7)).tap()
         let tapped = week(running)
         XCTAssertFalse(tapped.hasPrefix("This week"), tapped)
@@ -637,6 +655,7 @@ final class FitnessAppUITests: XCTestCase {
         running.coordinate(withNormalizedOffset: CGVector(dx: 0.3, dy: 0.7))
             .press(forDuration: 0.05, thenDragTo: running.coordinate(withNormalizedOffset: CGVector(dx: 0.6, dy: 0.7)))
         XCTAssertNotEqual(week(running), tapped)
+        XCTAssertEqual(running.frame.minY, place, accuracy: 0.5)
 
         // "Now" under the bars leads back to this week.
         app.buttons.matching(identifier: "season-now").firstMatch.tap()
@@ -658,6 +677,8 @@ final class FitnessAppUITests: XCTestCase {
         XCTAssertEqual(parts.element(boundBy: 0).value as? String, "open")
         app.reveal(parts.element(boundBy: 1), .up)
         XCTAssertEqual(parts.element(boundBy: 1).value as? String, "closed")
+        let closed = parts.element(boundBy: 1).label.replacingOccurrences(of: "\u{00A0}", with: " ")
+        XCTAssertTrue(closed.contains("km a week, 3 to 5 × 1 km tempo"), closed)
         parts.element(boundBy: 1).tap()
         XCTAssertTrue(app.element(".*Push-ups get more sets on two days.").waitForExistence(timeout: 5))
         XCTAssertEqual(parts.element(boundBy: 1).value as? String, "open")

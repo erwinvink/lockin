@@ -61,9 +61,11 @@ test("the running skill stays short and leaves the computed limits to the reques
 test("the running skill uses the half-year outline as a direction and never as a debt", () => {
   const section = SKILL.split("\n## ").find((text) => text.startsWith("The half-year outline"));
   assert.ok(section, "SKILL.md explains the outline");
-  for (const field of ["outputRules.seasonOutline", "purpose", "wholeWeek", "doneAndToday"]) assert.ok(section.includes(`\`${field}\``), field);
+  for (const field of ["outputRules.seasonOutline", "purpose", "hardRuns", "wholeWeek", "doneAndToday"]) assert.ok(section.includes(`\`${field}\``), field);
   assert.match(section, /never earns an extra run/);
   assert.match(section, /missed kilometres stay behind/);
+  assert.match(section, /Start from them: the same effort, about the same work/);
+  assert.match(FIVE_K, /When the half-year outline names the week's hard runs, start from those/);
 });
 
 test("a timed 5K has two easy days on both sides", () => {

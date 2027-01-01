@@ -319,6 +319,7 @@ function compactConsoleEvent(event: OpenAITelemetryEvent): Record<string, unknow
     outputTokens: event.usage?.outputTokens,
     reasoningTokens: event.usage?.reasoningTokens,
     totalTokens: event.usage?.totalTokens,
+    webSearchCalls: event.usage?.webSearchCalls,
     estimatedCostUSD: event.estimatedCostUSD,
     validationMessageCount: event.validationMessages?.length
   };

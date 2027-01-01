@@ -3,8 +3,10 @@ import { round1 } from "./numbers";
 import { NORMAL_READINESS_STATES } from "./readiness-state";
 import { recoveryDays } from "./recovery-days";
 import { runningGuardrails, weeklyBudgetAfterToday } from "./running-guardrails";
+import { QUALITY_RUN_KINDS } from "./running-phase-limits";
 import { seasonFrame, type SeasonFocus, type SeasonFrameWeek, type SeasonWeekKind } from "./season-frame";
-import { OUTLINE_LIMITS, type SeasonLead, type SeasonOutline, type SeasonOutlineWeek, type SeasonRange, type StrengthFocus } from "./season-outline";
+import { hardRunText } from "./season-hard-runs";
+import { OUTLINE_LIMITS, weekHolds, type SeasonLead, type SeasonOutline, type SeasonOutlineWeek, type SeasonRange, type StrengthFocus } from "./season-outline";
 import { ordinaryWeekCap, seasonHistory, strengthSessionsPerWeek } from "./season-start";
 import { sessionBudget } from "./session-budget";
 import { addDays, dayOfMidnight, daysFrom, mondayOf, PLANNED_OFFSETS, type DayKey } from "./training-weeks";
@@ -32,6 +34,8 @@ export type DirectionWeek = {
   focus?: ExerciseFocus;
   purpose?: string;
   tests?: string[];
+  /** The hard runs beside the long run, for the whole week: where the coach starts from. Also named when the distance no longer fits. */
+  hardRuns?: string[];
   /** Monday to Sunday, from and to. */
   wholeWeek?: Record<string, string | number>;
   /** Of the week that is under way: finished work and what is planned today. */
@@ -56,14 +60,15 @@ export function seasonDirection(outline: SeasonOutline, request: CoachRequest, c
     const kind = week.monday > today ? nextWeekKind(week.kind, dayOffsets, context) : week.kind;
     const tests = week.events.flatMap((event) => (event.kind === "strength_test" ? [] : [`${event.kind === "race" ? "race" : "timed 5K"} on ${event.date} (dayOffset ${daysFrom(today, event.date)})`]));
     // A calendar that moved since the outline was written keeps the job of the week, but not its amounts.
-    const holds = own.holds && planned.kind === kind && NORMAL_READINESS_STATES.has(context.readiness.state);
+    const counts = planned.kind === kind && NORMAL_READINESS_STATES.has(context.readiness.state);
     return [{
       from: week.monday, until: addDays(week.monday, 6), dayOffsets, kind: KIND[kind],
       ...(choice ? { leads: choice.leads } : {}),
       ...(discipline === "running" ? { runningFocus: week.focus } : choice ? { focus: exerciseFocus(choice.strengthFocus) } : {}),
       ...(choice ? { purpose: discipline === "running" ? choice.runningPurpose : choice.strengthPurpose } : {}),
       ...(tests.length > 0 ? { tests } : {}),
-      ...(holds ? { wholeWeek: own.amounts } : {}),
+      ...(counts && own.hardRuns ? { hardRuns: own.hardRuns } : {}),
+      ...(counts && own.holds ? { wholeWeek: own.amounts } : {}),
       ...(own.done ? { doneAndToday: own.done } : {})
     }];
   });
@@ -91,20 +96,31 @@ function nextWeekKind(kind: SeasonWeekKind, dayOffsets: number[], context: Coach
 
 type WeekInput = { request: CoachRequest; context: CoachContext; week: SeasonFrameWeek; planned: SeasonOutlineWeek; dayOffsets: number[]; underWay: boolean };
 /** `holds`: the days that are left can still make it a week like that, inside tonight's limits. */
-type WeekAmounts = { amounts: Record<string, string | number>; done: Record<string, number> | null; holds: boolean };
+type WeekAmounts = { amounts: Record<string, string | number>; hardRuns?: string[]; done: Record<string, number> | null; holds: boolean };
 
-function runningWeek({ request, context, planned, dayOffsets, underWay }: WeekInput): WeekAmounts {
+function runningWeek({ request, context, week, planned, dayOffsets, underWay }: WeekInput): WeekAmounts {
   const guardrails = runningGuardrails(context);
-  const { today, availability } = guardrails;
-  const done = underWay ? round1((thisWeek(request, context)?.km ?? 0) + (today?.source === "planned" ? today.distanceKm : 0)) : 0;
+  const { availability } = guardrails;
+  const today = guardrails.today?.source === "planned" ? guardrails.today : null;
+  const finished = underWay ? thisWeek(request, context) : undefined;
+  const done = underWay ? round1((finished?.km ?? 0) + (today?.distanceKm ?? 0)) : 0;
+  const hardToday = today?.kinds.some((kind) => QUALITY_RUN_KINDS.has(kind) || kind === "race") ? 1 : 0;
   const days = Math.min(OUTLINE_LIMITS.mostRunsPerWeek, dayOffsets.filter((offset) => availability.offsets.includes(offset)).length);
-  // A timed 5K or a race takes the place of the long run: no run of that week is longer than tonight's limit for one.
-  const longest = planned.longestRunKm ?? guardrails.longRun?.capKm ?? Number.POSITIVE_INFINITY;
-  const daysHold = days > 0 ? longest * (1 + OUTLINE_LIMITS.otherRunShare * (days - 1)) : 0;
+  // A timed 5K takes the place of the long run and of the hard run, also when it joined the week after the outline was written.
+  const timed = week.events.some((event) => event.kind === "timed_5k");
+  const plannedLongest = timed ? null : planned.longestRunKm;
+  // Then, and beside a race, no run is longer than tonight's limit for one.
+  const longest = plannedLongest ?? guardrails.longRun?.capKm ?? Number.POSITIVE_INFINITY;
+  const daysHold = days > 0 ? weekHolds(longest, days) : 0;
   const most = underWay ? done + Math.min(daysHold, weeklyBudgetAfterToday(guardrails) ?? Number.POSITIVE_INFINITY) : ordinaryWeekCap(context);
   return {
-    amounts: { ...(planned.km ? { km: rangeText(planned.km) } : {}), ...(planned.longestRunKm !== null ? { longestRunKm: planned.longestRunKm } : {}) },
-    done: underWay ? { km: done } : null,
+    amounts: {
+      ...(planned.km ? { km: rangeText(planned.km) } : {}),
+      ...(plannedLongest !== null ? { longestRunKm: plannedLongest } : {}),
+      ...(planned.runs !== undefined ? { runs: planned.runs } : {})
+    },
+    hardRuns: planned.hardRuns && (timed ? [] : planned.hardRuns.map(hardRunText)),
+    done: underWay ? { km: done, runs: (finished?.runs ?? 0) + (today ? 1 : 0), hardRuns: (finished?.hardRuns ?? 0) + hardToday } : null,
     holds: planned.km !== null && planned.km.low <= most
   };
 }

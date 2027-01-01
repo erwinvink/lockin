@@ -1,4 +1,4 @@
-// Standard text prices in USD per million tokens, checked 2026-12-29.
+// Standard text prices in USD per million tokens, checked 2027-01-01.
 // https://developers.openai.com/api/docs/pricing
 // https://developers.openai.com/api/docs/guides/prompt-caching
 type TextPrice = {
@@ -14,6 +14,7 @@ export const ASTRA = "gpt-6.3-astra";
 export const astraPrice = { input: 8, cached: 0.4, write30m: 10, write12h: 20, output: 40, longContext: true };
 const standard: Record<string, TextPrice> = {
   [ASTRA]: astraPrice,
+  "gpt-6.2-sol": { input: 2, cached: 0.1, write30m: 2.5, output: 10, longContext: true },
   "gpt-6.1-sol": { input: 2, cached: 0.1, write30m: 2.5, output: 10, longContext: true },
   "gpt-5.5": { input: 5, cached: 0.5, output: 30, longContext: true },
   "gpt-5.4": { input: 2.5, cached: 0.25, output: 15, longContext: true },
@@ -21,6 +22,9 @@ const standard: Record<string, TextPrice> = {
   "gpt-5.4-nano": { input: 0.2, cached: 0.02, output: 1.25 },
   "gpt-5-mini": { input: 0.25, cached: 0.025, output: 2 }
 };
+
+/** One call of the web search tool, beside the tokens of what it finds. */
+const WEB_SEARCH_MICRO_USD = 10_000;
 
 export type OpenAIUsageMetrics = {
   inputTokens: number | null;
@@ -31,6 +35,7 @@ export type OpenAIUsageMetrics = {
   outputTokens: number | null;
   reasoningTokens: number | null;
   totalTokens: number | null;
+  webSearchCalls?: number;
 };
 
 function record(value: unknown): Record<string, unknown> {
@@ -49,6 +54,8 @@ export function extractOpenAIUsage(response: unknown): OpenAIUsageMetrics {
   const total = count(input.cache_write_tokens);
   const short = count(writes.ttl_30m_tokens);
   const long = count(writes.ttl_12h_tokens);
+  const items = record(response).output;
+  const searches = Array.isArray(items) ? items.filter((item) => record(item).type === "web_search_call").length : 0;
   return {
     inputTokens: count(usage.input_tokens ?? usage.prompt_tokens),
     cachedInputTokens: count(input.cached_tokens),
@@ -57,7 +64,8 @@ export function extractOpenAIUsage(response: unknown): OpenAIUsageMetrics {
     ...(long !== null ? { cacheWrite12hTokens: long } : {}),
     outputTokens: count(usage.output_tokens ?? usage.completion_tokens),
     reasoningTokens: count(output.reasoning_tokens),
-    totalTokens: count(usage.total_tokens)
+    totalTokens: count(usage.total_tokens),
+    ...(searches > 0 ? { webSearchCalls: searches } : {})
   };
 }
 
@@ -79,6 +87,7 @@ export function estimateOpenAICostUSD(model: string, usage: OpenAIUsageMetrics):
   const inputs = ordinary * price.input + cached * price.cached +
     short * (price.write30m ?? 0) + long * (price.write12h ?? 0);
   // Reasoning is part of output_tokens. Do not charge for it twice.
-  const microUSD = inputs * (extended ? 2 : 1) + usage.outputTokens * price.output * (extended ? 1.5 : 1);
+  const microUSD = inputs * (extended ? 2 : 1) + usage.outputTokens * price.output * (extended ? 1.5 : 1) +
+    (usage.webSearchCalls ?? 0) * WEB_SEARCH_MICRO_USD;
   return { usd: Math.round(microUSD * 1000) / 1_000_000_000, model: name };
 }

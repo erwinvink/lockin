@@ -2,9 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { zonedDateTimeToUTC } from "../local-time";
 import { writeSeason } from "./season-answer";
-import { diaryRequest, localTime, seasonAnswer, seasonContext, strengthSession } from "./season-outline.fixtures";
+import { diaryRequest, localTime, RESEARCH, seasonAnswer, seasonContext, strengthSession } from "./season-outline.fixtures";
 import type { SeasonOutline } from "./season-outline";
-import { reviewedOutline, seasonReview } from "./season-review";
+import type { SeasonResearch } from "./season-research";
+import { fitsTonight, reviewedOutline, seasonReview } from "./season-review";
 import { addDays, mondayOf, type DayKey } from "./training-weeks";
 import type { CoachRequest, PlannedSession, TrainingLog } from "./types";
 
@@ -28,9 +29,12 @@ function lived(until: DayKey, changed: Record<DayKey, number> = {}): Record<DayK
 /** The outline as every Monday so far reviewed it: on a Monday this week's review is still to come. */
 const reviewedBefore = (today: DayKey): SeasonOutline => ({ ...outline, reviewedOn: mondayOf(addDays(today, -1)) });
 
-function reasonsOn(today: DayKey, changed: Record<DayKey, number> = {}, edit: (request: CoachRequest) => CoachRequest = (request) => request, from: SeasonOutline | null = reviewedBefore(today)) {
+function reasonsOn(
+  today: DayKey, changed: Record<DayKey, number> = {}, edit: (request: CoachRequest) => CoachRequest = (request) => request,
+  from: SeasonOutline | null = reviewedBefore(today), research: SeasonResearch | null = null
+) {
   const request = edit(diaryRequest(today, lived(today, changed), {}, {}, [TIMED_5K]));
-  return seasonReview(from, request, seasonContext(request)).map((reason) => ({ kind: reason.kind, opens: [...reason.opens], text: reason.text }));
+  return seasonReview(from, request, seasonContext(request), research).map((reason) => ({ kind: reason.kind, opens: [...reason.opens], text: reason.text }));
 }
 const kindsOn = (...input: Parameters<typeof reasonsOn>) => reasonsOn(...input).map((reason) => reason.kind);
 
@@ -58,6 +62,35 @@ test("a new plan, another goal, other days or new rules change it the same night
   assert.deepEqual(with_({ weeklySessions: 5 }), [], "more sessions than days change nothing");
   assert.deepEqual(kindsOn(thursday, {}, undefined, { ...outline, version: outline.version - 1 }), ["version"]);
   assert.ok(reasonsOn(thursday, {}, undefined, { ...outline, version: outline.version - 1 }).every((reason) => reason.opens.join() === ALL.join()));
+});
+
+test("an outline of older rules is rewritten, and until then the week can lean on it", () => {
+  const request = diaryRequest("2026-12-31", lived("2026-12-31"));
+  const reasons = (from: SeasonOutline) => seasonReview(from, request, seasonContext(request));
+  assert.equal(fitsTonight(reasons({ ...outline, version: outline.version - 1 })), true);
+  assert.equal(fitsTonight(reasons({ ...outline, basis: { ...outline.basis, goals: { ...outline.basis.goals, pullUps: 30 } } })), false, "other goals");
+});
+
+test("new findings about the goals count the same night, once", () => {
+  const thursday = "2026-12-31";
+  const result = [{ kind: "research", opens: ALL, text: "The research about these goals is new." }];
+  assert.deepEqual(reasonsOn(thursday, {}, undefined, outline, RESEARCH), result, "also in a week that was reviewed before");
+  assert.deepEqual(reasonsOn(thursday, {}, undefined, { ...outline, researchedOn: RESEARCH.foundOn }, RESEARCH), []);
+  assert.deepEqual(reasonsOn(thursday, {}, undefined, { ...outline, researchedOn: RESEARCH.foundOn }, { ...RESEARCH, foundOn: "2026-12-30" }), result);
+  assert.deepEqual(reasonsOn(thursday, {}, undefined, { ...outline, researchedOn: RESEARCH.foundOn }), [], "findings about other goals are no findings");
+});
+
+test("a distance that was held back is looked at again on Monday, once the body no longer says so", () => {
+  const heldBack = (today: DayKey) => ({ ...reviewedBefore(today), heldBackBy: "Your calf hurts." });
+  const noted = (request: CoachRequest): CoachRequest => ({ ...request, profileNotes: "My calf hurts since December. Keep each strength session within 45 minutes." });
+  assert.deepEqual(kindsOn("2026-12-31", {}, undefined, heldBack("2026-12-31")), [], "not in the middle of the week");
+  assert.deepEqual(kindsOn("2027-01-04", {}, noted, heldBack("2027-01-04")), [], "the note is still there");
+  assert.deepEqual(reasonsOn("2027-01-11", {}, noted, heldBack("2027-01-11")), [
+    { kind: "recovered", opens: ["running"], text: 'The distance is held back: "Your calf hurts." Two weeks have passed, so see whether it still has to be.' }
+  ], "a note can be older than the pain");
+  assert.deepEqual(reasonsOn("2027-01-04", {}, undefined, heldBack("2027-01-04")), [
+    { kind: "recovered", opens: ["running"], text: 'The distance was held back: "Your calf hurts." Nothing in the data says so any more.' }
+  ]);
 });
 
 test("a trip to another time zone moves a chosen day, but not the plan", () => {

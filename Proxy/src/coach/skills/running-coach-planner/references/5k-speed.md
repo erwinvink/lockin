@@ -14,7 +14,7 @@ For a race of 10 km or shorter (`season.speedGoal`).
 
 ## The 12-week block
 
-While the race is more than 16 weeks away, `season.speedBlock` says where the athlete is. Each block starts from a higher level than the last.
+While the race is more than 16 weeks away, `season.speedBlock` says where the athlete is. Each block starts from a higher level than the last. When the half-year outline names the week's hard runs, start from those and use this table to adapt them.
 
 | `focus` | Weeks | Quality session, to choose from and adapt |
 |---|---|---|

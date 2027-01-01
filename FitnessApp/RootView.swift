@@ -91,7 +91,8 @@ func seedSpeedGoalPreview(
     let test = WorkoutSession(
         scheduledDate: yesterday, title: "5K test", weekIndex: 2, focus: .mixed, status: .completed,
         summary: "AI: Timed 5K after an easy warm-up.", estimatedDurationMinutes: 50, discipline: .running,
-        runKind: .tempo, plannedDistanceKm: 8, runZone: "All out"
+        runKind: .intervals, plannedDistanceKm: 8, runZone: "Best effort",
+        runSteps: [RunStep(kind: "warmup", meters: 2_000), RunStep(kind: "work", meters: 5_000), RunStep(kind: "cooldown", meters: 1_000)]
     )
     modelContext.insert(test)
     modelContext.insert(RunLog(sessionId: test.id, completedAt: yesterday, distanceKm: 8.1, movingSeconds: 2_950, averageHr: 168, averagePaceSecPerKm: 364))
@@ -237,33 +238,38 @@ func seedHalfYear(in modelContext: ModelContext, now: Date = Date(), calendar: C
         .init(low: (most * share * 0.84 / step).rounded() * step, high: (most * share / step).rounded() * step)
     }
 
-    // The weeks of every block, and what it aims at for running, pull-ups, push-ups and the plank.
-    let blocks: [(weeks: Int, focus: String, strength: SeasonOutline.Choice.Focus, leads: String, running: String, strengthText: String, ready: String)] = [
-        (3, "aerobic_base", .init(pullUps: "strength", pushUps: "hold", plankSeconds: "hold"), "running_distance",
+    func hard(_ effort: String, _ repeats: [Int], of meters: Int) -> [[SeasonOutline.HardRun]] {
+        repeats.map { [.init(effort: effort, repeats: $0, meters: meters, seconds: 0)] }
+    }
+    // The weeks of every block, the hard runs of its building weeks, and what it aims at for running, pull-ups, push-ups and the plank.
+    let blocks: [(
+        weeks: Int, hardRuns: [[SeasonOutline.HardRun]], focus: String, strength: SeasonOutline.Choice.Focus, leads: String, running: String, strengthText: String, ready: String
+    )] = [
+        (3, hard("fast", [6, 8], of: 100), "aerobic_base", .init(pullUps: "strength", pushUps: "hold", plankSeconds: "hold"), "running_distance",
          "Easy kilometres first, so your legs can carry the faster weeks that follow.",
          "Few reps, full rests: every pull-up slow and clean before there are more of them.",
-         "Three runs a week feel normal, and your timed 5K is done."),
-        (4, "threshold", .init(pullUps: "strength", pushUps: "volume", plankSeconds: "hold"), "running_distance",
+         "Four runs a week feel normal, and your timed 5K is done."),
+        (4, hard("threshold", [3, 4, 5], of: 1_000), "threshold", .init(pullUps: "strength", pushUps: "volume", plankSeconds: "hold"), "running_distance",
          "One run a week at a pace you can just hold for an hour, the rest easy.",
          "Pull-ups stay heavy. Push-ups get more sets on two days.",
          "The hard run feels steady to the last minute."),
-        (4, "speed", .init(pullUps: "volume", pushUps: "density", plankSeconds: "volume"), "running_speed",
+        (4, hard("five_k", [6, 8, 10], of: 400), "speed", .init(pullUps: "volume", pushUps: "density", plankSeconds: "volume"), "running_speed",
          "Shorter and faster repetitions, so 5K pace starts to feel normal.",
          "More pull-ups in smaller sets. Push-ups with shorter rests.",
          "Your timed 5K is faster than the first one."),
-        (4, "aerobic_base", .init(pullUps: "strength", pushUps: "volume", plankSeconds: "long_sets"), "pull_ups",
+        (4, hard("fast", [8, 10, 12], of: 200), "aerobic_base", .init(pullUps: "strength", pushUps: "volume", plankSeconds: "long_sets"), "pull_ups",
          "Easy distance again, a little more than in January.",
          "Pull-ups come first in every session, with the longest rests.",
          "Your best set of pull-ups has two more reps."),
-        (4, "threshold", .init(pullUps: "volume", pushUps: "long_sets", plankSeconds: "hold"), "running_distance",
+        (4, hard("threshold", [3, 4, 5], of: 1_600), "threshold", .init(pullUps: "volume", pushUps: "long_sets", plankSeconds: "hold"), "running_distance",
          "The longer hard run is back, now with more easy kilometres around it.",
          "One long set of push-ups a week, close to your best.",
-         "You run four times a week without heavy legs."),
-        (4, "speed", .init(pullUps: "density", pushUps: "long_sets", plankSeconds: "volume"), "running_speed",
+         "You run five times a week without heavy legs."),
+        (4, zip(hard("five_k", [4, 5, 6], of: 1_000), hard("fast", [6, 6, 8], of: 200)).map { $0 + $1 }, "speed", .init(pullUps: "density", pushUps: "long_sets", plankSeconds: "volume"), "running_speed",
          "Fast repetitions at 5K pace and a lighter week before you race the clock.",
          "Shorter rests between pull-ups, long sets of push-ups.",
          "You have a new 5K time."),
-        (3, "aerobic_base", .init(pullUps: "strength", pushUps: "volume", plankSeconds: "hold"), "running_distance",
+        (3, hard("fast", [10, 12], of: 200), "aerobic_base", .init(pullUps: "strength", pushUps: "volume", plankSeconds: "hold"), "running_distance",
          "Easy running while your legs take in the fast weeks.",
          "Back to slow, strong pull-ups at a higher level.",
          "")
@@ -276,6 +282,8 @@ func seedHalfYear(in modelContext: ModelContext, now: Date = Date(), calendar: C
             let isTimed = isEasier && [2, 10, 22].contains(number)
             let growth = Double(number)
             let share = isTimed ? 0.8 : isEasier ? 0.65 : 1
+            let hardest = block.hardRuns.last?.first
+            let hardRuns = isTimed ? [] : isEasier ? hardest.map { [.init(effort: $0.effort, repeats: ($0.repeats + 1) / 2, meters: $0.meters, seconds: 0)] } ?? [] : block.hardRuns[index]
             var events: [SeasonOutline.Event] = isTimed ? [.init(kind: SketchDay.timedFiveK, date: day(number * 7 + 5))] : []
             if [7, 15, 23].contains(number) {
                 events.append(.init(kind: "strength_test", metrics: ["pullUps", "pushUps", "plankSeconds"]))
@@ -283,6 +291,7 @@ func seedHalfYear(in modelContext: ModelContext, now: Date = Date(), calendar: C
             weeks.append(.init(
                 monday: day(number * 7), kind: isEasier ? "easier" : "loading", focus: isTimed && block.focus == "speed" ? "test" : block.focus,
                 events: events, km: about(50 + growth * 0.8, share, step: 1), longestRunKm: isTimed ? nil : ((16 + growth * 0.2) * share).rounded(),
+                runs: number < 15 ? 4 : 5, hardRuns: hardRuns, hardKm: Double(hardRuns.reduce(0) { $0 + $1.repeats * $1.meters }) / 1_000,
                 pullUps: about(30 + growth * 1.1, isEasier ? 0.65 : 1, step: 1), pushUps: about(175 + growth * 7, isEasier ? 0.65 : 1, step: 5),
                 plankSeconds: about(290 + growth * 11, isEasier ? 0.65 : 1, step: 10)
             ))
@@ -302,6 +311,16 @@ func seedHalfYear(in modelContext: ModelContext, now: Date = Date(), calendar: C
             pushUps: .init(low: 40, high: 55, note: "From your last sets and more work every week."),
             plankSeconds: .init(note: "You have not held it to the end yet.")
         ),
+        usualWeekKm: .init(low: 45, high: 70),
+        evidence: [
+            .init(text: "Runners at your goal time run 45 to 70 km a week, so your distance grows in every part.", sources: [
+                .init(title: "Plan for a 5K under 18 minutes", url: "https://www.trainingpeaks.com/training-plans/running/5km/tp-342808/sub-18-minute-5k-plan-km")
+            ]),
+            .init(text: "Plans for runners at your distance have one or two hard runs a week and add a repetition every other week.", sources: [
+                .init(title: "Intermediate 5K Training Plan", url: "https://www.halhigdon.com/training-programs/5k-training/intermediate-5k/"),
+                .init(title: "5K training, level two", url: "https://www.baa.org/wp-content/uploads/docs/2018-06/5k_Level_2.pdf")
+            ])
+        ],
         weeks: weeks,
         blocks: blocks.map { block in
             defer { first += block.weeks }
@@ -310,13 +329,14 @@ func seedHalfYear(in modelContext: ModelContext, now: Date = Date(), calendar: C
             ))
         }
     )
-    // Tuesday, Thursday and Saturday to run; Monday, Wednesday and Friday for strength.
+    // Tuesday, Thursday, Saturday and Sunday to run; Monday, Wednesday and Friday for strength.
     let sketch: [SketchDay] = (0..<35).compactMap { offset in
         switch offset % 7 {
         case 1: .init(date: day(offset), run: "easy")
-        case 3: .init(date: day(offset), run: "quality")
+        // The week of the timed 5K has no other hard run.
+        case 3: weeks[offset / 7].hardRuns?.first.map { .init(date: day(offset), run: "quality", hardRun: $0) } ?? .init(date: day(offset), run: "easy")
         case 5: .init(date: day(offset), run: offset == 19 ? SketchDay.timedFiveK : "long")
-        case 6: nil
+        case 6: .init(date: day(offset), run: "easy")
         default: .init(date: day(offset), strength: true)
         }
     }

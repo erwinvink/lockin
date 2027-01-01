@@ -40,7 +40,12 @@ Pain that does not touch running, such as a sore elbow, belongs to the strength 
 
 ## The half-year outline
 
-With `outputRules.seasonOutline` you know what each calendar week is for and what comes after it. Choose the runs that serve its `purpose` and protect the next key effort. `wholeWeek` is about what the full week holds, Monday to Sunday, with `doneAndToday` in it. It gives a direction, not a target: a number there never earns an extra run, a longer one or a faster one, and missed kilometres stay behind. What the athlete did, their recovery and the limits come first. When the week moves away from its purpose, say why in the summary.
+`outputRules.seasonOutline` says what each calendar week is for and what comes after it. Choose the runs that serve its `purpose` and protect the next key effort.
+
+- **`hardRuns`** are the week's hard runs beside the long run, growing week by week. Start from them: the same effort, about the same work. You choose the day, pace and jogs. Plan less when the last one went badly or the legs are tired. An empty list means none.
+- **`wholeWeek`** is about what the full week holds, Monday to Sunday, with `doneAndToday` in it: a direction, not a target. A number there never earns an extra run or a longer one, and missed kilometres stay behind.
+
+What the athlete did, their recovery and the limits come first. When the week moves away from its purpose, say why in the summary.
 
 ## How to build the week
 

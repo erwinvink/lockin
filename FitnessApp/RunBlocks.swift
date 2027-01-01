@@ -111,20 +111,25 @@ extension RunLog {
 /// run, one per kilometre of a steady run. Without laps every kilometre has the
 /// average of the run.
 func finishedRunBlocks(of log: RunLog, plannedKind: RunKind?) -> [RunBlock] {
-    let isQuality = plannedKind?.isQuality ?? true
     let laps = log.timedLaps
     guard !laps.isEmpty else {
         let pace = averagePaceSecPerKm(of: log)
         guard log.movingSeconds > 0, pace > 0 else { return [] }
         return kilometreBlocks(meters: log.distanceKm * 1_000, speed: 1_000 / Double(pace), isHard: isHardThroughout(plannedKind))
     }
-    let averageSpeed = laps.reduce(0) { $0 + Double($1.meters) } / laps.reduce(0) { $0 + $1.seconds }
+    func speed(of laps: [RunLap]) -> Double { laps.reduce(0) { $0 + Double($1.meters) } / laps.reduce(0) { $0 + $1.seconds } }
     let hasLegs = laps.contains { $0.kind == "work" }
+    // The watch calls easy running "work" too. In an easy run the strides are clearly faster than the
+    // rest of it. A run that was not in the plan has its own measure of easy when it has a warm-up or
+    // a cool-down; what is between the repetitions can be walking.
+    let around = plannedKind == nil ? laps.filter { ["warmup", "cooldown"].contains($0.kind) } : []
+    let hardFrom = plannedKind?.isQuality == true ? 0 : around.isEmpty ? speed(of: laps) * 1.2 : speed(of: around) * 1.1
     return laps.map { lap in
-        let speed = Double(lap.meters) / lap.seconds
-        // The watch calls the easy running of an easy run "work" too; its strides are clearly faster.
-        let isHard = lap.kind == "work" && (isQuality || speed > averageSpeed * 1.2)
-        return RunBlock(kind: lap.kind, seconds: lap.seconds, speed: speed, isHard: lap.kind == "run" && !hasLegs ? isHardThroughout(plannedKind) : isHard)
+        let speed = speed(of: [lap])
+        return RunBlock(
+            kind: lap.kind, seconds: lap.seconds, speed: speed,
+            isHard: lap.kind == "run" && !hasLegs ? isHardThroughout(plannedKind) : lap.kind == "work" && speed >= hardFrom
+        )
     }
 }
 

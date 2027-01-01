@@ -6,6 +6,7 @@ import { RUNNING_LIMITS } from "./running-limits";
 import { phaseForDaysToRace, TAPER_LIMITS } from "./running-phase-limits";
 import { postRaceDaysFor } from "./season";
 import { seasonBlocks, type SeasonFocus, type SeasonFrameWeek } from "./season-frame";
+import { easierHardRuns, fitHardRuns, hardKm, hardRunText, isReadableHardRun, type HardRun } from "./season-hard-runs";
 import { leastStrengthWeek, longRunShare, strengthSessionsPerWeek, type SeasonHistoryWeek, type SeasonStart } from "./season-start";
 import { sessionBudget } from "./session-budget";
 import { TEST_KM, TEST_MIN_KM } from "./speed-goal";
@@ -15,10 +16,11 @@ import type { CoachContext, CoachRequest } from "./types";
 
 /**
  * The season outline: 26 weeks with an amount per week. The season coach
- * decides the biggest normal week of every block; this module keeps those
- * choices inside what a block may add and draws the weeks between them. Every
- * week is projected through the limits of the nightly plan, so the outline
- * never asks for a week that the plan of that night would refuse.
+ * decides the biggest normal week of every block, how many runs its weeks have
+ * and the hard runs of each of them; this module keeps those choices inside
+ * what a block may add and draws the weeks between them. Every week is
+ * projected through the limits of the nightly plan, so the outline never asks
+ * for a week that the plan of that night would refuse.
  */
 export const OUTLINE_LIMITS = {
   /** Most above the block before: a share, or a fixed step when that is more. */
@@ -36,6 +38,8 @@ export const OUTLINE_LIMITS = {
   /** What fits in a week: the longest run, and this share of it on every other running day. */
   otherRunShare: 0.75,
   mostRunsPerWeek: 5,
+  /** Runs a week that a block may have above the one before it. */
+  moreRunsPerBlock: 1,
   /** No training run needs to be longer, by race distance. */
   longestRunKm: [{ raceKm: 10, km: 16 }, { raceKm: 21.5, km: 22 }, { raceKm: 42.5, km: 32 }, { raceKm: Number.POSITIVE_INFINITY, km: 45 }],
   /** Half the width of a range: the first three weeks, up to week 8, up to week 16 and after that. */
@@ -56,7 +60,14 @@ export type StrengthFocus = "strength" | "volume" | "density" | "long_sets" | "h
 export type SeasonBlockAnswer = {
   block: number;
   leads: SeasonLead;
-  running: { biggestWeekKm: number; longestRunKm: number; purpose: string };
+  running: {
+    biggestWeekKm: number;
+    longestRunKm: number;
+    runsPerWeek: number;
+    purpose: string;
+    /** The normal weeks by their Monday. */
+    hardRuns: Array<{ week: DayKey; runs: HardRun[] }>;
+  };
   pullUps: { focus: StrengthFocus; weeklyReps: number };
   pushUps: { focus: StrengthFocus; weeklyReps: number };
   plank: { focus: StrengthFocus; weeklySeconds: number };
@@ -72,6 +83,11 @@ export type SeasonOutlineWeek = SeasonFrameWeek & {
   km: SeasonRange | null;
   /** Null in a week whose timed 5K or race takes its place, and in the easy weeks around a race. */
   longestRunKm: number | null;
+  /** How many runs, and the hard ones beside the longest run. Absent around a race, whose own rules decide, and in an outline of version 1. */
+  runs?: number;
+  hardRuns?: HardRun[];
+  /** Their repetitions together, timed ones at the athlete's pace. */
+  hardKm?: number;
   /** Planned strict reps (seconds for the plank): sets times reps. Null while they are no measure. */
 } & Record<GoalMetric, SeasonRange | null>;
 
@@ -109,7 +125,10 @@ export type SeasonBasis = {
 export type SeasonExpectation = { low: number | null; high: number | null; note: string };
 
 /** Raise it when a change in the rules makes an outline of before wrong; every outline is then written again. */
-export const OUTLINE_VERSION = 1;
+export const OUTLINE_VERSION = 2;
+
+/** What was found about these goals and how it counts for this athlete, with the pages it comes from. */
+export type SeasonEvidence = { text: string; sources: Array<{ title: string; url: string }> };
 
 export type SeasonOutline = {
   version: number;
@@ -117,11 +136,18 @@ export type SeasonOutline = {
   /** The Monday of the week in which it was last held against what the athlete did. */
   reviewedOn: DayKey;
   basis: SeasonBasis;
+  /** The day of the research it leans on; absent when there was none yet. */
+  researchedOn?: DayKey;
   summary: string;
   whatChanged: string;
   later: string;
   assumptions: string[];
   expectations: Record<"raceSeconds" | GoalMetric, SeasonExpectation>;
+  /** What most runners with this goal run in a normal week, in km; absent without a goal time. */
+  usualWeekKm?: SeasonRange;
+  /** What keeps the distance lower than the goal asks, in the coach's words; absent when nothing does. */
+  heldBackBy?: string;
+  evidence?: SeasonEvidence[];
   /** Up to twelve weeks that are over, as they were planned, and the weeks ahead. */
   weeks: SeasonOutlineWeek[];
   blocks: SeasonOutlineBlock[];
@@ -168,6 +194,11 @@ export function stepShare(weeks: SeasonFrameWeek[]): number {
   return Math.min(1, Math.max(0, loadingWeeks(weeks) - 1) / (OUTLINE_LIMITS.fullStepLoadingWeeks - 1));
 }
 
+/** What a week of this many runs holds: the longest one, and a share of it on every other running day. */
+export function weekHolds(longestRunKm: number, runs: number): number {
+  return longestRunKm * (1 + OUTLINE_LIMITS.otherRunShare * (runs - 1));
+}
+
 /** The most a block may hold after `before`, by the step alone. */
 export function mostAfter(track: SeasonTrack, before: number, share: number): number {
   const step = OUTLINE_LIMITS.step[track];
@@ -179,12 +210,16 @@ export function drawSeason(input: {
   start: SeasonStart;
   history: SeasonHistoryWeek[];
   limits: OutlineLimits;
+  /** The pace that timed repetitions are counted at, in seconds per km. */
+  workPace: number;
   /** One for every block of decidedBlocks, in order. */
   answers: SeasonBlockAnswer[];
+  /** The least the biggest week of each of those blocks holds (season-distance.ts), or null when it may hold less. */
+  leastKm?: Array<number | null>;
   /** The outline before this one, and the topics of it that nothing touched: their weeks stay as they are. */
   kept?: { outline: SeasonOutline; topics: ReadonlySet<SeasonTopic> };
 }): SeasonDrawing {
-  const { limits } = input;
+  const { limits, workPace } = input;
   const keptWeek = (week: SeasonFrameWeek, topic: SeasonTopic) => {
     const old = input.kept?.topics.has(topic) ? input.kept.outline.weeks.find((entry) => entry.monday === week.monday) : undefined;
     return old?.kind === week.kind ? old : null;
@@ -193,6 +228,7 @@ export function drawSeason(input: {
   const weeks: SeasonOutlineWeek[] = [];
   const line = runningLine(input.history, input.start, limits);
   const answers = [...input.answers];
+  const leastKm = [...(input.leastKm ?? [])];
   let before: SeasonAmounts = {
     weekKm: input.start.running.weeklyKm,
     longestRunKm: input.start.running.longestRunKm,
@@ -200,16 +236,33 @@ export function drawSeason(input: {
     pushUps: input.start.pushUps.weekly,
     plankSeconds: input.start.plankSeconds.weekly
   };
+  let runs = Math.min(limits.runsPerWeek, input.start.running.runsPerWeek);
+  // What an easier week keeps half of: the hard runs of the last normal week, also when that one is over. A timed 5K says nothing about them.
+  const setsHardRuns = (week: SeasonFrameWeek) => week.kind === "loading" && !isTestWeek(week);
+  let lastHardRuns = input.kept?.outline.weeks.filter((week) => week.monday < input.frame[0].monday && setsHardRuns(week)).at(-1)?.hardRuns ?? [];
 
   const blocks = seasonBlocks(input.frame).map((blockWeeks, index, all): SeasonOutlineBlock => {
     const loading = loadingWeeks(blockWeeks);
     const answer = loading > 0 ? answers.shift() ?? null : null;
+    const leastWeekKm = loading > 0 ? leastKm.shift() ?? null : null;
     const old = input.kept?.outline.blocks.find((entry) => entry.to === blockWeeks.at(-1)!.monday)?.amounts ?? null;
     const isKept = (topic: SeasonTopic) => old !== null && blockWeeks.every((week) => keptWeek(week, topic) !== null);
     const afterRace = index > 0 && loadingWeeks(all[index - 1]) === 0;
-    const step = { up: stepShare(blockWeeks), least: afterRace ? 0 : OUTLINE_LIMITS.leastShare };
+    const note = (text: string) => notes.push(`Block ${index + 1}: ${text}`);
+    const step = { up: stepShare(blockWeeks), least: afterRace ? 0 : OUTLINE_LIMITS.leastShare, leastWeekKm };
+    if (answer) {
+      const most = Math.min(limits.runsPerWeek, runs + OUTLINE_LIMITS.moreRunsPerBlock);
+      // One run a week leaves no room for a hard one, so that is only for the first block and for who has one day.
+      const fewest = index > 0 ? Math.min(2, most) : 1;
+      runs = Math.max(fewest, Math.min(most, Math.round(answer.running.runsPerWeek)));
+      // The least distance takes as many runs as it needs beside the longest run a block may have.
+      const longest = Math.min(limits.longestRunKm, mostAfter("longestRunKm", before.longestRunKm, step.up));
+      const least = Math.min(leastWeekKm ?? 0, mostAfter("weekKm", before.weekKm, step.up));
+      while (runs < most && weekHolds(longest, runs) < least) runs += 1;
+      if (runs !== answer.running.runsPerWeek && !isKept("running")) note(`${answer.running.runsPerWeek} runs a week became ${runs}.`);
+    }
     const top: SeasonAmounts = {
-      ...(answer ? withinLimits(answer, before, step, limits, (note) => notes.push(`Block ${index + 1}: ${note}`)) : before),
+      ...(answer ? withinLimits(answer, before, step, limits, runs, note) : before),
       ...(isKept("running") ? { weekKm: old!.weekKm, longestRunKm: old!.longestRunKm } : {}),
       ...Object.fromEntries(GOAL_METRICS.filter(isKept).map((metric) => [metric, old![metric]]))
     };
@@ -217,9 +270,14 @@ export function drawSeason(input: {
     for (const week of blockWeeks) {
       const at = (track: SeasonTrack) => climb(before[track], top[track], rise, loading);
       const row = weeks.length + 1;
+      const keptRunning = keptWeek(week, "running");
+      if (keptRunning?.runs !== undefined) runs = keptRunning.runs;
+      const running = line.next(week, row, { km: at("weekKm"), longest: at("longestRunKm"), runs }, keptRunning);
+      const hardRuns = keptRunning ? keptRunning.hardRuns : hardRunsOf(week, answer, lastHardRuns, { weekKm: middle(running.km), runsPerWeek: runs, pace: workPace }, note);
+      if (hardRuns && setsHardRuns(week)) lastHardRuns = hardRuns;
       const strength = strengthWeek(week, row, (metric) => (week.kind === "loading" ? at(metric) : top[metric]), limits);
       for (const metric of GOAL_METRICS) strength[metric] = (keptWeek(week, metric) ?? strength)[metric];
-      weeks.push({ ...week, ...line.next(week, row, { km: at("weekKm"), longest: at("longestRunKm") }, keptWeek(week, "running")), ...strength });
+      weeks.push({ ...week, ...running, ...(hardRuns ? { runs, hardRuns, hardKm: keptRunning?.hardKm ?? hardKm(hardRuns, workPace) } : {}), ...strength });
       if (week.kind === "loading") rise += 1;
     }
     if (isKept("running")) before = top;
@@ -244,6 +302,26 @@ export function drawSeason(input: {
   });
   return { weeks, blocks, notes };
 }
+
+/** The hard runs of one week. A timed 5K is the hard run of its week, and around a race the race rules decide. */
+function hardRunsOf(
+  week: SeasonFrameWeek,
+  answer: SeasonBlockAnswer | null,
+  before: HardRun[],
+  size: { weekKm: number; runsPerWeek: number; pace: number },
+  note: (text: string) => void
+): HardRun[] | undefined {
+  if (week.kind !== "loading" && week.kind !== "easier") return undefined;
+  if (isTestWeek(week)) return [];
+  if (week.kind === "easier") return fitHardRuns(easierHardRuns(before), size);
+  const wanted = (answer?.running.hardRuns.find((entry) => entry.week === week.monday)?.runs ?? []).filter(isReadableHardRun);
+  const fitting = fitHardRuns(wanted, size);
+  const text = (runs: HardRun[]) => runs.map(hardRunText).join(" and ") || "none";
+  if (text(fitting) !== text(wanted)) note(`hard runs in the week of ${week.monday}: ${text(wanted)} became ${text(fitting)}.`);
+  return fitting;
+}
+
+const middle = (range: SeasonRange | null) => (range ? (range.low + range.high) / 2 : 0);
 
 function isTestWeek(week: SeasonFrameWeek): boolean {
   return week.events.some((event) => event.kind === "timed_5k");
@@ -276,21 +354,33 @@ function answered(answer: SeasonBlockAnswer): SeasonAmounts {
   };
 }
 
-function withinLimits(answer: SeasonBlockAnswer, before: SeasonAmounts, step: { up: number; least: number }, limits: OutlineLimits, note: (text: string) => void): SeasonAmounts {
+function withinLimits(
+  answer: SeasonBlockAnswer,
+  before: SeasonAmounts,
+  step: { up: number; least: number; leastWeekKm: number | null },
+  limits: OutlineLimits,
+  runs: number,
+  note: (text: string) => void
+): SeasonAmounts {
   const wanted = answered(answer);
   const top = { ...wanted };
+  const mostOf = (track: SeasonTrack) => Math.min(
+    mostAfter(track, before[track], step.up),
+    track === "weekKm" ? Number.POSITIVE_INFINITY : track === "longestRunKm" ? limits.longestRunKm : limits.strength[track].most
+  );
   for (const track of SEASON_TRACKS) {
-    const strength = track === "weekKm" || track === "longestRunKm" ? null : limits.strength[track];
-    const most = Math.min(mostAfter(track, before[track], step.up), strength?.most ?? Number.POSITIVE_INFINITY, track === "longestRunKm" ? limits.longestRunKm : Number.POSITIVE_INFINITY);
-    const least = Math.min(most, Math.max(step.least * before[track], strength?.least ?? 0));
+    const own = track === "weekKm" ? step.leastWeekKm ?? 0 : track === "longestRunKm" ? 0 : limits.strength[track].least;
+    const most = mostOf(track);
+    const least = Math.min(most, Math.max(step.least * before[track], own));
     // The start is no round number, so a block that repeats it keeps it.
     if (wanted[track] > most) top[track] = Math.max(roundDown(most, track), Math.min(before[track], most));
     else if (wanted[track] < least) top[track] = Math.min(most, roundUp(least, track));
   }
-  // The runs of a week: one longest, and the others at most three quarters of it.
-  const holds = (longest: number) => longest * (1 + OUTLINE_LIMITS.otherRunShare * (limits.runsPerWeek - 1));
-  if (top.weekKm > holds(top.longestRunKm)) top.weekKm = Math.max(1, roundDown(holds(top.longestRunKm), "weekKm"));
-  const longestShare = longRunShare(limits.runsPerWeek) * top.weekKm;
+  const least = Math.min(top.weekKm, step.leastWeekKm ?? 0);
+  // The least distance needs a longest run that carries it.
+  if (weekHolds(top.longestRunKm, runs) < least) top.longestRunKm = Math.min(mostOf("longestRunKm"), roundUp(least / weekHolds(1, runs), "longestRunKm"));
+  if (top.weekKm > weekHolds(top.longestRunKm, runs)) top.weekKm = Math.max(1, roundDown(weekHolds(top.longestRunKm, runs), "weekKm"));
+  const longestShare = longRunShare(runs) * top.weekKm;
   if (top.longestRunKm > longestShare) top.longestRunKm = roundDown(longestShare, "longestRunKm");
 
   for (const track of SEASON_TRACKS) {
@@ -329,19 +419,20 @@ function runningLine(history: SeasonHistoryWeek[], start: SeasonStart, limits: O
     return weeks.length >= 2 ? mean("mid", weeks) : start.running.weeklyKm;
   };
 
-  const live = (week: SeasonFrameWeek, row: number, km: SeasonRange, mid: number, longest: number | null) => {
+  const live = (week: SeasonFrameWeek, row: number, km: SeasonRange, mid: number, longest: number | null, runs: number) => {
     // The first week is the current one: it holds at least what is already run.
     const done = row === 1 ? soFar?.km ?? 0 : 0;
     // Beside a race the runs are short. A timed 5K says nothing about the longest run: the weeks before it do.
-    const usual = isTestWeek(week) ? 0 : longRunShare(limits.runsPerWeek) * mid;
+    const usual = isTestWeek(week) ? 0 : longRunShare(runs) * mid;
     lived.push({ monday: week.monday, low: Math.max(km.low, done), mid: Math.max(mid, done), high: Math.max(km.high, done), longest: longest ?? usual });
     if (week.kind === "loading") reached = { km: mid, longest: longest ?? reached.longest };
   };
   const recentLongestKm = () => Math.max(0, ...lived.slice(-4).map((entry) => entry.longest)) || start.running.longestRunKm;
 
-  const next = (week: SeasonFrameWeek, row: number, wanted: { km: number; longest: number }, kept: SeasonOutlineWeek | null): Pick<SeasonOutlineWeek, "km" | "longestRunKm"> => {
+  const next = (week: SeasonFrameWeek, row: number, wanted: { km: number; longest: number; runs: number }, kept: SeasonOutlineWeek | null): Pick<SeasonOutlineWeek, "km" | "longestRunKm"> => {
+    const { runs } = wanted;
     if (kept?.km) {
-      live(week, row, kept.km, (kept.km.low + kept.km.high) / 2, kept.longestRunKm);
+      live(week, row, kept.km, middle(kept.km), kept.longestRunKm, runs);
       return { km: kept.km, longestRunKm: kept.longestRunKm };
     }
     const width = halfWidth(row);
@@ -359,13 +450,13 @@ function runningLine(history: SeasonHistoryWeek[], start: SeasonStart, limits: O
       const half = Math.max(width * mid, 1);
       low = Math.min(mid - half, row === 1 ? mid : cap("low"));
       high = Math.min(mid + half, Math.max(mid, cap("high")), mostNearRace);
-      longest = tested ? null : Math.min(wanted.longest, RUNNING_LIMITS.longRunCapRatio * recentLongest, Math.max(RUNNING_LIMITS.easyRunMinimumKm, longRunShare(limits.runsPerWeek) * mid));
+      longest = tested ? null : Math.min(wanted.longest, RUNNING_LIMITS.longRunCapRatio * recentLongest, Math.max(RUNNING_LIMITS.easyRunMinimumKm, longRunShare(runs) * mid));
     } else if (week.kind === "easier") {
       const { weeklyKmTargetRatio, testWeekKm, longRunRatio } = RECOVERY_CYCLE.running;
       const reference = mean("mid");
       const roomForTest = tested && weeklyKmTargetRatio.high * reference < testWeekKm.high;
       // The other runs of a week with a timed 5K are easy ones.
-      const holds = (testKm: number) => (tested ? testKm + (limits.runsPerWeek - 1) * OUTLINE_LIMITS.otherRunShare * recentLongest : Number.POSITIVE_INFINITY);
+      const holds = (testKm: number) => (tested ? testKm + (runs - 1) * OUTLINE_LIMITS.otherRunShare * recentLongest : Number.POSITIVE_INFINITY);
       high = Math.min(roomForTest ? testWeekKm.high : weeklyKmTargetRatio.high * reference, cap("mid"), holds(TEST_KM));
       low = Math.min(roomForTest ? testWeekKm.low : weeklyKmTargetRatio.low * reference, high, holds(TEST_MIN_KM));
       mid = (low + high) / 2;
@@ -377,7 +468,7 @@ function runningLine(history: SeasonHistoryWeek[], start: SeasonStart, limits: O
       longest = week.kind === "taper" ? (TAPER_LIMITS.longRunRatio.taper_2w ?? 0.6) * recentLongest : null;
     }
     const km = { low: Math.max(0, roundDown(low, "weekKm")), high: Math.max(0, roundDown(high, "weekKm")) };
-    live(week, row, km, mid, longest);
+    live(week, row, km, mid, longest, runs);
     return { km, longestRunKm: longest === null ? null : roundDown(longest, "longestRunKm") };
   };
   return { next, lastLoading: () => reached };

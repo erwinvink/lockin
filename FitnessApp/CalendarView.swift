@@ -57,7 +57,7 @@ struct CalendarView: View {
             results: profile.flatMap { profile in
                 season.map {
                     let now = StrengthLevel(profile: profile, logs: logs, sessions: sessions, prescriptions: prescriptions).now
-                    return ExpectedResult.all($0.outline.expectations, profile: profile, now: now, race: raceGoals.first)
+                    return ExpectedResult.all($0.outline.expectations, profile: profile, now: now, race: raceGoals.first, nextTest: words.nextTest)
                 }
             } ?? [],
             tabTaps: tabTaps,
