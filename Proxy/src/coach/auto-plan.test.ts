@@ -110,6 +110,20 @@ test("post-training replans for a run that felt weak, unless weak is the athlete
   assert.equal((await decide(store, "post_training", withRuns([3, 3, 3, 3, 3, 2]), now)).action, "generate");
 });
 
+// A test sets the level of every session after it, also when it went as planned.
+test("post-training replans for a finished test, not for one that was skipped", async (t) => {
+  const afterTest = async (pushUps: number) => {
+    const { store, cleanup } = await testStore();
+    t.after(cleanup);
+    const request = requestFixture({ trainingLogs: [{ ...logFixture(), pushUps, loggedPullUps: false, loggedPlankSeconds: false, rpe: 10, plannedRPE: 10, actualRPE: 10 }] });
+    request.plannedSessions[0].exercises = [{ exercise: "pushUp", sets: 1, targetReps: 20, targetSeconds: 0, plannedEffortLabel: "max_output", plannedEffortStimulus: "test" }];
+    return (await decide(store, "post_training", request, new Date("2026-06-13T18:00:00Z"))).action;
+  };
+
+  assert.equal(await afterTest(20), "generate");
+  assert.equal(await afterTest(0), "skip");
+});
+
 test("post-training replans for a clean push-up best of 20 matched to 17", async (t) => {
   const { store, cleanup } = await testStore();
   t.after(cleanup);
@@ -241,6 +255,28 @@ test("scheduler retries a failed plan once nextRetryAt has passed (S8b)", async 
   assert.equal(triggers[0]?.force, true);
   assert.equal(triggers[0]?.retry, true);
   assert.equal(triggers[0]?.request.weekStart, "2026-06-12T22:00:00.000Z");
+});
+
+test("the scheduler plans each athlete from their newest training", async (t) => {
+  let now = new Date("2026-06-13T10:00:00Z");
+  const { store, cleanup } = await testStore(() => now);
+  t.after(cleanup);
+  for (const userId of ["user-1", "user-2"]) {
+    await store.updateUser(userId, (user) => prepareAutoPlanTrigger(user, { source: "app_active", timeZone: "Europe/Amsterdam", request: requestFixture({ userId }) }, now));
+  }
+
+  now = new Date("2026-06-13T23:45:00Z");
+  const planned: [string | undefined, number | undefined][] = [];
+  await runDueAutoPlans({
+    store,
+    runTrigger: async ({ request }) => {
+      planned.push([request?.userId, request?.trainingLogs.length]);
+      // The second athlete logs a workout while the plan of the first one is made.
+      await store.updateUser("user-2", (user) => { user.latestRequest = requestFixture({ userId: "user-2", trainingLogs: [logFixture(), { ...logFixture(), id: "log-2" }] }); });
+    }
+  });
+
+  assert.deepEqual(planned, [["user-1", 1], ["user-2", 2]]);
 });
 
 test("scheduler waits for nextRetryAt before retrying (S8b)", async (t) => {

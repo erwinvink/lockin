@@ -1,4 +1,4 @@
-import { deliveredVsPlanned, describeDelivered, didMoreThanPlanned, type DeliveredVsPlanned } from "./delivered-work";
+import { deliveredVsPlanned, describeDelivered, didMoreThanPlanned } from "./delivered-work";
 import { highEffortOffPlan, testsAGoal } from "./effort-flags";
 import { GOAL_METRICS, hardestOf, isGoalTest, LOGGED_FLAG, METRIC_LABEL, METRIC_PLURAL, metricForExercise, prescriptionEffort, type GoalMetric } from "./goal-metrics";
 import { plural, round1 } from "./numbers";
@@ -269,8 +269,7 @@ export function planChangeSignals(
   const logs = [...request.trainingLogs].sort((a, b) => Date.parse(a.completedAt) - Date.parse(b.completedAt));
   const sessionsById = new Map(request.plannedSessions.map((session) => [session.id, session]));
   for (const log of logs.filter((entry) => after(entry.completedAt))) {
-    const exercises = sessionsById.get(log.sessionId)?.exercises;
-    const reason = logChangeReason(log, deliveredVsPlanned(log, exercises), exercises);
+    const reason = logChangeReason(log, sessionsById.get(log.sessionId)?.exercises);
     if (reason) signals.push(`New log on ${day(log.completedAt)}: ${reason}.`);
   }
   for (const [metric, performance] of Object.entries(base.plannedWork.recentGoalPerformance ?? {})) {
@@ -405,17 +404,14 @@ function planMidnight(since: number, weekStart: number): number {
  * not an effort warning. Effort is judged against the plan (effort-flags.ts):
  * near-max ratings count only on work planned below very_hard.
  */
-export function logChangeReason(
-  log: TrainingLog,
-  delivered: DeliveredVsPlanned[] = [],
-  exercises?: PlannedSession["exercises"]
-): string | null {
+export function logChangeReason(log: TrainingLog, exercises: PlannedSession["exercises"]): string | null {
   if (log.painLevel >= 4) return `pain ${log.painLevel}/10`;
   if (log.fatigueLevel >= 9) return "very weak session feedback";
   if (testsAGoal(exercises)) {
     const results = testedResults(log, exercises);
     if (results.length > 0) return `test result ${results.join(", ")}`;
   }
+  const delivered = deliveredVsPlanned(log, exercises);
   if (didMoreThanPlanned(delivered)) {
     const more = delivered.filter((entry) => entry.overDelivered).map(describeDelivered).join(", ");
     const actual = log.actualRPE ?? log.rpe;
@@ -434,13 +430,13 @@ export function logChangeReason(
   return null;
 }
 
-/** The logged results of the goal exercises the session tested: "42 push-ups", "95 s plank". */
+/** The results of the goal exercises the session tested: "42 push-ups", "95 s plank". A 0 is one that was skipped. */
 function testedResults(log: TrainingLog, exercises: PlannedSession["exercises"]): string[] {
   const tested = new Set((exercises ?? [])
     .filter((exercise) => isGoalTest(prescriptionEffort(exercise)))
     .map((exercise) => metricForExercise(exercise.exercise)));
   return GOAL_METRICS
-    .filter((metric) => tested.has(metric) && log[LOGGED_FLAG[metric]])
+    .filter((metric) => tested.has(metric) && log[LOGGED_FLAG[metric]] && log[metric] > 0)
     .map((metric) => (metric === "plankSeconds" ? `${log[metric]} s plank` : `${log[metric]} ${METRIC_PLURAL[metric]}`));
 }
 

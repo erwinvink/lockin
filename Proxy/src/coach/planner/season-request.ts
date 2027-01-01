@@ -53,14 +53,14 @@ export function seasonRequestPayload(input: {
     limits: limitsForPrompt(start, decided[0] ?? [], limits, around.length > 0),
     start: {
       running: { ...start.running, weeklyKm: roundDown(start.running.weeklyKm, "weekKm"), longestRunKm: roundDown(start.running.longestRunKm, "longestRunKm") },
-      ...Object.fromEntries(GOAL_METRICS.map((metric) => [metric, strengthStart(start[metric], metric)]))
+      ...Object.fromEntries(GOAL_METRICS.map((metric) => [metric, strengthStart(start[metric], metric, request, context)]))
     },
     history: history.map(({ monday, soFar, note, ...week }) => ({ week: monday, ...(soFar ? { soFar } : {}), ...week, ...(note ? { note } : {}) })),
     athlete: {
       goals: request.goals,
       race: race && {
         name: race.name, date: dayOfMidnight(race.raceDate, request.timeZone), distanceKm: race.distanceKm, climbM: race.elevationGainM,
-        ...timeGoalOf(race, request.weekStart)
+        ...timeGoalOf(race, request.weekStart, request.timeZone)
       },
       runningDays: request.running?.runningDays ?? [],
       longRunDay: request.running?.longRunDay ?? null,
@@ -148,9 +148,15 @@ function limitsForPrompt(start: SeasonStart, firstBlock: SeasonFrameWeek[], limi
   };
 }
 
-function strengthStart(start: SeasonStart[GoalMetric], metric: GoalMetric): Record<string, unknown> {
-  const from = start.lastTest && (start.lastTest.source === "test" ? `a test on ${start.lastTest.day}` : `the athlete's own number at the start of the plan, ${start.lastTest.day}`);
-  return { best: start.best, bestFrom: from, [metric === "plankSeconds" ? "secondsAWeek" : "strictRepsAWeek"]: roundDown(start.weekly, metric) };
+function strengthStart({ best, weekly }: SeasonStart[GoalMetric], metric: GoalMetric, request: CoachRequest, context: CoachContext): Record<string, unknown> {
+  const tests = context.history.strengthTests?.[metric] ?? [];
+  const planStart = dayOfMidnight(request.planBlockStartedAt ?? "", request.timeZone);
+  const last = tests.filter((test) => planStart === null || test.day > planStart).at(-1);
+  const since = last ? `the test on ${last.day}` : `the start of the plan, ${planStart}`;
+  const bestFrom = !last && planStart === null ? null
+    : best > (last?.result ?? request.baseline[metric]) ? `a better set after ${since}`
+      : last ? since : `the athlete's own number at ${since}`;
+  return { best, bestFrom, ...(tests.length > 0 ? { tests } : {}), [metric === "plankSeconds" ? "secondsAWeek" : "strictRepsAWeek"]: roundDown(weekly, metric) };
 }
 
 function previousForPrompt(previous: SeasonOutline, thisMonday: DayKey, history: ReturnType<typeof seasonHistory>): Record<string, unknown> {

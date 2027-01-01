@@ -1,8 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { ClientInputError, parseJSONObjectBody, readRequestBody, RequestBodyTooLargeError } from "../http-body";
-import { connectGarmin, deleteWorkouts, disconnectGarmin, garminSnapshot, garminStatus, pushWorkouts } from "./garmin-client";
+import { connectGarmin, disconnectGarmin, garminSnapshot, garminStatus } from "./garmin-client";
 import {
-  GarminSyncInputError,
   getGarminSyncStatus,
   retryGarminSync,
   submitGarminSyncPlan,
@@ -32,9 +31,7 @@ export function createGarminRouteHandler(deps: GarminRouteDeps): (req: IncomingM
     }
     const route = `${req.method} ${url.pathname}`;
     // A generated week triggers watch sync automatically, including deletions.
-    if (deps.allowWorkoutWrites === false && [
-      "POST /garmin/sync-plan", "POST /garmin/retry-sync", "POST /garmin/push-workouts", "POST /garmin/delete-workouts"
-    ].includes(route)) {
+    if (deps.allowWorkoutWrites === false && ["POST /garmin/sync-plan", "POST /garmin/retry-sync"].includes(route)) {
       writeJSON(res, 403, { error: "The offline coach cannot change Garmin workouts." });
       return true;
     }
@@ -80,36 +77,10 @@ export function createGarminRouteHandler(deps: GarminRouteDeps): (req: IncomingM
           writeJSON(res, 200, await retryGarminSync(deps.syncStore, requireUserId(body.userId), deps.syncDeps));
           return true;
         }
-        case "POST /garmin/push-workouts": {
-          // Legacy route (no app caller); kept user-scoped like the rest.
-          const body = await readJSON(req);
-          const userId = requireUserId(body.userId);
-          if (!Array.isArray(body.workouts)) {
-            writeJSON(res, 400, { error: "workouts array is required" });
-            return true;
-          }
-          writeJSON(res, 200, await pushWorkouts(body.workouts, fetchImpl, { userId }));
-          return true;
-        }
-        case "POST /garmin/delete-workouts": {
-          // Legacy route (no app caller); kept user-scoped like the rest.
-          const body = await readJSON(req);
-          const userId = requireUserId(body.userId);
-          if (!Array.isArray(body.workoutIds)) {
-            writeJSON(res, 400, { error: "workoutIds array is required" });
-            return true;
-          }
-          writeJSON(res, 200, await deleteWorkouts(body.workoutIds, fetchImpl, { userId }));
-          return true;
-        }
         default:
           return false;
       }
     } catch (error) {
-      if (error instanceof GarminSyncInputError) {
-        writeJSON(res, 400, { error: error.message });
-        return true;
-      }
       if (error instanceof ClientInputError) {
         writeJSON(res, 400, { error: error.message });
         return true;
@@ -132,10 +103,10 @@ const appUserIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 function requireUserId(value: unknown): string {
   const userId = typeof value === "string" ? value.trim() : "";
   if (!userId) {
-    throw new GarminSyncInputError("userId is required");
+    throw new ClientInputError("userId is required");
   }
   if (!appUserIdPattern.test(userId)) {
-    throw new GarminSyncInputError("userId must be the app's profile UUID");
+    throw new ClientInputError("userId must be the app's profile UUID");
   }
   return userId;
 }

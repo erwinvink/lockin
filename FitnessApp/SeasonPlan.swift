@@ -107,8 +107,6 @@ struct SeasonOutline: Codable, Equatable {
             var distanceKm: Double
         }
 
-        /// Where the athlete was: its days were read in this time zone.
-        var timeZone: String?
         var planStartedOn: String?
         var race: Race?
     }
@@ -144,11 +142,8 @@ extension UserProfile {
     /// The half year as long as it leads to this race. One for a race that was
     /// changed or taken out would only mislead until the next plan.
     func season(for race: RaceGoal?, calendar: Calendar = .current) -> SeasonPlan? {
-        guard let race, let season, let written = season.outline.basis.race, written.distanceKm == race.distanceKm else { return nil }
-        // The day it was written for, where the athlete was at the time: somewhere else the same moment can be another day.
-        var calendar = calendar
-        if let zone = season.outline.basis.timeZone.flatMap(TimeZone.init(identifier:)) { calendar.timeZone = zone }
-        guard let day = written.day.flatMap(calendar.day), calendar.isDate(race.raceDate, inSameDayAs: day) else { return nil }
+        guard let race, let season, let written = season.outline.basis.race, written.distanceKm == race.distanceKm,
+              written.day.flatMap(calendar.day) == race.day(calendar: calendar) else { return nil }
         return season
     }
 
@@ -165,14 +160,6 @@ extension UserProfile {
     }
 }
 
-extension RaceGoal {
-    /// Its day as it was chosen at home, which the half year for this race knows:
-    /// on a trip its moment can read as the day before or after it.
-    func day(in season: SeasonPlan?, calendar: Calendar = .current) -> Date {
-        season?.outline.basis.race?.day.flatMap(calendar.day) ?? calendar.startOfDay(for: raceDate)
-    }
-}
-
 extension Calendar {
     /// The start of a day that is written as "2026-12-28", in this time zone.
     func day(_ text: String) -> Date? {
@@ -181,6 +168,14 @@ extension Calendar {
         var gregorian = Calendar(identifier: .gregorian)
         gregorian.timeZone = timeZone
         return gregorian.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])).map(startOfDay)
+    }
+
+    /// The other way round.
+    func text(of date: Date) -> String {
+        var gregorian = Calendar(identifier: .gregorian)
+        gregorian.timeZone = timeZone
+        let parts = gregorian.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
     }
 
     /// The first day of its training week, whatever day the calendar starts on.

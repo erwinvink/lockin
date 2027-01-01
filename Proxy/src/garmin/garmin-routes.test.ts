@@ -75,9 +75,7 @@ test("Garmin routes reject a missing or blank userId instead of using the defaul
     post(`${baseURL}/garmin/connect`, { email: "a@b.c", password: "x" }),
     post(`${baseURL}/garmin/disconnect`, {}),
     post(`${baseURL}/garmin/sync-plan`, { planRevisionId: "p1", workouts: [] }),
-    post(`${baseURL}/garmin/retry-sync`, { userId: "" }),
-    post(`${baseURL}/garmin/push-workouts`, { workouts: [] }),
-    post(`${baseURL}/garmin/delete-workouts`, { workoutIds: ["1"] })
+    post(`${baseURL}/garmin/retry-sync`, { userId: "" })
   ]);
 
   for (const response of responses) {

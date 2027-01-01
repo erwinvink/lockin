@@ -141,6 +141,7 @@ export function buildCoachChatContextPayload(input: CoachChatPromptInput): Recor
       },
       startingBaseline: context.profile.baseline,
       bestRecent: context.history.bestRecentTests,
+      strengthTests: context.history.strengthTests ?? null,
       bestBeforeThisPlan: context.history.bestBeforeBlock
         ? {
             pullUps: context.history.bestBeforeBlock.pullUps,

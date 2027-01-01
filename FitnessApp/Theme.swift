@@ -35,28 +35,9 @@ enum AppTheme {
     // MARK: Geometry
     static let screenMargin: CGFloat = 20
     static let sectionSpacing: CGFloat = 22
-    static let rowSpacing: CGFloat = 12
     static let cardRadius: CGFloat = 16
     static let smallRadius: CGFloat = 12
     static let buttonRadius: CGFloat = 14
-
-    /// Text colour for an effort word. The trail mark next to it carries the
-    /// grade, so light and medium stay neutral.
-    static func effortColor(_ label: PlannedEffortLabel) -> Color {
-        switch label {
-        case .light, .medium: text
-        case .hard: markerRedText
-        case .veryHard, .maxOutput: markerBlue
-        }
-    }
-
-    static func statusColor(_ status: SessionStatus) -> Color {
-        switch status {
-        case .planned: muted
-        case .completed, .partial, .deload: text
-        case .missed: markerRedText
-        }
-    }
 }
 
 extension Color {

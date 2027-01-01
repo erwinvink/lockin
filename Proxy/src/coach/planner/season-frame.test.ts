@@ -76,11 +76,9 @@ test("strength tests come at least six weeks apart, on a day that can take one",
 });
 
 test("each exercise is tested in its own time, and pull-ups only with a bar", () => {
-  const pullUpTest = { ...strengthSession("2027-01-20"), exercises: [
-    { exercise: "pullUp" as const, sets: 1, targetReps: 6, targetSeconds: 0, plannedEffortLabel: "max_output" as const, plannedEffortStimulus: "test" as const }
-  ] };
+  const strengthResults = [{ metric: "pullUps" as const, date: localTime("2027-01-20"), value: 6, kind: "test" as const }];
   const events = (request: CoachRequest) => frameOf(request).flatMap((week) => week.events.flatMap((event) => (event.kind === "strength_test" ? [[week.monday, event.metrics]] : [])));
-  assert.deepEqual(events(seasonRequest({ weekStart: localTime("2027-01-22"), plannedSessions: [pullUpTest] })).slice(0, 2), [
+  assert.deepEqual(events(seasonRequest({ weekStart: localTime("2027-01-22"), strengthResults })).slice(0, 2), [
     ["2027-02-15", ["pushUps", "plankSeconds"]],
     ["2027-03-15", ["pullUps"]]
   ]);

@@ -103,6 +103,9 @@ struct TrainingCalendar {
     let race: RaceGoal?
     let raceDay: Date?
     let season: SeasonPlan?
+    /// From the start of the part that is under way to the end of the half year.
+    /// None once it is over.
+    private(set) var seasonWeeks: [SeasonWeek] = []
 
     private let calendar: Calendar
     private let prescriptionsBySession: [UUID: [SetPrescription]]
@@ -173,13 +176,14 @@ struct TrainingCalendar {
         plannedThrough = [lastOpenDay, planEnd].compactMap { $0 }.filter { $0 >= startOfToday }.max()
 
         self.race = race
-        raceDay = race?.day(in: season, calendar: calendar)
+        raceDay = race?.day(calendar: calendar)
         self.season = season
         let outlined = season?.outline.weeks ?? []
         outlineByMonday = byDay(outlined, \.monday, in: calendar)
         // Behind the sketch the days of the timed 5Ks are known already.
         let timed = outlined.flatMap(\.events).filter { $0.kind == SketchDay.timedFiveK }.compactMap(\.date)
         sketchByDay = byDay(timed.map { SketchDay(date: $0, run: SketchDay.timedFiveK) } + (season?.sketch ?? []), \.date, in: calendar)
+        seasonWeeks = weeksOfSeason()
     }
 
     func day(_ date: Date) -> CalendarDay {
@@ -208,20 +212,21 @@ struct TrainingCalendar {
     private static func intensities(
         of entries: [Date: [CalendarEntry]], calendar: Calendar, plannedMinutes: (WorkoutSession) -> Int
     ) -> [Date: DayIntensity] {
-        let loads = entries.mapValues { day in
-            day.reduce(into: [CalendarEntry.State: Double]()) { $0[$1.state, default: 0] += load(of: $1, plannedMinutes: plannedMinutes) }
-        }
-        let doneLoads = loads.compactMapValues { $0[.done] }
-        return loads.reduce(into: [:]) { intensities, day in
-            let done = day.value[.done] ?? 0
-            let open = day.value[.open] ?? 0
+        // The training days of the six weeks before the day, the oldest first.
+        var before: [(day: Date, load: Double)] = []
+        return entries.sorted { $0.key < $1.key }.reduce(into: [:]) { intensities, day in
+            let loads = day.value.reduce(into: [CalendarEntry.State: Double]()) { $0[$1.state, default: 0] += Self.load(of: $1, plannedMinutes: plannedMinutes) }
+            let done = loads[.done] ?? 0
+            let open = loads[.open] ?? 0
             let missed = done + open == 0
-            let load = missed ? day.value[.missed] ?? 0 : done + open
-            let level = level(of: load, on: day.key, doneLoads: doneLoads, calendar: calendar)
+            let load = missed ? loads[.missed] ?? 0 : done + open
+            if let start = calendar.date(byAdding: .day, value: -42, to: day.key) { before.removeAll { $0.day < start } }
+            let level = level(of: load, after: before.map(\.load))
             intensities[day.key] = DayIntensity(steps: (0..<level).map { step in
                 if missed { return .missed }
                 return (Double(step) + 0.5) / Double(level) * load < done ? .done : .open
             })
+            if done > 0 { before.append((day.key, done)) }
         }
     }
 
@@ -237,9 +242,7 @@ struct TrainingCalendar {
         return max(1, minutes * Double(effort))
     }
 
-    private static func level(of load: Double, on day: Date, doneLoads: [Date: Double], calendar: Calendar) -> Int {
-        let start = calendar.date(byAdding: .day, value: -42, to: day) ?? day
-        let before = doneLoads.filter { (start..<day).contains($0.key) }.values
+    private static func level(of load: Double, after before: [Double]) -> Int {
         // Four days of 40 minutes at RPE 6 count along: in the first weeks there
         // is little of their own to compare with, later they hardly matter.
         let normal = (before.reduce(0, +) + 4 * 240) / Double(before.count + 4)
@@ -268,9 +271,7 @@ struct TrainingCalendar {
     /// The last day the half year says something about.
     private var lastOutlinedDay: Date? { outlineByMonday.keys.max().map { add(6, to: $0) } }
 
-    /// From the start of the part that is under way to the end of the half year.
-    /// None once it is over.
-    var seasonWeeks: [SeasonWeek] {
+    private func weeksOfSeason() -> [SeasonWeek] {
         guard let outline = season?.outline, let first = outline.blocks.first?.from, let last = lastOutlinedDay, today <= last else { return [] }
         return outline.weeks.filter { $0.monday >= first }.compactMap { week in
             guard let monday = calendar.day(week.monday) else { return nil }

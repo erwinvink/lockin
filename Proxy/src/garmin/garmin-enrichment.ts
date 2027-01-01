@@ -57,6 +57,7 @@ export type GarminEnricherOptions = {
 };
 
 type CacheEntry = { at: number; wellness: CoachWellnessDay[] };
+type WellnessResult = { wellness: CoachWellnessDay[] } | { reason: string };
 
 /**
  * Attach Garmin wellness to the coach context. Any sidecar failure means the
@@ -68,12 +69,21 @@ export function createGarminEnricher(options: GarminEnricherOptions = {}) {
   const ttlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
   const log = options.log ?? ((message: string) => console.warn(message));
   const cache = new Map<string, CacheEntry>();
+  // The sidecar makes its Garmin calls one by one, so two fetches at the same
+  // moment would share one time budget: they share the fetch instead.
+  const underway = new Map<string, Promise<WellnessResult>>();
 
-  async function wellnessFor(userId: string): Promise<{ wellness: CoachWellnessDay[] } | { reason: string }> {
+  async function wellnessFor(userId: string): Promise<WellnessResult> {
     const cached = cache.get(userId);
     if (cached && now() - cached.at < ttlMs) {
       return { wellness: cached.wellness };
     }
+    const fetching = underway.get(userId) ?? fetchWellness(userId).finally(() => underway.delete(userId));
+    underway.set(userId, fetching);
+    return fetching;
+  }
+
+  async function fetchWellness(userId: string): Promise<WellnessResult> {
     try {
       const snapshot = await garminSnapshot(ENRICHMENT_DAYS, options.fetchImpl ?? fetch, {
         includeActivities: false,

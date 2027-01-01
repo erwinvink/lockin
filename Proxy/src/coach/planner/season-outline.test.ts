@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { runningGuardrails } from "./running-guardrails";
 import { seasonBlocks, seasonFrame } from "./season-frame";
-import { blockAnswer, diaryRequest, localTime, runWeek, seasonContext, seasonRequest, STEADY, type Tops } from "./season-outline.fixtures";
+import { blockAnswer, diaryRequest, localTime, seasonContext, seasonRequest, STEADY, type Tops } from "./season-outline.fixtures";
 import { drawSeason, outlineLimits, type SeasonOutlineWeek } from "./season-outline";
 import { seasonHistory, seasonStart } from "./season-start";
 import { addDays, type DayKey } from "./training-weeks";

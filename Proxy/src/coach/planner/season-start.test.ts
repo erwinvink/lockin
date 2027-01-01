@@ -96,7 +96,7 @@ test("after a month without running the start is low, whatever the athlete once 
 
 test("strength starts at the usual week, or at the least a normal week holds", () => {
   const start = startOf(seasonRequest());
-  assert.deepEqual(start.pullUps, { best: 5, weekly: 27, lastTest: { day: "2026-12-24", source: "baseline" } });
+  assert.deepEqual(start.pullUps, { best: 5, weekly: 27 });
   assert.deepEqual([start.pushUps.weekly, start.plankSeconds.weekly], [162, 270]);
   const none = startOf(seasonRequest({ plannedSessions: [] }));
   // Two sessions of three sets at 45% of the best: 3 pull-ups, 14 push-ups and 27 seconds.

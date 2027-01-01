@@ -63,6 +63,24 @@ test("the start, the last weeks and the athlete are there without a user id or a
   assert.equal("equipment" in payloadOf(seasonRequest({ equipment: [] })).athlete, false, "an empty list means that nobody asked");
 });
 
+test("the season coach sees how the tests went so far", () => {
+  const request = seasonRequest({ strengthResults: [
+    { metric: "pushUps", date: localTime("2027-02-16"), value: 34, kind: "test" },
+    { metric: "pushUps", date: localTime("2026-12-28"), value: 31, kind: "test" },
+    { metric: "pushUps", date: localTime("2027-02-20"), value: 35, kind: "set" }
+  ], weekStart: localTime("2027-03-01") });
+  request.running!.raceGoal.timed5Ks = [{ date: localTime("2027-01-16", 9), seconds: 1500 }];
+  const payload = payloadOf(request) as Payload & { start: { pushUps: Record<string, unknown> } };
+  const { start, athlete } = payload;
+  assert.equal(start.pushUps.best, 35);
+  assert.equal(start.pushUps.bestFrom, "a better set after the test on 2027-02-16");
+  assert.deepEqual(start.pushUps.tests, [{ day: "2026-12-28", result: 31 }, { day: "2027-02-16", result: 34 }]);
+  assert.equal("tests" in start.pullUps, false, "not tested yet");
+  assert.deepEqual(athlete.race.timed5Ks, [{ day: "2027-01-16", time: "25:00" }]);
+  const onTheFirstDay = payloadOf(seasonRequest({ strengthResults: [{ metric: "pushUps", date: localTime("2026-12-24"), value: 60, kind: "test" }] })) as typeof payload;
+  assert.equal(onTheFirstDay.start.pushUps.bestFrom, "the athlete's own number at the start of the plan, 2026-12-24", "tested before the plan was made");
+});
+
 test("on a rewrite the coach sees the outline of before, how it went and which amounts stay", () => {
   const before = { "2026-11-23": 12, "2026-11-30": 15, "2026-12-07": 17, "2026-12-14": 17, "2026-12-21": 18 };
   const at = diaryRequest("2026-12-28", before);

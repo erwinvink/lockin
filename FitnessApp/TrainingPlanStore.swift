@@ -1,16 +1,8 @@
 import Foundation
 import SwiftData
 
-func currentWeekStart(date: Date = Date(), calendar: Calendar = .current) -> Date {
-    calendar.startOfDay(for: calendar.dateInterval(of: .weekOfYear, for: date)?.start ?? date)
-}
-
 func rollingPlanStart(date: Date = Date(), calendar: Calendar = .current) -> Date {
     calendar.startOfDay(for: date)
-}
-
-func rollingPlanEnd(date: Date = Date(), calendar: Calendar = .current) -> Date {
-    calendar.date(byAdding: .day, value: 7, to: rollingPlanStart(date: date, calendar: calendar)) ?? rollingPlanStart(date: date, calendar: calendar)
 }
 
 func duePlannedSessions(from sessions: [WorkoutSession], now: Date = Date(), calendar: Calendar = .current) -> [WorkoutSession] {
@@ -119,8 +111,6 @@ func nextFuturePlannedSession(from sessions: [WorkoutSession], now: Date = Date(
 func markOverduePlannedSessionsMissed(
     from sessions: [WorkoutSession],
     runLogs: [RunLog],
-    logs: [PerformanceLog],
-    profile: UserProfile,
     ranks: [RankState],
     in modelContext: ModelContext,
     now: Date = Date(),
@@ -129,7 +119,6 @@ func markOverduePlannedSessionsMissed(
     let overdueSessions = overduePlannedSessions(from: sessions, runLogs: runLogs, now: now, calendar: calendar)
     guard !overdueSessions.isEmpty else { return 0 }
 
-    let latestLog = logs.sorted { $0.completedAt > $1.completedAt }.first
     let rank = ranks.first ?? RankState()
     if ranks.isEmpty {
         modelContext.insert(rank)
@@ -137,26 +126,11 @@ func markOverduePlannedSessionsMissed(
 
     for session in overdueSessions {
         session.status = .missed
-        applyScoreOutcome(missedSessionOutcome(profile: profile, latestLog: latestLog), to: rank)
+        applyScoreOutcome(.missed, to: rank)
     }
 
     try modelContext.save()
     return overdueSessions.count
-}
-
-func missedSessionOutcome(profile: UserProfile, latestLog: PerformanceLog?) -> ScoreOutcome {
-    TrainingEngine().score(
-        log: SessionLogInput(
-            completed: false,
-            pullUps: latestLog?.pullUps ?? profile.baselinePullUps,
-            pushUps: latestLog?.pushUps ?? profile.baselinePushUps,
-            plankSeconds: latestLog?.plankSeconds ?? profile.baselinePlankSeconds,
-            rpe: 1,
-            painLevel: 0,
-            fatigueLevel: 1
-        ),
-        plannedSession: nil
-    )
 }
 
 private let garminFullRunCompletionRatio = 0.80
@@ -176,18 +150,6 @@ func garminRunCompletionStatus(for session: WorkoutSession, actualDistanceKm: Do
     if ratio >= garminFullRunCompletionRatio { return .completed }
     if ratio >= garminPartialRunCompletionRatio { return .partial }
     return nil
-}
-
-func partialRunOutcome(completionRatio: Double?) -> ScoreOutcome {
-    let consistency = (completionRatio ?? 0) >= 0.50 ? 6 : 4
-    let percent = completionRatio.map { "\(Int(($0 * 100).rounded()))%" } ?? "part"
-    return ScoreOutcome(
-        consistencyDelta: consistency,
-        penaltyDelta: 0,
-        streakDelta: 0,
-        didTriggerDeload: false,
-        reason: "Garmin run covered \(percent) of the planned distance. Partial credit kept without a missed-run penalty."
-    )
 }
 
 /// Garmin owns run completion. This marks the matched planned/missed session
@@ -216,31 +178,11 @@ func completeRunFromGarmin(
             // Garmin shows the "partial" run was a full one: add the missing
             // credit and the streak day the partial didn't give. As below, a
             // very weak feel from Garmin does not make it a deload.
-            let full = TrainingEngine().score(
-                log: SessionLogInput(
-                    completed: true,
-                    pullUps: 0,
-                    pushUps: 0,
-                    plankSeconds: 0,
-                    loggedPullUps: false,
-                    loggedPushUps: false,
-                    loggedPlankSeconds: false,
-                    rpe: log.rpe,
-                    painLevel: 0,
-                    fatigueLevel: ReadinessScale.fatigueLevel(fromHowFelt: 3)
-                ),
-                plannedSession: nil
-            )
+            let full = ScoreOutcome.finished(rpe: log.rpe, fatigueLevel: ReadinessScale.fatigueLevel(fromHowFelt: 3))
             let rank = ranks.first ?? RankState()
             if ranks.isEmpty { modelContext.insert(rank) }
             applyScoreOutcome(
-                ScoreOutcome(
-                    consistencyDelta: full.consistencyDelta - session.scoreImpact,
-                    penaltyDelta: 0,
-                    streakDelta: full.streakDelta,
-                    didTriggerDeload: false,
-                    reason: full.reason
-                ),
+                ScoreOutcome(consistencyDelta: full.consistencyDelta - session.scoreImpact, streakDelta: full.streakDelta),
                 to: rank
             )
             session.scoreImpact = full.consistencyDelta
@@ -258,43 +200,15 @@ func completeRunFromGarmin(
 
     session.status = completionStatus
 
-    let outcome: ScoreOutcome
-    if completionStatus == .completed {
-        outcome = TrainingEngine().score(
-            log: SessionLogInput(
-                completed: true,
-                pullUps: 0,
-                pushUps: 0,
-                plankSeconds: 0,
-                loggedPullUps: false,
-                loggedPushUps: false,
-                loggedPlankSeconds: false,
-                rpe: 0,
-                painLevel: 0,
-                fatigueLevel: ReadinessScale.fatigueLevel(fromHowFelt: 3)
-            ),
-            plannedSession: nil
-        )
-    } else {
-        outcome = partialRunOutcome(
-            completionRatio: garminRunCompletionRatio(plannedDistanceKm: session.plannedDistanceKm, actualDistanceKm: log.distanceKm)
-        )
-    }
+    let outcome = completionStatus == .completed
+        ? ScoreOutcome.finished(rpe: 0, fatigueLevel: ReadinessScale.fatigueLevel(fromHowFelt: 3))
+        : .partialRun(completionRatio: garminRunCompletionRatio(plannedDistanceKm: session.plannedDistanceKm, actualDistanceKm: log.distanceKm))
     applyScoreOutcome(outcome, to: rank)
     session.scoreImpact = outcome.consistencyDelta
 
     // A Garmin-matched run is new training data — the coach read must catch up.
     UserDefaults.standard.set(true, forKey: CoachVerdictRefreshFlag.needsRefreshKey)
     return completionStatus
-}
-
-/// Undoes a miss that turned out to be trained after all (late Garmin sync,
-/// late manual log). missedSessionConsistencyDelta is negative, so
-/// subtracting it restores the lost consistency points. The display streak
-/// is recomputed from session statuses, so it heals on its own.
-func refundMissedSessionPenalty(on rank: RankState) {
-    rank.penaltyPoints = max(0, rank.penaltyPoints - TrainingEngine.missedSessionPenaltyPoints)
-    rank.consistencyScore = max(0, rank.consistencyScore - TrainingEngine.missedSessionConsistencyDelta)
 }
 
 enum SessionLoggingError: LocalizedError, Equatable {
@@ -327,12 +241,7 @@ struct StrengthLogEntry: Equatable {
 /// The actual RPE slider starts at the planned RPE so an untouched slider
 /// never reads as "harder than planned".
 func initialLoggedRPE(for session: WorkoutSession) -> Int {
-    if (1...10).contains(session.plannedEffortTargetRPE) {
-        return session.plannedEffortTargetRPE
-    }
-    if let label = session.plannedEffortLabel {
-        return label.defaultTargetRPE
-    }
+    if let planned = session.plannedRPE { return planned }
     if session.isRun {
         return session.runKind?.isHard == true ? 7 : 4
     }
@@ -357,12 +266,6 @@ func recordStrengthLog(
     guard existingLogs.isEmpty else { throw SessionLoggingError.alreadyLogged }
 
     do {
-        let plannedRPE: Int
-        if (1...10).contains(session.plannedEffortTargetRPE) {
-            plannedRPE = session.plannedEffortTargetRPE
-        } else {
-            plannedRPE = session.plannedEffortLabel?.defaultTargetRPE ?? 0
-        }
         let fatigueLevel = ReadinessScale.fatigueLevel(fromHowFelt: entry.howFelt)
         let log = PerformanceLog(
             sessionId: session.id,
@@ -374,7 +277,7 @@ func recordStrengthLog(
             loggedPushUps: entry.loggedPushUps,
             loggedPlankSeconds: entry.loggedPlankSeconds,
             rpe: entry.rpe,
-            plannedRPE: plannedRPE,
+            plannedRPE: session.plannedRPE ?? 0,
             plannedEffortLabelAtLog: session.plannedEffortLabel,
             plannedEffortReasonAtLog: session.plannedEffortReason,
             painLevel: entry.painLevel,
@@ -392,21 +295,7 @@ func recordStrengthLog(
             refundMissedSessionPenalty(on: rank)
         }
 
-        let outcome = TrainingEngine().score(
-            log: SessionLogInput(
-                completed: true,
-                pullUps: entry.pullUps,
-                pushUps: entry.pushUps,
-                plankSeconds: entry.plankSeconds,
-                loggedPullUps: entry.loggedPullUps,
-                loggedPushUps: entry.loggedPushUps,
-                loggedPlankSeconds: entry.loggedPlankSeconds,
-                rpe: entry.rpe,
-                painLevel: entry.painLevel,
-                fatigueLevel: fatigueLevel
-            ),
-            plannedSession: nil
-        )
+        let outcome = ScoreOutcome.finished(rpe: entry.rpe, painLevel: entry.painLevel, fatigueLevel: fatigueLevel)
         session.status = outcome.didTriggerDeload ? .deload : .completed
         applyScoreOutcome(outcome, to: rank)
         session.scoreImpact = outcome.consistencyDelta
@@ -469,7 +358,7 @@ func recordManualRun(
         )
         modelContext.insert(log)
         if let testSeconds = entry.testSeconds {
-            try applyFiveKResult(seconds: testSeconds, ranAt: completedAt, in: modelContext)
+            try saveFiveKResult(seconds: testSeconds, of: log, in: modelContext)
         }
 
         let rank = try modelContext.fetch(FetchDescriptor<RankState>()).first ?? {
@@ -488,24 +377,10 @@ func recordManualRun(
         // Feel decides first: a run cut short because the athlete felt
         // terrible is a deload, not merely a partial.
         if let ratio, ratio < garminFullRunCompletionRatio, fatigueLevel < 9 {
-            outcome = partialRunOutcome(completionRatio: ratio)
+            outcome = .partialRun(completionRatio: ratio)
             status = .partial
         } else {
-            outcome = TrainingEngine().score(
-                log: SessionLogInput(
-                    completed: true,
-                    pullUps: 0,
-                    pushUps: 0,
-                    plankSeconds: 0,
-                    loggedPullUps: false,
-                    loggedPushUps: false,
-                    loggedPlankSeconds: false,
-                    rpe: entry.rpe,
-                    painLevel: 0,
-                    fatigueLevel: fatigueLevel
-                ),
-                plannedSession: nil
-            )
+            outcome = .finished(rpe: entry.rpe, fatigueLevel: fatigueLevel)
             status = outcome.didTriggerDeload ? .deload : .completed
         }
         session.status = status
@@ -552,7 +427,7 @@ func rateRun(
             session.status = .deload
         }
         if let testSeconds {
-            try applyFiveKResult(seconds: testSeconds, ranAt: log.completedAt, in: modelContext)
+            try saveFiveKResult(seconds: testSeconds, of: log, in: modelContext)
         }
         try modelContext.save()
         UserDefaults.standard.set(true, forKey: CoachVerdictRefreshFlag.needsRefreshKey)
@@ -570,6 +445,34 @@ func needsFiveKResult(session: WorkoutSession, runLog: RunLog, goal: RaceGoal?, 
     return calendar.startOfDay(for: measuredAt) < calendar.startOfDay(for: runLog.completedAt)
 }
 
+/// Keeps the time of a timed 5K with its run, and makes it the current one. The caller saves.
+private func saveFiveKResult(seconds: Int, of log: RunLog, in modelContext: ModelContext) throws {
+    log.testSeconds = seconds
+    try applyFiveKResult(seconds: seconds, ranAt: log.completedAt, in: modelContext)
+}
+
+/// A timed 5K from before the app kept the time with its run: it is still on the
+/// race goal, until the next one takes its place.
+func keepFiveKTime(in modelContext: ModelContext, calendar: Calendar = .current) {
+    let goals = try? modelContext.fetch(FetchDescriptor<RaceGoal>(sortBy: [SortDescriptor(\.createdAt)]))
+    guard let goal = goals?.first, goal.isSpeedGoal, goal.currentSeconds > 0, let ranAt = goal.currentMeasuredAt else { return }
+    let tests = Set(((try? modelContext.fetch(FetchDescriptor<WorkoutSession>())) ?? []).filter(\.isFiveKTest).map(\.id))
+    let runs = (try? modelContext.fetch(FetchDescriptor<RunLog>())) ?? []
+    guard let run = runs.first(where: { tests.contains($0.sessionId) && calendar.isDate($0.completedAt, inSameDayAs: ranAt) }),
+          run.testSeconds == 0 else { return }
+    run.testSeconds = Int((Double(goal.currentSeconds) / goal.timeFactorFrom5K).rounded())
+    try? modelContext.save()
+}
+
+/// Every timed 5K, the oldest first, from all the runs there are: one that was
+/// logged by hand also counts on a day with another run on the watch.
+func timedFiveKs(in runLogs: [RunLog]) -> [CoachTimedFiveK] {
+    runLogs
+        .filter { $0.testSeconds > 0 }
+        .sorted { $0.completedAt < $1.completedAt }
+        .map { CoachTimedFiveK(date: $0.completedAt, seconds: $0.testSeconds) }
+}
+
 /// Makes a timed 5K the current time of the race goal, which the coach sets
 /// interval pace from. A goal over another short distance gets the equivalent
 /// time (Riegel). A test older than the stored result changes nothing. The
@@ -579,7 +482,7 @@ func applyFiveKResult(seconds: Int, ranAt: Date, in modelContext: ModelContext, 
     guard seconds > 0, let goal = goals.first, goal.isSpeedGoal else { return }
     if let measuredAt = goal.currentMeasuredAt,
        calendar.startOfDay(for: ranAt) < calendar.startOfDay(for: measuredAt) { return }
-    goal.currentSeconds = Int((Double(seconds) * pow(goal.distanceKm / 5, 1.06)).rounded())
+    goal.currentSeconds = Int((Double(seconds) * goal.timeFactorFrom5K).rounded())
     goal.currentMeasuredAt = ranAt
 }
 
@@ -942,6 +845,7 @@ func matchGarminActivities(
                     if log.notes.isEmpty {
                         log.notes = replaceableLog.notes
                     }
+                    log.testSeconds = max(log.testSeconds, replaceableLog.testSeconds)
                 }
                 modelContext.delete(replaceableLog)
             }
@@ -1198,61 +1102,47 @@ func performGarminSync(endpoint: String, userId: String, in modelContext: ModelC
     }
 }
 
-func persist(
-    plan: WeeklyPlan,
-    in modelContext: ModelContext,
-    source: PlanSource = .rules,
-    replacingFuturePlannedSessions: Bool = false,
-    maxSessions: Int? = nil
-) throws {
-    if replacingFuturePlannedSessions {
-        try deleteFuturePlannedSessions(in: modelContext, for: plan.weekStart, discipline: .strength)
-    }
+/// Puts a strength week from the coach in place of the strength sessions
+/// planned from tomorrow on.
+func persist(strengthWeek week: CoachPlanResponse, weekStart: Date, in modelContext: ModelContext) throws {
+    let start = Calendar.current.startOfDay(for: weekStart)
+    try deleteFuturePlannedSessions(.strength, inWeekFrom: start, in: modelContext)
+    modelContext.insert(CoachPlan(weekStart: start, summary: week.summary, source: .ai))
 
-    let coachPlan = CoachPlan(weekStart: plan.weekStart, summary: plan.summary, source: source, validationStatus: .accepted)
-    modelContext.insert(coachPlan)
-
-    let sessionPlans = maxSessions.map { Array(plan.sessions.prefix($0)) } ?? plan.sessions
-    for sessionPlan in sessionPlans {
-        guard shouldPersistGeneratedSession(
-            scheduledDate: sessionPlan.date,
-            replacingFuturePlannedSessions: replacingFuturePlannedSessions
-        ) else { continue }
-
-        let estimatedDurationMinutes = sessionPlan.estimatedDurationMinutes > 0
-            ? sessionPlan.estimatedDurationMinutes
-            : estimatedWorkoutDurationMinutes(for: sessionPlan.blocks)
+    for planned in week.sessions {
+        guard let date = futureDay(planned.dayOffset, from: start) else { continue }
         let session = WorkoutSession(
-            id: sessionPlan.id,
-            scheduledDate: sessionPlan.date,
-            title: sessionPlan.title,
-            weekIndex: sessionPlan.weekIndex,
-            focus: sessionPlan.focus,
-            summary: sessionPlan.summary,
-            plannedEffort: sessionPlan.plannedEffort,
-            estimatedDurationMinutes: estimatedDurationMinutes
+            scheduledDate: date,
+            title: planned.title,
+            weekIndex: 0,
+            focus: SessionFocus(rawValue: planned.focus) ?? .mixed,
+            summary: "AI: \(planned.purpose)",
+            plannedEffort: planned.plannedEffort?.plannedEffort ?? .medium()
         )
-        modelContext.insert(session)
-
-        for (blockIndex, blockPlan) in sessionPlan.blocks.enumerated() {
-            let block = WorkoutBlock(sessionId: session.id, orderIndex: blockIndex, name: blockPlan.name, detail: blockPlan.detail)
-            modelContext.insert(block)
-
-            for (setIndex, setPlan) in blockPlan.sets.enumerated() {
-                modelContext.insert(SetPrescription(
+        let safety = planned.safetyNotes.isEmpty ? "No extra safety notes." : planned.safetyNotes.joined(separator: " ")
+        let block = WorkoutBlock(sessionId: session.id, orderIndex: 0, name: "AI Coach Plan", detail: "\(planned.progressionRationale) \(safety)")
+        let prescriptions = planned.exercises.enumerated().compactMap { index, exercise in
+            ExerciseKind(rawValue: exercise.exercise).map { kind in
+                SetPrescription(
                     sessionId: session.id,
                     blockId: block.id,
-                    orderIndex: blockIndex * 100 + setIndex,
-                    exercise: setPlan.exercise,
-                    sets: setPlan.sets,
-                    targetReps: setPlan.reps,
-                    targetSeconds: setPlan.seconds,
-                    restSeconds: setPlan.restSeconds,
-                    intensity: setPlan.intensity,
-                    plannedEffort: setPlan.plannedEffort
-                ))
+                    orderIndex: index,
+                    exercise: kind,
+                    sets: exercise.sets,
+                    targetReps: exercise.reps,
+                    targetSeconds: exercise.seconds,
+                    restSeconds: exercise.restSeconds,
+                    intensity: exercise.intensity,
+                    plannedEffort: exercise.plannedEffort?.plannedEffort ?? .medium()
+                )
             }
         }
+        session.estimatedDurationMinutes = planned.estimatedDurationMinutes > 0
+            ? planned.estimatedDurationMinutes
+            : estimatedWorkoutDurationMinutes(for: prescriptions)
+        modelContext.insert(session)
+        modelContext.insert(block)
+        prescriptions.forEach(modelContext.insert)
     }
 }
 
@@ -1263,24 +1153,13 @@ func persist(
 func persist(
     runningWeek: RunningWeekResponse,
     weekStart: Date,
-    in modelContext: ModelContext,
-    replacingFuturePlannedSessions: Bool = false
+    in modelContext: ModelContext
 ) throws -> [String] {
-    var stalePushedGarminIds: [String] = []
-    if replacingFuturePlannedSessions {
-        stalePushedGarminIds = try deleteFuturePlannedSessions(in: modelContext, for: weekStart, discipline: .running)
-    }
+    let start = Calendar.current.startOfDay(for: weekStart)
+    let stalePushedGarminIds = try deleteFuturePlannedSessions(.running, inWeekFrom: start, in: modelContext)
 
-    let calendar = Calendar.current
-    let start = calendar.startOfDay(for: weekStart)
     for run in runningWeek.sessions {
-        let date = calendar.date(byAdding: .day, value: run.dayOffset, to: start) ?? start
-        guard shouldPersistGeneratedSession(
-            scheduledDate: date,
-            replacingFuturePlannedSessions: replacingFuturePlannedSessions,
-            calendar: calendar
-        ) else { continue }
-
+        guard let date = futureDay(run.dayOffset, from: start) else { continue }
         let session = WorkoutSession(
             scheduledDate: date,
             title: run.title,
@@ -1304,81 +1183,42 @@ func persist(
     return stalePushedGarminIds
 }
 
-private func shouldPersistGeneratedSession(
-    scheduledDate: Date,
-    replacingFuturePlannedSessions: Bool,
-    calendar: Calendar = .current
-) -> Bool {
-    guard replacingFuturePlannedSessions else { return true }
-    let today = calendar.startOfDay(for: Date())
-    let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today
-    return calendar.startOfDay(for: scheduledDate) >= tomorrow
-}
-
-@discardableResult
-func deleteNonAIPlannedSessions(from sessions: [WorkoutSession], in modelContext: ModelContext) throws -> Int {
-    let sessionsToDelete = sessions.filter { $0.status == .planned && !$0.summary.hasPrefix("AI:") }
-    guard !sessionsToDelete.isEmpty else { return 0 }
-
-    let sessionIds = Set(sessionsToDelete.map(\.id))
-    let prescriptions = try modelContext.fetch(FetchDescriptor<SetPrescription>())
-    for prescription in prescriptions where sessionIds.contains(prescription.sessionId) {
-        modelContext.delete(prescription)
-    }
-
-    let blocks = try modelContext.fetch(FetchDescriptor<WorkoutBlock>())
-    for block in blocks where sessionIds.contains(block.sessionId) {
-        modelContext.delete(block)
-    }
-
-    for session in sessionsToDelete {
-        modelContext.delete(session)
-    }
-
-    try modelContext.save()
-    return sessionsToDelete.count
-}
-
-/// Returns the non-empty `garminWorkoutId`s of the deleted running sessions
-/// so a replan can clear the matching structured workouts from the watch.
-@discardableResult
-private func deleteFuturePlannedSessions(in modelContext: ModelContext, for weekStart: Date, discipline: Discipline?) throws -> [String] {
+/// Today stays as it is when a week is refreshed, so a new week only fills
+/// the days after it.
+private func futureDay(_ offset: Int, from start: Date) -> Date? {
     let calendar = Calendar.current
-    let start = calendar.startOfDay(for: weekStart)
+    let day = calendar.date(byAdding: .day, value: offset, to: start) ?? start
+    return day > calendar.startOfDay(for: Date()) ? day : nil
+}
+
+/// Returns the `garminWorkoutId`s of the deleted runs, so a replan can clear
+/// them from the watch. Today stays locked, even after training today: a
+/// double day keeps its second session and its watch workout.
+@discardableResult
+private func deleteFuturePlannedSessions(_ discipline: Discipline, inWeekFrom start: Date, in modelContext: ModelContext) throws -> [String] {
+    let calendar = Calendar.current
     let end = calendar.date(byAdding: .day, value: 7, to: start) ?? start
     let today = calendar.startOfDay(for: Date())
-    // Today stays locked during refreshes, even after training today: a
-    // double day keeps its second session and its watch workout.
     let tomorrow = calendar.date(byAdding: .day, value: 1, to: today) ?? today
-    let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
-
-    let sessionsToDelete = sessions.filter {
-        $0.status == .planned &&
-        $0.scheduledDate >= start &&
-        $0.scheduledDate < end &&
-        $0.scheduledDate >= tomorrow &&
-        (discipline == nil || $0.discipline == discipline)
+    let replaced = try modelContext.fetch(FetchDescriptor<WorkoutSession>()).filter {
+        $0.status == .planned && $0.discipline == discipline && $0.scheduledDate >= max(start, tomorrow) && $0.scheduledDate < end
     }
+    try delete(replaced, in: modelContext)
+    return replaced.map(\.garminWorkoutId).filter { !$0.isEmpty }
+}
 
-    let stalePushedGarminIds = sessionsToDelete
-        .filter { $0.discipline == .running && !$0.garminWorkoutId.isEmpty }
-        .map(\.garminWorkoutId)
-
-    let sessionIds = Set(sessionsToDelete.map(\.id))
-    let prescriptions = try modelContext.fetch(FetchDescriptor<SetPrescription>())
-    for prescription in prescriptions where sessionIds.contains(prescription.sessionId) {
+/// Deletes sessions with their blocks and exercises.
+private func delete(_ sessions: [WorkoutSession], in modelContext: ModelContext) throws {
+    let ids = Set(sessions.map(\.id))
+    for prescription in try modelContext.fetch(FetchDescriptor<SetPrescription>()) where ids.contains(prescription.sessionId) {
         modelContext.delete(prescription)
     }
-
-    let blocks = try modelContext.fetch(FetchDescriptor<WorkoutBlock>())
-    for block in blocks where sessionIds.contains(block.sessionId) {
+    for block in try modelContext.fetch(FetchDescriptor<WorkoutBlock>()) where ids.contains(block.sessionId) {
         modelContext.delete(block)
     }
-
-    for session in sessionsToDelete {
+    for session in sessions {
         modelContext.delete(session)
     }
-    return stalePushedGarminIds
 }
 
 func wipeAllData(in modelContext: ModelContext) throws {
@@ -1457,7 +1297,7 @@ struct PlanInputs: Equatable {
             goal.currentMeasuredAt = nil
         }
         goal.name = raceName.trimmingCharacters(in: .whitespacesAndNewlines)
-        goal.raceDate = raceDate
+        goal.setDay(raceDate)
         goal.distanceKm = Double(raceDistanceKm)
         goal.elevationGainM = raceElevationGainM
         goal.currentSeconds = currentSeconds
@@ -1497,9 +1337,9 @@ extension PlanInputs {
         painNotes = profile.painNotes
         if let raceGoal {
             isTrainingForRace = true
-            if raceGoal.raceDate >= Calendar.current.startOfDay(for: now) {
+            if raceGoal.day() >= Calendar.current.startOfDay(for: now) {
                 raceName = raceGoal.name
-                raceDate = raceGoal.raceDate
+                raceDate = raceGoal.day()
                 raceDistanceKm = max(1, Int(raceGoal.distanceKm.rounded()))
                 raceElevationGainM = max(0, raceGoal.elevationGainM)
                 raceCurrentSeconds = max(0, raceGoal.currentSeconds)
@@ -1515,37 +1355,6 @@ extension PlanInputs {
             ?? TrainingWeekday.allCases.last { runningDays.contains($0) }
             ?? .saturday
     }
-}
-
-struct StrengthNumbers: Equatable {
-    var pullUps: Int
-    var pushUps: Int
-    var plankSeconds: Int
-}
-
-/// Where the athlete stands now, per movement: the coach's current level.
-/// That is the baseline set at the plan block start, raised by any better
-/// set logged since (last 3 months, the logs the coach gets). Easy or
-/// reduced sessions never lower it; to lower it, retest.
-func currentStrengthNumbers(
-    profile: UserProfile,
-    logs: [PerformanceLog],
-    now: Date = Date(),
-    calendar: Calendar = .current
-) -> StrengthNumbers {
-    let threeMonthsAgo = calendar.date(byAdding: .month, value: -3, to: now) ?? .distantPast
-    let windowStart = max(profile.planBlockStartedAt, threeMonthsAgo)
-    let blockLogs = logs.filter { $0.completedAt >= windowStart && $0.completedAt <= now }
-
-    func current(_ value: (PerformanceLog) -> Int, logged: (PerformanceLog) -> Bool, baseline: Int) -> Int {
-        max(baseline, blockLogs.filter(logged).map(value).max() ?? baseline)
-    }
-
-    return StrengthNumbers(
-        pullUps: current(\.pullUps, logged: \.loggedPullUps, baseline: profile.baselinePullUps),
-        pushUps: current(\.pushUps, logged: \.loggedPushUps, baseline: profile.baselinePushUps),
-        plankSeconds: current(\.plankSeconds, logged: \.loggedPlankSeconds, baseline: profile.baselinePlankSeconds)
-    )
 }
 
 struct NewPlanReset: Equatable {
@@ -1578,17 +1387,7 @@ func startNewPlan(
             .filter { $0.status == .planned && $0.scheduledDate >= startOfToday }
             .sorted { $0.scheduledDate < $1.scheduledDate }
         let staleIds = openSessions.map(\.garminWorkoutId).filter { !$0.isEmpty }
-        let openIds = Set(openSessions.map(\.id))
-
-        for prescription in try modelContext.fetch(FetchDescriptor<SetPrescription>()) where openIds.contains(prescription.sessionId) {
-            modelContext.delete(prescription)
-        }
-        for block in try modelContext.fetch(FetchDescriptor<WorkoutBlock>()) where openIds.contains(block.sessionId) {
-            modelContext.delete(block)
-        }
-        for session in openSessions {
-            modelContext.delete(session)
-        }
+        try delete(openSessions, in: modelContext)
 
         // Decisions belong to plans; the read judged the old plan.
         try deleteAll(CoachDecision.self, in: modelContext)
@@ -1639,18 +1438,6 @@ func startNewPlan(
     }
 }
 
-func applyScoreOutcome(_ outcome: ScoreOutcome, to rank: RankState) {
-    rank.consistencyScore = max(0, rank.consistencyScore + outcome.consistencyDelta)
-    rank.penaltyPoints = max(0, rank.penaltyPoints + outcome.penaltyDelta)
-    if outcome.streakDelta < 0 {
-        rank.streak = 0
-    } else {
-        rank.streak = max(0, rank.streak + outcome.streakDelta)
-    }
-    rank.bestStreak = max(rank.bestStreak, rank.streak)
-    rank.updatedAt = Date()
-}
-
 private func deleteAll<T: PersistentModel>(_ modelType: T.Type, in modelContext: ModelContext) throws {
     let items = try modelContext.fetch(FetchDescriptor<T>())
     for item in items {
@@ -1679,37 +1466,13 @@ func estimatedWorkoutDurationMinutes(for session: WorkoutSession, prescriptions:
     return estimatedWorkoutDurationMinutes(for: prescriptions)
 }
 
-func estimatedWorkoutDurationMinutes(for blocks: [WorkoutBlockPlan]) -> Int {
-    estimatedWorkoutDurationMinutes(totalSeconds: blocks.flatMap(\.sets).reduce(0) { total, set in
-        total + estimatedExerciseDurationSeconds(
-            sets: set.sets,
-            reps: set.reps,
-            seconds: set.seconds,
-            restSeconds: set.restSeconds
-        )
-    })
-}
-
+/// The work and the rest of every set, with three seconds for a rep.
 func estimatedWorkoutDurationMinutes(for prescriptions: [SetPrescription]) -> Int {
-    estimatedWorkoutDurationMinutes(totalSeconds: prescriptions.reduce(0) { total, prescription in
-        total + estimatedExerciseDurationSeconds(
-            sets: prescription.sets,
-            reps: prescription.targetReps,
-            seconds: prescription.targetSeconds,
-            restSeconds: prescription.restSeconds
-        )
-    })
-}
-
-private func estimatedWorkoutDurationMinutes(totalSeconds: Int) -> Int {
-    guard totalSeconds > 0 else { return 0 }
-    return max(1, Int(ceil(Double(totalSeconds) / 60.0)))
-}
-
-private func estimatedExerciseDurationSeconds(sets: Int, reps: Int, seconds: Int, restSeconds: Int) -> Int {
-    let safeSets = max(0, sets)
-    let workSeconds = max(0, seconds) > 0 ? max(0, seconds) : max(0, reps) * 3
-    return safeSets * (workSeconds + max(0, restSeconds))
+    let seconds = prescriptions.reduce(0) { total, item in
+        let work = item.targetSeconds > 0 ? item.targetSeconds : max(0, item.targetReps) * 3
+        return total + max(0, item.sets) * (work + max(0, item.restSeconds))
+    }
+    return Int((Double(seconds) / 60).rounded(.up))
 }
 
 func durationText(seconds: Int) -> String {

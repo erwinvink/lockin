@@ -127,7 +127,7 @@ final class TrainingCalendarTests: XCTestCase {
     }
 
     func testAMonthIsSixWholeWeeks() {
-        let training = make([session("First", on: -20, status: .completed)], race: RaceGoal(name: "5K", raceDate: date(2027, 4, 11, hour: 9)))
+        let training = make([session("First", on: -20, status: .completed)], race: RaceGoal(name: "5K", raceDate: date(2027, 4, 11, hour: 9), calendar: calendar))
         XCTAssertEqual(training.months, [date(2026, 11, 1), date(2026, 12, 1), date(2027, 1, 1), date(2027, 2, 1), date(2027, 3, 1), date(2027, 4, 1)])
         XCTAssertEqual(make([]).months, [date(2026, 12, 1), date(2027, 1, 1)])
 
@@ -190,7 +190,7 @@ final class TrainingCalendarTests: XCTestCase {
     }
 
     func testARunWithoutARatingAsksForOne() {
-        let goal = RaceGoal(name: "5K", raceDate: date(2027, 4, 11), distanceKm: 5, goalSeconds: 1_050, currentSeconds: 1_500, createdAt: date(2026, 12, 1))
+        let goal = RaceGoal(name: "5K", raceDate: date(2027, 4, 11), distanceKm: 5, goalSeconds: 1_050, currentSeconds: 1_500, createdAt: date(2026, 12, 1), calendar: calendar)
         let words = CalendarWords(training: make([], race: goal))
         let easy = session("Easy Run", on: 28, status: .completed, km: 8)
         XCTAssertTrue(words.needsRating(CalendarEntry(session: easy, runLog: run(easy, on: 28, km: 8))))
@@ -259,6 +259,19 @@ final class TrainingCalendarTests: XCTestCase {
         XCTAssertEqual(make([now]).day(today).intensity?.level, 3, "The very first day has something to compare with")
     }
 
+    func testTheSixWeeksEndOnTheDayBefore() {
+        // One very hard day, next to the four ordinary ones that always count along.
+        func level(on day: Int, hardDay: Int) -> Int? {
+            let hard = session("Hard", on: hardDay, status: .completed, minutes: 240, rpe: 10)
+            let normal = session("Now", on: day, status: .completed, minutes: 40, rpe: 6)
+            return make([normal, hard]).day(date(2026, 12, day)).intensity?.level
+        }
+        XCTAssertEqual(level(on: 30, hardDay: 29), 1)
+        XCTAssertEqual(level(on: 30, hardDay: 30 - 42), 1, "Six weeks before it still counts")
+        XCTAssertEqual(level(on: 30, hardDay: 30 - 43), 3, "A day more no longer does")
+        XCTAssertEqual(level(on: 20, hardDay: 21), 3, "What came later says nothing about it")
+    }
+
     func testTheStepsSayWhatIsDoneAndWhatIsStillToCome() {
         let ran = session("Easy Run", on: 30, status: .completed, km: 6, minutes: 40, rpe: 4)
         let open = session("Core", on: 30, status: .planned, minutes: 40, rpe: 5)
@@ -298,7 +311,7 @@ final class TrainingCalendarTests: XCTestCase {
             easy, session("Hills", on: 9, status: .missed, km: 6), session("Core", on: 10, status: .completed),
             session("Pull strength", on: 30, status: .planned),
             session("Long Run", on: 33, status: .planned, km: 12), session("Core", on: 34, status: .planned)
-        ], runs: [run(easy, on: 8, km: 8), run(nil, on: 13, km: 4)], race: RaceGoal(name: "5K", raceDate: date(2027, 2, 11)), planStart: today)
+        ], runs: [run(easy, on: 8, km: 8), run(nil, on: 13, km: 4)], race: RaceGoal(name: "5K", raceDate: date(2027, 2, 11), calendar: calendar), planStart: today)
         let words = CalendarWords(training: training)
         XCTAssertEqual(words.summary(ofMonth: date(2026, 12, 1)), "12 km, 2 runs, 1 strength", "Only what was done")
         XCTAssertEqual(words.summary(ofMonth: date(2027, 1, 1)), "12 km, 1 run, 1 strength planned")

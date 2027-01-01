@@ -22,6 +22,7 @@ import { withRepetitions } from "./run-repetitions";
 import { preTaperTrainingWeekKm } from "./running-floors";
 import { computeSeason, daysBetween } from "./season";
 import { computeSpeedBlock, testWeeksAround, timeGoalOf } from "./speed-goal";
+import { strengthLevel } from "./strength-level";
 import { ROLLING_TREND } from "./summarize-training-history";
 import type {
   CoachContext,
@@ -80,6 +81,7 @@ function buildBaseContext(request: CoachRequest, now: Date): CoachContext {
     ? request.plannedSessions
     : request.plannedSessions.filter((session) => Date.parse(session.scheduledDate) >= blockStartMs);
   const today = todayWindow(request, now);
+  const level = strengthLevel(request, blockStartMs, today);
   const adherence = summarizeAdherence(request, now, today);
   // One readiness for the planners, the coach read and the continuity exit signal (readiness-state.ts).
   const { state, riskFlags, effort, currentPartialMonth, lastFullMonth, previousFullMonth, twoFullMonthTrend, rollingTrend } =
@@ -87,7 +89,7 @@ function buildBaseContext(request: CoachRequest, now: Date): CoachContext {
   const season = computeSeason(request.running?.raceGoal, request.weekStart);
   // The last 16 weeks before the race follow the race phases instead of the 12-week blocks.
   const speedBlock = season.speedGoal && season.raceState === "upcoming" && season.phase === "general_preparation" ? computeSpeedBlock(request) : null;
-  const timeGoal = request.running ? timeGoalOf(request.running.raceGoal, request.weekStart) : undefined;
+  const timeGoal = request.running ? timeGoalOf(request.running.raceGoal, request.weekStart, request.timeZone) : undefined;
 
   return {
     profile: {
@@ -113,19 +115,13 @@ function buildBaseContext(request: CoachRequest, now: Date): CoachContext {
       previousFullMonth,
       twoFullMonthTrend,
       rollingTrend,
-      // The current level: the baseline set at the block start plus logs
-      // since then. Without a block start, all logs (3 months) count.
-      bestRecentTests: {
-        pullUps: latestKnownBest("pullUps", blockLogs, request.baseline.pullUps),
-        pushUps: latestKnownBest("pushUps", blockLogs, request.baseline.pushUps),
-        plankSeconds: latestKnownBest("plankSeconds", blockLogs, request.baseline.plankSeconds)
-      },
-      ...bestBeforeBlock(sortedLogs, blockStartMs, request)
+      bestRecentTests: level.best,
+      ...level.shown
     },
     adherence,
     ...planBlockContext(request),
     periodization: computePeriodization({ request, readinessState: state, now, ...(speedBlock ? { tests: testWeeksAround(request) } : {}) }),
-    plannedWork: summarizePlannedWork(blockSessions, blockLogs, request.weekStart, today, request.plannedSessions, blockStartMs),
+    plannedWork: summarizePlannedWork(blockSessions, blockLogs, request.weekStart, today, request.plannedSessions, blockStartMs, level.lastTestDate),
     readiness: {
       state,
       riskFlags,
@@ -251,8 +247,9 @@ function summarizePlannedWork(
   logs: TrainingLog[],
   weekStart: string,
   today: TodayWindow,
-  allPlannedSessions: CoachRequest["plannedSessions"] = plannedSessions,
-  blockStartMs: number | null = null
+  allPlannedSessions: CoachRequest["plannedSessions"],
+  blockStartMs: number | null,
+  lastTestDate: Record<GoalMetric, string | null>
 ): CoachContext["plannedWork"] {
   const startTime = new Date(weekStart).getTime();
   const endOfToday = today.end;
@@ -305,20 +302,19 @@ function summarizePlannedWork(
       plankSeconds: summarizeGoalTrend(goalEntries.filter((entry) => entry.metric === "plankSeconds"))
     },
     recentGoalPerformance: {
-      pullUps: summarizeRecentGoalPerformance("pullUps", plannedSessions, logs, today, allPlannedSessions, blockStartMs),
-      pushUps: summarizeRecentGoalPerformance("pushUps", plannedSessions, logs, today, allPlannedSessions, blockStartMs),
-      plankSeconds: summarizeRecentGoalPerformance("plankSeconds", plannedSessions, logs, today, allPlannedSessions, blockStartMs)
+      pullUps: summarizeRecentGoalPerformance("pullUps", plannedSessions, logs, blockStartMs, lastTestDate.pullUps),
+      pushUps: summarizeRecentGoalPerformance("pushUps", plannedSessions, logs, blockStartMs, lastTestDate.pushUps),
+      plankSeconds: summarizeRecentGoalPerformance("plankSeconds", plannedSessions, logs, blockStartMs, lastTestDate.plankSeconds)
     }
   };
 }
 
 function summarizeRecentGoalPerformance(
-  metric: "pullUps" | "pushUps" | "plankSeconds",
+  metric: GoalMetric,
   plannedSessions: CoachRequest["plannedSessions"],
   logs: TrainingLog[],
-  today: TodayWindow,
-  allPlannedSessions: CoachRequest["plannedSessions"] = plannedSessions,
-  blockStartMs: number | null = null
+  blockStartMs: number | null,
+  latestTestDate: string | null
 ): RecentGoalPerformance {
   const sessionsById = new Map(plannedSessions.map((session) => [session.id, session]));
   const matches = logs
@@ -374,7 +370,7 @@ function summarizeRecentGoalPerformance(
     consecutiveCleanCompletionsAtStandard,
     completedAt: latest?.completedAt ?? null,
     // Tests from before the block still count for the 28-day test spacing.
-    latestTestDate: latestTestDate(metric, allPlannedSessions, today),
+    latestTestDate,
     ...(blockStartMs === null ? {} : { baselineSetAt: new Date(blockStartMs).toISOString() })
   };
 }
@@ -409,32 +405,6 @@ function overDeliveredEasyPrescription(
     !isGoalTest(prescriptionEffort(exercise))
   );
   return prescription ? { target, sets: prescription.sets, label: prescription.plannedEffortLabel } : null;
-}
-
-const DONE_STATUSES = new Set(["completed", "partial"]);
-
-/**
- * The latest goal test of a metric: a test done before today, or one planned
- * for today (it happens today, so the coming days need no second test). A
- * missed, deloaded or overdue test was no test.
- */
-function latestTestDate(
-  metric: "pullUps" | "pushUps" | "plankSeconds",
-  plannedSessions: CoachRequest["plannedSessions"],
-  today: TodayWindow
-): string | null {
-  return plannedSessions
-    .filter((session) => {
-      const scheduled = Date.parse(session.scheduledDate);
-      if (scheduled < today.start) return DONE_STATUSES.has(session.status);
-      return scheduled < today.end && (session.status === "planned" || DONE_STATUSES.has(session.status));
-    })
-    .filter((session) => (session.exercises ?? []).some((exercise) =>
-      metricForExercise(exercise.exercise) === metric && isGoalTest(prescriptionEffort(exercise))
-    ))
-    .map((session) => session.scheduledDate)
-    .filter((date) => Number.isFinite(Date.parse(date)))
-    .sort((a, b) => Date.parse(b) - Date.parse(a))[0] ?? null;
 }
 
 /** Goal work of a past session that is not easy work: not light, technique or recovery (tests included). */
@@ -501,45 +471,6 @@ function latestWorkingPrescription(entries: GoalEntry[]): { target: number; sets
   const latestMs = Date.parse(latest.scheduledDate);
   const top = topBlock(working.filter((entry) => Date.parse(entry.scheduledDate) > latestMs - 7 * DAY_MS))!;
   return { target: top.target, sets: top.sets, restSeconds: top.restSeconds, date: latest.scheduledDate };
-}
-
-
-/**
- * Older, higher bests from before the current plan block, shown as context
- * only (the athlete restarted lower on purpose); omitted when none is higher.
- */
-function bestBeforeBlock(
-  sortedLogs: TrainingLog[],
-  blockStartMs: number | null,
-  request: CoachRequest
-): Pick<CoachContext["history"], "bestBeforeBlock"> {
-  if (blockStartMs === null) return {};
-  const before = sortedLogs.filter((log) => Date.parse(log.completedAt) < blockStartMs);
-  const higher = (metric: GoalMetric): number | null => {
-    const values = before.filter((log) => log[LOGGED_FLAG[metric]]).map((log) => log[metric]);
-    if (values.length === 0) return null;
-    const best = Math.max(...values);
-    return best > request.baseline[metric] ? best : null;
-  };
-  const pullUps = higher("pullUps");
-  const pushUps = higher("pushUps");
-  const plankSeconds = higher("plankSeconds");
-  if (pullUps === null && pushUps === null && plankSeconds === null) return {};
-  return {
-    bestBeforeBlock: {
-      blockStartedAt: new Date(blockStartMs).toISOString(),
-      pullUps,
-      pushUps,
-      plankSeconds,
-      note: "Higher values logged before the current plan block. Context only: working caps and progression use the current level (bestRecentTests)."
-    }
-  };
-}
-
-function latestKnownBest(metric: GoalMetric, logs: TrainingLog[], baseline: number): number | null {
-  const values = logs.filter((log) => log[LOGGED_FLAG[metric]]).map((log) => log[metric]);
-  if (values.length === 0) return baseline > 0 ? baseline : null;
-  return Math.max(...values, baseline);
 }
 
 function clampInt(value: number, min: number, max: number): number {

@@ -25,8 +25,9 @@ export type AutoPlanGeneratedPlan = {
   weekStart: string;
   source: AutoPlanSource;
   summary: string;
+  /** The week without a running goal. */
   strengthWeek?: WeeklyPlan;
-  runningWeek?: RunningWeek;
+  /** The week with a running goal. */
   combinedWeek?: {
     summary: string;
     safetyFlags: string[];
@@ -221,9 +222,10 @@ export async function runDueAutoPlans(deps: AutoPlanSchedulerDeps): Promise<void
       });
     }
 
-    const users = Object.values((await deps.store.read()).users);
-    for (const user of users) {
-      if (!user.latestRequest || user.status === "generating") {
+    for (const userId of Object.keys((await deps.store.read()).users)) {
+      // Read at their turn: they may have trained while the plan before this one was made.
+      const user = (await deps.store.read()).users[userId];
+      if (!user?.latestRequest || user.status === "generating") {
         continue;
       }
       const retryDue = user.status === "retrying" && isDue(user.nextRetryAt, now);
@@ -248,7 +250,7 @@ export async function runDueAutoPlans(deps: AutoPlanSchedulerDeps): Promise<void
               timeZone: user.timeZone
             });
       } catch (error) {
-        log(`Auto plan failed for ${user.userId}:`, error);
+        log(`Auto plan failed for ${userId}:`, error);
       }
     }
   } catch (error) {
@@ -343,7 +345,7 @@ export function markAutoPlanGenerated(
   user: AutoPlanUserState,
   decision: AutoPlanDecision,
   generatedPlan: Omit<AutoPlanGeneratedPlan, "planRevisionId" | "generatedAt" | "localDate" | "source">
-): AutoPlanGeneratedPlan {
+): void {
   if (isOvertaken(user, decision)) throw new PlanOvertakenError();
   const now = new Date().toISOString();
   const plan: AutoPlanGeneratedPlan = {
@@ -369,7 +371,6 @@ export function markAutoPlanGenerated(
   if (decision.source === "post_training") {
     user.lastPostTrainingGeneratedLocalDate = decision.localDate;
   }
-  return plan;
 }
 
 export function markAutoPlanFailed(user: AutoPlanUserState, error: string, now: Date = new Date()): void {
@@ -470,8 +471,9 @@ function postTrainingSignalsNeedPlan(request: CoachRequest | null, now: Date): b
   const latestLog = [...request.trainingLogs]
     .filter((log) => Number.isFinite(Date.parse(log.completedAt)))
     .sort((a, b) => Date.parse(b.completedAt) - Date.parse(a.completedAt))[0];
+  const exercises = request.plannedSessions.find((session) => session.id === latestLog?.sessionId)?.exercises;
   // The same log signals that end plan continuity (current-plan.ts).
-  if (latestLog && logChangeReason(latestLog) !== null) {
+  if (latestLog && logChangeReason(latestLog, exercises) !== null) {
     return true;
   }
 

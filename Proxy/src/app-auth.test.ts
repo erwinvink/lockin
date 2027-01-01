@@ -20,9 +20,8 @@ test("with LOCKIN_APP_TOKEN every route but GET /health needs the header (S5)", 
   assert.equal(isAuthorizedAppRequest(req("POST", "/health"), token), false);
   for (const [method, url] of [
     ["GET", "/garmin/snapshot?userId=u1"],
-    ["POST", "/generate-week"],
+    ["POST", "/plan/trigger"],
     ["GET", "/models"],
-    ["GET", "/v1/me"],
     ["GET", "/nope"]
   ]) {
     assert.equal(isAuthorizedAppRequest(req(method, url), token), false, `${method} ${url} without token`);
@@ -30,10 +29,6 @@ test("with LOCKIN_APP_TOKEN every route but GET /health needs the header (S5)", 
     assert.equal(isAuthorizedAppRequest(req(method, url, ""), token), false, `${method} ${url} empty token`);
     assert.equal(isAuthorizedAppRequest(req(method, url, "s3cret-token"), token), true, `${method} ${url} right token`);
   }
-});
-
-test("CORS preflights carry no custom headers and serve nothing, so they pass (S5)", () => {
-  assert.equal(isAuthorizedAppRequest(req("OPTIONS", "/v1/me"), "s3cret-token"), true);
 });
 
 test("a repeated header never authorizes (S5)", () => {

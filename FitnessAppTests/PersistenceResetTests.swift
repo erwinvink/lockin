@@ -76,7 +76,7 @@ final class PersistenceResetTests: XCTestCase {
             notes: "Temporary"
         )
         let rank = RankState(consistencyScore: 10)
-        let plan = CoachPlan(weekStart: Date(), summary: "Temporary", source: .rules, validationStatus: .accepted)
+        let plan = CoachPlan(weekStart: Date(), summary: "Temporary", source: .rules)
         let decision = CoachDecision(planId: plan.id, rationale: "Temporary", safetyFlags: ["temporary"])
         let verdict = CoachVerdict(
             sourceLogId: log.id,
@@ -256,8 +256,7 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(completedLog)
         try modelContext.save()
 
-        let aiPlan = CoachPlanResponse.balancedFixture().weeklyPlan(weekStart: weekStart)
-        try persist(plan: aiPlan, in: modelContext, source: .ai, replacingFuturePlannedSessions: true)
+        try persist(strengthWeek: .balancedFixture(), weekStart: weekStart, in: modelContext)
         try modelContext.save()
 
         let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
@@ -290,71 +289,11 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(todayPlanned)
         try modelContext.save()
 
-        let aiPlan = CoachPlanResponse.balancedFixture().weeklyPlan(weekStart: today)
-        try persist(plan: aiPlan, in: modelContext, source: .ai, replacingFuturePlannedSessions: true)
+        try persist(strengthWeek: .balancedFixture(), weekStart: today, in: modelContext)
         try modelContext.save()
 
         let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
         XCTAssertTrue(sessions.contains { $0.id == todayPlanned.id })
-    }
-
-    func testDeleteNonAIPlannedSessionsKeepsAIAndHistory() throws {
-        let container = try ModelContainerFactory.make(inMemory: true)
-        let modelContext = container.mainContext
-
-        let legacyPlanned = WorkoutSession(
-            scheduledDate: Date(),
-            title: "Legacy rules",
-            weekIndex: 1,
-            focus: .mixed,
-            summary: "Rules-generated plan"
-        )
-        let legacyBlock = WorkoutBlock(sessionId: legacyPlanned.id, orderIndex: 0, name: "Legacy", detail: "Delete")
-        let legacyPrescription = SetPrescription(
-            sessionId: legacyPlanned.id,
-            blockId: legacyBlock.id,
-            orderIndex: 0,
-            exercise: .pullUp,
-            sets: 2,
-            targetReps: 3,
-            restSeconds: 60,
-            intensity: "Moderate"
-        )
-        let aiPlanned = WorkoutSession(
-            scheduledDate: Date(),
-            title: "AI keeper",
-            weekIndex: 1,
-            focus: .pull,
-            summary: "AI: Keep this session"
-        )
-        let completedLegacy = WorkoutSession(
-            scheduledDate: Date(),
-            title: "Completed history",
-            weekIndex: 0,
-            focus: .push,
-            status: .completed,
-            summary: "Rules-generated history"
-        )
-
-        modelContext.insert(legacyPlanned)
-        modelContext.insert(legacyBlock)
-        modelContext.insert(legacyPrescription)
-        modelContext.insert(aiPlanned)
-        modelContext.insert(completedLegacy)
-        try modelContext.save()
-
-        let deleted = try deleteNonAIPlannedSessions(from: [legacyPlanned, aiPlanned, completedLegacy], in: modelContext)
-
-        let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
-        let blocks = try modelContext.fetch(FetchDescriptor<WorkoutBlock>())
-        let prescriptions = try modelContext.fetch(FetchDescriptor<SetPrescription>())
-
-        XCTAssertEqual(deleted, 1)
-        XCTAssertFalse(sessions.contains { $0.id == legacyPlanned.id })
-        XCTAssertTrue(sessions.contains { $0.id == aiPlanned.id })
-        XCTAssertTrue(sessions.contains { $0.id == completedLegacy.id })
-        XCTAssertFalse(blocks.contains { $0.sessionId == legacyPlanned.id })
-        XCTAssertFalse(prescriptions.contains { $0.sessionId == legacyPlanned.id })
     }
 
     func testOverduePlannedSessionsAreAutomaticallyMarkedMissed() throws {
@@ -389,8 +328,6 @@ final class PersistenceResetTests: XCTestCase {
         let processed = try markOverduePlannedSessionsMissed(
             from: [future, overdue, dueToday],
             runLogs: [],
-            logs: [],
-            profile: profile,
             ranks: [rank],
             in: modelContext,
             now: now,
@@ -401,7 +338,7 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertEqual(overdue.status, .missed)
         XCTAssertEqual(dueToday.status, .planned)
         XCTAssertEqual(future.status, .planned)
-        XCTAssertEqual(rank.penaltyPoints, TrainingEngine.missedSessionPenaltyPoints)
+        XCTAssertEqual(rank.penaltyPoints, ScoreOutcome.missed.penaltyDelta)
         XCTAssertEqual(rank.streak, 0)
         XCTAssertEqual(rank.consistencyScore, 18)
     }
@@ -443,8 +380,6 @@ final class PersistenceResetTests: XCTestCase {
         let processed = try markOverduePlannedSessionsMissed(
             from: [overdueRun],
             runLogs: [],
-            logs: [],
-            profile: profile,
             ranks: [rank],
             in: modelContext,
             now: now,
@@ -454,8 +389,8 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertEqual(processed, 1)
         XCTAssertEqual(overdueRun.status, .missed)
         XCTAssertEqual(rank.streak, 0)
-        XCTAssertEqual(rank.penaltyPoints, TrainingEngine.missedSessionPenaltyPoints)
-        XCTAssertEqual(rank.consistencyScore, 30 + TrainingEngine.missedSessionConsistencyDelta)
+        XCTAssertEqual(rank.penaltyPoints, ScoreOutcome.missed.penaltyDelta)
+        XCTAssertEqual(rank.consistencyScore, 30 + ScoreOutcome.missed.consistencyDelta)
     }
 
     func testUnloggedRunningSessionGetsOneGraceDayBeforeMissed() throws {
@@ -496,8 +431,6 @@ final class PersistenceResetTests: XCTestCase {
         let processed = try markOverduePlannedSessionsMissed(
             from: [yesterdayRun, twoDaysAgoRun, yesterdayStrength],
             runLogs: [],
-            logs: [],
-            profile: profile,
             ranks: [rank],
             in: modelContext,
             now: now,
@@ -543,8 +476,6 @@ final class PersistenceResetTests: XCTestCase {
         let processed = try markOverduePlannedSessionsMissed(
             from: [pendingLoggedRun, confirmedLoggedRun],
             runLogs: [pendingLog, confirmedLog],
-            logs: [],
-            profile: profile,
             ranks: [rank],
             in: modelContext,
             now: now,
@@ -717,8 +648,6 @@ final class PersistenceResetTests: XCTestCase {
         let missed = try markOverduePlannedSessionsMissed(
             from: [plannedRun],
             runLogs: [tinyLog],
-            logs: [],
-            profile: profile,
             ranks: [rank],
             in: modelContext,
             now: now,
@@ -766,8 +695,6 @@ final class PersistenceResetTests: XCTestCase {
         let processed = try markOverduePlannedSessionsMissed(
             from: [plannedRun],
             runLogs: [manualLog],
-            logs: [],
-            profile: profile,
             ranks: [rank],
             in: modelContext,
             now: now,
@@ -847,8 +774,6 @@ final class PersistenceResetTests: XCTestCase {
         let processed = try markOverduePlannedSessionsMissed(
             from: [mondayRun],
             runLogs: [],
-            logs: [],
-            profile: profile,
             ranks: [rank],
             in: modelContext,
             now: now,
@@ -856,7 +781,7 @@ final class PersistenceResetTests: XCTestCase {
         )
         XCTAssertEqual(processed, 1)
         XCTAssertEqual(mondayRun.status, .missed)
-        XCTAssertEqual(rank.penaltyPoints, TrainingEngine.missedSessionPenaltyPoints)
+        XCTAssertEqual(rank.penaltyPoints, ScoreOutcome.missed.penaltyDelta)
         XCTAssertEqual(rank.consistencyScore, 18)
         XCTAssertEqual(rank.streak, 0)
 
@@ -1136,7 +1061,7 @@ final class PersistenceResetTests: XCTestCase {
         try modelContext.save()
 
         let week = RunningWeekResponse.ultraFixture()
-        try persist(runningWeek: week, weekStart: weekStart, in: modelContext, replacingFuturePlannedSessions: true)
+        try persist(runningWeek: week, weekStart: weekStart, in: modelContext)
         try modelContext.save()
 
         let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
@@ -1176,8 +1101,7 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(plannedStrength)
         try modelContext.save()
 
-        let aiPlan = CoachPlanResponse.balancedFixture().weeklyPlan(weekStart: weekStart)
-        try persist(plan: aiPlan, in: modelContext, source: .ai, replacingFuturePlannedSessions: true)
+        try persist(strengthWeek: .balancedFixture(), weekStart: weekStart, in: modelContext)
         try modelContext.save()
 
         let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
@@ -1201,8 +1125,7 @@ final class PersistenceResetTests: XCTestCase {
         modelContext.insert(plannedToday)
         try modelContext.save()
 
-        let aiPlan = CoachPlanResponse.balancedFixture().weeklyPlan(weekStart: weekStart)
-        try persist(plan: aiPlan, in: modelContext, source: .ai, replacingFuturePlannedSessions: true)
+        try persist(strengthWeek: .balancedFixture(), weekStart: weekStart, in: modelContext)
         try modelContext.save()
 
         let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
@@ -1214,33 +1137,13 @@ final class PersistenceResetTests: XCTestCase {
         let modelContext = container.mainContext
         let calendar = Calendar.current
         let today = calendar.startOfDay(for: Date())
-        let tomorrow = try XCTUnwrap(calendar.date(byAdding: .day, value: 1, to: today))
-        let block = WorkoutBlockPlan(
-            name: "AI Coach Plan",
-            detail: "Keep the refresh future-only.",
-            sets: [
-                ExerciseSetPlan(
-                    exercise: .pullUp,
-                    sets: 3,
-                    reps: 3,
-                    seconds: 0,
-                    restSeconds: 90,
-                    intensity: "Moderate"
-                )
-            ]
-        )
-        let plan = WeeklyPlan(
-            weekStart: today,
-            weekIndex: 0,
-            sessions: [
-                TrainingSessionPlan(date: today, title: "Generated today strength", focus: .mixed, weekIndex: 0, summary: "AI: Today should stay locked.", blocks: [block]),
-                TrainingSessionPlan(date: tomorrow, title: "Generated tomorrow strength", focus: .mixed, weekIndex: 0, summary: "AI: Future work is allowed.", blocks: [block])
-            ],
-            summary: "Refresh plan",
-            shouldTest: false
-        )
+        var week = CoachPlanResponse.balancedFixture()
+        week.sessions = [
+            CoachPlanResponse.mixedFixture(title: "Generated today strength", dayOffset: 0),
+            CoachPlanResponse.mixedFixture(title: "Generated tomorrow strength", dayOffset: 1)
+        ]
 
-        try persist(plan: plan, in: modelContext, source: .ai, replacingFuturePlannedSessions: true)
+        try persist(strengthWeek: week, weekStart: today, in: modelContext)
         try modelContext.save()
 
         let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
@@ -1278,7 +1181,7 @@ final class PersistenceResetTests: XCTestCase {
         try modelContext.save()
 
         let week = RunningWeekResponse.ultraFixture()
-        try persist(runningWeek: week, weekStart: weekStart, in: modelContext, replacingFuturePlannedSessions: true)
+        try persist(runningWeek: week, weekStart: weekStart, in: modelContext)
         try modelContext.save()
 
         let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
@@ -1302,7 +1205,7 @@ final class PersistenceResetTests: XCTestCase {
             ]
         )
 
-        try persist(runningWeek: week, weekStart: yesterday, in: modelContext, replacingFuturePlannedSessions: true)
+        try persist(runningWeek: week, weekStart: yesterday, in: modelContext)
         try modelContext.save()
 
         let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
@@ -1357,7 +1260,7 @@ final class PersistenceResetTests: XCTestCase {
         try modelContext.save()
 
         let week = RunningWeekResponse.ultraFixture()
-        let staleIds = try persist(runningWeek: week, weekStart: weekStart, in: modelContext, replacingFuturePlannedSessions: true)
+        let staleIds = try persist(runningWeek: week, weekStart: weekStart, in: modelContext)
         try modelContext.save()
 
         XCTAssertEqual(staleIds, ["garmin-101"], "Only deleted runs that were pushed report their Garmin workout id")
@@ -1366,50 +1269,6 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertFalse(sessions.contains { $0.id == pushedFutureRun.id })
         XCTAssertFalse(sessions.contains { $0.id == unpushedFutureRun.id })
         XCTAssertTrue(sessions.contains { $0.id == pushedTodayRun.id }, "A locked today run keeps its Garmin workout")
-    }
-
-    func testPersistRunningWeekWithoutReplacementReturnsNoStaleIds() throws {
-        let container = try ModelContainerFactory.make(inMemory: true)
-        let modelContext = container.mainContext
-
-        let staleIds = try persist(runningWeek: RunningWeekResponse.ultraFixture(), weekStart: Date(), in: modelContext)
-        try modelContext.save()
-
-        XCTAssertTrue(staleIds.isEmpty)
-    }
-
-    func testDeleteNonAIPlannedSessionsKeepsAIRunningSessions() throws {
-        let container = try ModelContainerFactory.make(inMemory: true)
-        let modelContext = container.mainContext
-
-        let aiPlannedRun = WorkoutSession(
-            scheduledDate: Date(),
-            title: "AI run keeper",
-            weekIndex: 0,
-            focus: .mixed,
-            summary: "AI: Easy aerobic run",
-            discipline: .running,
-            runKind: .easy
-        )
-        let legacyPlannedRun = WorkoutSession(
-            scheduledDate: Date(),
-            title: "Legacy run",
-            weekIndex: 0,
-            focus: .mixed,
-            summary: "Rules-generated run",
-            discipline: .running,
-            runKind: .easy
-        )
-        modelContext.insert(aiPlannedRun)
-        modelContext.insert(legacyPlannedRun)
-        try modelContext.save()
-
-        let deleted = try deleteNonAIPlannedSessions(from: [aiPlannedRun, legacyPlannedRun], in: modelContext)
-
-        let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
-        XCTAssertEqual(deleted, 1)
-        XCTAssertTrue(sessions.contains { $0.id == aiPlannedRun.id })
-        XCTAssertFalse(sessions.contains { $0.id == legacyPlannedRun.id })
     }
 
     func testRunningDaysEmptySetRoundTripsThroughPersistence() throws {
@@ -2038,96 +1897,77 @@ final class PersistenceResetTests: XCTestCase {
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<RunLog>()).count, 3)
     }
 
-    func testZeroBaselineThreeWeekJourneyWithMissesAndCompletedDaysUpdatesRewards() throws {
+    func testThreeWeeksWithMissesAndFinishedDaysAddUpToTheScore() throws {
         let container = try ModelContainerFactory.make(inMemory: true)
         let modelContext = container.mainContext
         let calendar = Calendar.current
-        let weekStart = currentWeekStart()
-        let profile = UserProfile(
-            name: "ZeroPlan",
-            targetDate: try XCTUnwrap(calendar.date(byAdding: .day, value: 21, to: weekStart)),
-            weeklySessions: 4,
-            equipment: [.pullUpBar, .yogaMat],
-            baselinePullUps: 0,
-            baselinePushUps: 0,
-            baselinePlankSeconds: 0,
-            goalPullUps: 10,
-            goalPushUps: 30,
-            goalPlankSeconds: 120
-        )
+        let today = calendar.startOfDay(for: Date())
         let rank = RankState()
-        modelContext.insert(profile)
         modelContext.insert(rank)
-
-        let engine = TrainingEngine()
-        for weekIndex in 1...3 {
-            let start = try XCTUnwrap(calendar.date(byAdding: .day, value: (weekIndex - 1) * 7, to: weekStart))
-            let plan = engine.generateWeek(
-                start: start,
-                weekIndex: weekIndex,
-                baseline: Baseline(pullUps: 0, pushUps: 0, plankSeconds: 0),
-                goals: GoalTargets(pullUps: 10, pushUps: 30, plankSeconds: 120),
-                preferences: TrainingPreferences(
-                    weeklySessions: 4,
-                    equipment: [.pullUpBar, .yogaMat],
-                    targetDate: profile.targetDate
-                )
+        // Every other day; the first three have passed.
+        let sessions = try (0..<12).map { index in
+            WorkoutSession(
+                scheduledDate: try XCTUnwrap(calendar.date(byAdding: .day, value: index * 2 - 6, to: today)),
+                title: "Session \(index + 1)", weekIndex: 0, focus: .mixed, summary: "AI: x"
             )
-            try persist(plan: plan, in: modelContext, source: .rules)
         }
+        sessions.forEach(modelContext.insert)
         try modelContext.save()
 
-        let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
-            .sorted { $0.scheduledDate < $1.scheduledDate }
-        XCTAssertEqual(sessions.count, 12)
-
-        for session in sessions.prefix(3) {
-            session.status = .missed
-            let outcome = engine.score(
-                log: SessionLogInput(completed: false, pullUps: 0, pushUps: 0, plankSeconds: 0, rpe: 1, painLevel: 0, fatigueLevel: 1),
-                plannedSession: nil
-            )
-            applyScoreOutcome(outcome, to: rank)
-        }
-
+        XCTAssertEqual(try markOverduePlannedSessionsMissed(from: sessions, runLogs: [], ranks: [rank], in: modelContext), 3)
         for (index, session) in sessions.dropFirst(3).enumerated() {
-            session.status = .completed
-            let log = PerformanceLog(
-                sessionId: session.id,
-                pullUps: min(10, index + 1),
-                pushUps: min(30, 8 + index * 2),
-                plankSeconds: min(120, 30 + index * 10),
-                rpe: 7,
-                painLevel: 0,
-                fatigueLevel: 5,
-                notes: "Completed day \(index + 1)"
+            let entry = StrengthLogEntry(
+                pullUps: index + 1, pushUps: 8 + index * 2, plankSeconds: 30 + index * 10,
+                loggedPullUps: true, loggedPushUps: true, loggedPlankSeconds: true,
+                rpe: 7, painLevel: 0, howFelt: 3, notes: ""
             )
-            modelContext.insert(log)
-            let outcome = engine.score(
-                log: SessionLogInput(
-                    completed: true,
-                    pullUps: log.pullUps,
-                    pushUps: log.pushUps,
-                    plankSeconds: log.plankSeconds,
-                    rpe: log.rpe,
-                    painLevel: log.painLevel,
-                    fatigueLevel: log.fatigueLevel
-                ),
-                plannedSession: nil
-            )
-            applyScoreOutcome(outcome, to: rank)
+            try recordStrengthLog(entry, for: session, in: modelContext, now: session.scheduledDate)
         }
-        try modelContext.save()
 
-        let updatedSessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>())
-        XCTAssertFalse(updatedSessions.contains { $0.status == .planned })
-        XCTAssertEqual(updatedSessions.filter { $0.status == .missed }.count, 3)
-        XCTAssertEqual(updatedSessions.filter { $0.status == .completed }.count, 9)
+        XCTAssertEqual(sessions.map(\.status), Array(repeating: .missed, count: 3) + Array(repeating: .completed, count: 9))
         XCTAssertEqual(try modelContext.fetch(FetchDescriptor<PerformanceLog>()).count, 9)
         XCTAssertEqual(rank.penaltyPoints, 75)
         XCTAssertEqual(rank.streak, 9)
         XCTAssertEqual(rank.consistencyScore, 90)
         XCTAssertEqual(rank.bestStreak, 9)
+    }
+
+    /// The coach's strength week as the athlete finds it in the calendar.
+    func testAStrengthWeekFromTheCoachIsSavedAsItWasPlanned() throws {
+        let container = try ModelContainerFactory.make(inMemory: true)
+        let modelContext = container.mainContext
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        var week = CoachPlanResponse.balancedFixture()
+        week.sessions[1].estimatedDurationMinutes = 0
+        week.sessions[1].exercises[1].plannedEffort?.label = "brutal"
+
+        try persist(strengthWeek: week, weekStart: Date(), in: modelContext)
+        try modelContext.save()
+
+        let plan = try XCTUnwrap(try modelContext.fetch(FetchDescriptor<CoachPlan>()).first)
+        XCTAssertEqual(plan.summary, "Balanced AI week")
+        XCTAssertEqual(plan.weekStart, today)
+        XCTAssertNotNil(latestAIPlan(from: [plan]))
+
+        let sessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.scheduledDate)]))
+        XCTAssertEqual(sessions.map(\.title), ["Full-body base", "Pull emphasis", "Full-body practice", "Core and push support"])
+        XCTAssertEqual(sessions.map(\.scheduledDate), try [1, 3, 5, 6].map { try XCTUnwrap(calendar.date(byAdding: .day, value: $0, to: today)) })
+        XCTAssertEqual(sessions.map(\.focus), [.mixed, .pull, .mixed, .core])
+        XCTAssertEqual(sessions.map(\.plannedEffortLabel), [.hard, .hard, .hard, .medium])
+        XCTAssertEqual(sessions[1].summary, "AI: Build strict pull-up capacity with core support.")
+        // Without a time from the coach: 4 sets of 9 s and 3 of 30 s, with their rests.
+        XCTAssertEqual(sessions.map(\.estimatedDurationMinutes), [40, 14, 40, 30])
+
+        let block = try XCTUnwrap(try modelContext.fetch(FetchDescriptor<WorkoutBlock>()).first { $0.sessionId == sessions[1].id })
+        XCTAssertEqual(block.detail, "Pull volume stays below the strict cap. Stop before form breaks.")
+        let sets = try modelContext.fetch(FetchDescriptor<SetPrescription>(sortBy: [SortDescriptor(\.orderIndex)])).filter { $0.blockId == block.id }
+        XCTAssertEqual(sets.map(\.exercise), [.pullUp, .plank])
+        XCTAssertEqual(sets.map(\.sets), [4, 3])
+        XCTAssertEqual(sets.map(\.targetReps), [3, 0])
+        XCTAssertEqual(sets.map(\.targetSeconds), [0, 30])
+        XCTAssertEqual(sets.map(\.restSeconds), [120, 75])
+        XCTAssertEqual(sets.map(\.plannedEffortLabel), [.hard, .medium], "An effort this app does not know counts as medium")
     }
 }
 
@@ -2542,13 +2382,11 @@ extension PersistenceResetTests {
         modelContext.insert(plannedStrength)
         try modelContext.save()
 
-        let aiPlan = CoachPlanResponse.balancedFixture().weeklyPlan(weekStart: today)
-        try persist(plan: aiPlan, in: modelContext, source: .ai, replacingFuturePlannedSessions: true)
+        try persist(strengthWeek: .balancedFixture(), weekStart: today, in: modelContext)
         let stale = try persist(
             runningWeek: RunningWeekResponse(summary: "", safetyFlags: [], sessions: []),
             weekStart: today,
-            in: modelContext,
-            replacingFuturePlannedSessions: true
+            in: modelContext
         )
         try modelContext.save()
 
@@ -2614,7 +2452,7 @@ extension PersistenceResetTests {
             consistencyScore: 8,
             streak: 0,
             bestStreak: 3,
-            penaltyPoints: TrainingEngine.missedSessionPenaltyPoints
+            penaltyPoints: ScoreOutcome.missed.penaltyDelta
         )
         let yesterday = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: -1, to: Calendar.current.startOfDay(for: Date())))
         let run = plannedRunFixture(scheduledDate: yesterday, distanceKm: 10)
@@ -2648,6 +2486,7 @@ extension PersistenceResetTests {
         run.status = .completed
         run.scoreImpact = 10
         let manual = RunLog(sessionId: run.id, completedAt: runDay, distanceKm: 11, rpe: 6, feelScore: 4, notes: "Calf tight", source: .manual)
+        manual.testSeconds = 1_650
         modelContext.insert(RankState())
         modelContext.insert(run)
         modelContext.insert(manual)
@@ -2671,6 +2510,7 @@ extension PersistenceResetTests {
         XCTAssertEqual(garminLog.rpe, 6)
         XCTAssertEqual(garminLog.feelScore, 4)
         XCTAssertEqual(garminLog.notes, "Calf tight")
+        XCTAssertEqual(garminLog.testSeconds, 1_650, "The time of a 5K test is typed once")
     }
 
     func testRateRunStoresRPEAndFeelAndDeloadsOnVeryWeak() throws {
@@ -2818,7 +2658,7 @@ extension PersistenceResetTests {
     func testRecordStrengthLogOnMissedSessionRefundsMissAndRejectsSecondLog() throws {
         let container = try ModelContainerFactory.make(inMemory: true)
         let modelContext = container.mainContext
-        let rank = RankState(consistencyScore: 18, streak: 0, bestStreak: 4, penaltyPoints: TrainingEngine.missedSessionPenaltyPoints)
+        let rank = RankState(consistencyScore: 18, streak: 0, bestStreak: 4, penaltyPoints: ScoreOutcome.missed.penaltyDelta)
         let session = WorkoutSession(
             scheduledDate: Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? Date(),
             title: "Late pull",

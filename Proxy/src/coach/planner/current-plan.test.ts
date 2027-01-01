@@ -689,5 +689,6 @@ test("a planned test or very-hard session rated as planned reads as a result, no
   });
 
   assert.deepEqual(signals(pushSession("test", "max_output", 40), { pushUps: 42, rpe: 10, plannedRPE: 10 }), ["New log on 2026-05-11: test result 42 push-ups."]);
+  assert.deepEqual(signals(pushSession("skipped", "max_output", 40), { pushUps: 0, rpe: 10, plannedRPE: 10 }), [], "a skipped test is no result");
   assert.deepEqual(signals(pushSession("near-max", "very_hard", 26), { pushUps: 26, rpe: 9, plannedRPE: 9 }), []);
 });

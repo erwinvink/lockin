@@ -130,17 +130,8 @@ func makeGarminSyncPlanRequest(
         planRevisionId: planRevisionId,
         staleWorkoutIds: staleWorkoutIds,
         workouts: garminSyncWorkouts(from: futurePlannedRunsForGarmin(from: sessions, now: now, calendar: calendar), calendar: calendar),
-        lockedThroughDate: garminCalendarDateString(now, calendar: calendar)
+        lockedThroughDate: calendar.text(of: now)
     )
-}
-
-private func garminCalendarDateString(_ date: Date, calendar: Calendar) -> String {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.calendar = calendar
-    formatter.timeZone = calendar.timeZone
-    formatter.dateFormat = "yyyy-MM-dd"
-    return formatter.string(from: date)
 }
 
 /// Garmin workout ids that must be deleted from the watch, kept on the
@@ -176,14 +167,14 @@ struct AutoPlanTriggerOutcome: Equatable {
     var reachedProxy: Bool = false
 
     /// True when the error is the coach proxy's own answer (an HTTP error
-    /// status or a body that failed checks), so the screen shows the proxy's
+    /// status or a body without sense), so the screen shows the proxy's
     /// message instead of "offline" and the app doesn't re-ask on every open.
     /// Gateway errors (502-504) mean the proxy itself is down: not answered.
     static func proxyAnswered(despite error: Error) -> Bool {
         switch error as? CoachClientError {
         case .invalidStatus(let status, _)?:
             return ![502, 503, 504].contains(status)
-        case .invalidResponse?, .validationFailed?:
+        case .invalidResponse?:
             return true
         default:
             return false
@@ -331,31 +322,29 @@ enum AutoPlanCoordinator {
         // The proxy validates too, but the device is the last gate before the
         // athlete's schedule changes: a plan on rest days or today is dropped.
         // It counts after all once its days are free again.
-        let structure = validateGeneratedPlanStructure(generatedPlan, profile: profile)
-        guard structure.status != .rejected else {
-            return (false, "Skipped a coach plan that did not fit your training days: " + structure.messages.joined(separator: " "))
+        let problems = structureProblems(in: generatedPlan, profile: profile)
+        guard problems.isEmpty else {
+            return (false, "Skipped a coach plan that did not fit your training days: " + problems.joined(separator: " "))
         }
 
-        var stalePushedIds: [String] = []
-
-        if let combinedWeek = generatedPlan.combinedWeek {
-            var strengthPlan = combinedWeek.strengthWeek.weeklyPlan(weekStart: generatedPlan.weekStart)
-            strengthPlan.summary = combinedWeek.safetyFlags.isEmpty
+        let combinedWeek = generatedPlan.combinedWeek
+        guard var strengthWeek = combinedWeek?.strengthWeek ?? generatedPlan.strengthWeek else { return (false, nil) }
+        if let combinedWeek {
+            strengthWeek.summary = combinedWeek.safetyFlags.isEmpty
                 ? combinedWeek.summary
                 : combinedWeek.summary + " Watch: " + combinedWeek.safetyFlags.joined(separator: " ")
-            try saveAtomically(in: modelContext) {
-                profile.keepSeason(of: generatedPlan)
-                try persist(plan: strengthPlan, in: modelContext, source: .ai, replacingFuturePlannedSessions: true)
-                stalePushedIds = try persist(runningWeek: combinedWeek.runningWeek, weekStart: generatedPlan.weekStart, in: modelContext, replacingFuturePlannedSessions: true)
+        }
+        var stalePushedIds: [String] = []
+        do {
+            profile.keepSeason(of: generatedPlan)
+            try persist(strengthWeek: strengthWeek, weekStart: generatedPlan.weekStart, in: modelContext)
+            if let combinedWeek {
+                stalePushedIds = try persist(runningWeek: combinedWeek.runningWeek, weekStart: generatedPlan.weekStart, in: modelContext)
             }
-        } else if let strengthWeek = generatedPlan.strengthWeek {
-            let plan = strengthWeek.weeklyPlan(weekStart: generatedPlan.weekStart)
-            try saveAtomically(in: modelContext) {
-                profile.keepSeason(of: generatedPlan)
-                try persist(plan: plan, in: modelContext, source: .ai, replacingFuturePlannedSessions: true)
-            }
-        } else {
-            return (false, nil)
+            try modelContext.save()
+        } catch {
+            modelContext.rollback()
+            throw error
         }
 
         markApplied(planRevisionId: generatedPlan.planRevisionId, userId: profile.id.uuidString)
@@ -368,16 +357,6 @@ enum AutoPlanCoordinator {
             in: modelContext
         )
         return (true, nil)
-    }
-
-    private static func saveAtomically(in modelContext: ModelContext, _ mutate: () throws -> Void) throws {
-        do {
-            try mutate()
-            try modelContext.save()
-        } catch {
-            modelContext.rollback()
-            throw error
-        }
     }
 
     private static func shouldApply(planRevisionId: String, userId: String) -> Bool {
@@ -393,46 +372,52 @@ enum AutoPlanCoordinator {
     }
 }
 
-/// Structural checks on a server plan before it replaces the athlete's
-/// schedule: days 1–6 only (today stays locked), strictly increasing,
-/// strength only on selected training days, runs only on selected running
-/// days (an empty running selection means any day), and known exercises
-/// and run kinds. Coaching quality is the proxy's job.
-func validateGeneratedPlanStructure(
-    _ plan: AutoPlanGeneratedPlan,
-    profile: UserProfile,
-    calendar: Calendar = .current
-) -> PlanValidationResult {
-    var messages: [String] = []
-    let strengthWeek = plan.combinedWeek?.strengthWeek ?? plan.strengthWeek
-    let runningWeek = plan.combinedWeek?.runningWeek ?? plan.runningWeek
-
-    if let strengthWeek {
-        let selectedDays = TrainingWeekday.normalized(profile.trainingDays, weeklySessions: profile.weeklySessions)
-        let allowed = TrainingWeekday.dayOffsets(
-            for: Set(selectedDays),
-            weeklySessions: selectedDays.count,
-            weekStart: plan.weekStart,
-            calendar: calendar
-        ).filter { (1...6).contains($0) }
-        messages += CoachPlanValidator().validateStructure(response: strengthWeek, allowedDayOffsets: allowed).messages
+/// What keeps a server plan from replacing the athlete's schedule; empty when
+/// it fits. Strength goes on the chosen training days and runs on the chosen
+/// running days (none chosen is any day), from tomorrow on, one a day at most,
+/// and only with what this app knows. Whether the training is any good is the
+/// proxy's job.
+func structureProblems(in plan: AutoPlanGeneratedPlan, profile: UserProfile, calendar: Calendar = .current) -> [String] {
+    var problems: [String] = []
+    func check(_ name: String, dayOffsets: [Int], days: Set<TrainingWeekday>?) {
+        let chosen = days.map { TrainingWeekday.dayOffsets(for: $0, weeklySessions: $0.count, weekStart: plan.weekStart, calendar: calendar) }
+        for (index, offset) in dayOffsets.enumerated() {
+            if !(1...6).contains(offset) || chosen?.contains(offset) == false {
+                problems.append("\(name) \(index + 1) is not on one of your days.")
+            }
+            if index > 0, offset <= dayOffsets[index - 1] {
+                problems.append("\(name) \(index + 1) does not come after the one before.")
+            }
+        }
     }
 
-    if let runningWeek {
-        let allowed = profile.runningDays.isEmpty ? [] : TrainingWeekday.dayOffsets(
-            for: profile.runningDays,
-            weeklySessions: profile.runningDays.count,
-            weekStart: plan.weekStart,
-            calendar: calendar
-        ).filter { (1...6).contains($0) }
-        messages += RunningWeekValidator().validate(
-            response: runningWeek,
-            allowedDayOffsets: allowed,
-            hasSelectedDays: !profile.runningDays.isEmpty
-        ).messages
+    let strength = (plan.combinedWeek?.strengthWeek ?? plan.strengthWeek)?.sessions ?? []
+    check("Strength session", dayOffsets: strength.map(\.dayOffset), days: Set(TrainingWeekday.normalized(profile.trainingDays, weeklySessions: profile.weeklySessions)))
+    for (index, session) in strength.enumerated() {
+        if SessionFocus(rawValue: session.focus) == nil {
+            problems.append("Strength session \(index + 1) has an unknown focus.")
+        }
+        for exercise in session.exercises {
+            if ExerciseKind(rawValue: exercise.exercise) == nil {
+                problems.append("Strength session \(index + 1) has an unknown exercise.")
+            }
+            if exercise.sets < 1 || exercise.reps < 0 || exercise.seconds < 0 || exercise.restSeconds < 0 {
+                problems.append("Strength session \(index + 1) has an impossible number of sets, reps or seconds.")
+            }
+        }
     }
 
-    return PlanValidationResult(status: messages.isEmpty ? .accepted : .rejected, messages: messages)
+    let runs = plan.combinedWeek?.runningWeek.sessions ?? []
+    check("Run", dayOffsets: runs.map(\.dayOffset), days: profile.runningDays.isEmpty ? nil : profile.runningDays)
+    for (index, run) in runs.enumerated() {
+        if RunKind(rawValue: run.kind) == nil {
+            problems.append("Run \(index + 1) has an unknown kind.")
+        }
+        if run.target.low > run.target.high || run.distanceKm < 0 || run.durationMinutes < 0 || run.elevationMeters < 0 {
+            problems.append("Run \(index + 1) has an impossible distance, time, climb or target.")
+        }
+    }
+    return problems
 }
 
 struct CoachPlanRequest: Codable, Equatable {
@@ -447,8 +432,11 @@ struct CoachPlanRequest: Codable, Equatable {
     var trainingDayOffsets: [Int]
     var equipment: [String]
     var targetDate: Date
+    /// The last three months, and the sessions of two (`coachHistoryLogs`, `coachPlannedSessions`).
     var trainingLogs: [CoachLog]
     var plannedSessions: [CoachPlannedSession]
+    /// Every test result, also the ones from before those months.
+    var strengthResults: [StrengthResult] = []
     /// Local midnight of the day the current plan block began, so the proxy
     /// can tell which week of the block it plans.
     var planBlockStartedAt: Date? = nil
@@ -475,6 +463,13 @@ struct CoachRunningGoal: Codable, Equatable {
     var goalSeconds: Int? = nil
     var currentSeconds: Int? = nil
     var currentMeasuredAt: Date? = nil
+    /// Every timed 5K, the oldest first. The current time is only the latest.
+    var timed5Ks: [CoachTimedFiveK]? = nil
+}
+
+struct CoachTimedFiveK: Codable, Equatable {
+    var date: Date
+    var seconds: Int
 }
 
 struct CoachRunSummary: Codable, Equatable {
@@ -543,33 +538,6 @@ enum CoachModelCatalog {
 struct CoachModelsResponse: Codable, Equatable {
     var defaultModel: String
     var models: [String]
-}
-
-enum CoachSkillDisplay {
-    static let relationship = """
-    The AI week shown in Today and Calendar comes from the hosted proxy's validated fitness-coach-planner skill output.
-    """
-
-    static let bundleContents = """
-    Source of truth:
-    Proxy/src/coach/skills/fitness-coach-planner/SKILL.md
-
-    Sent with the model call:
-    - SKILL.md: how the coach judges and builds a week
-    - references/exercise-library.json
-    - references/weekly-plan.schema.json
-
-    Built before the model call:
-    - last 5 logs with perceived effort, pain, and how-you-felt self-evaluation
-    - current partial month
-    - last full month
-    - previous full month
-    - two-month trend
-    - readiness and risk flags
-
-    Technical output check after the model call:
-    scripts/validate-week-plan.ts
-    """
 }
 
 struct CoachBaseline: Codable, Equatable {
@@ -828,10 +796,6 @@ struct GarminConnectRequest: Codable, Equatable {
     var mfaCode: String?
 }
 
-struct GarminDisconnectRequest: Codable, Equatable {
-    var userId: String
-}
-
 struct GarminWellnessDayResponse: Codable, Equatable {
     var date: String   // "2026-06-08" or full ISO; parsed during ingest
     var sleepScore: Int
@@ -871,52 +835,10 @@ struct GarminSnapshotResponse: Codable, Equatable {
     var activities: [GarminActivityResponse]
 }
 
-struct GarminPushTarget: Codable, Equatable {
+struct GarminSyncTarget: Codable, Equatable {
     var type: String   // "pace" | "hr" | "" (sidecar maps unknown/empty to no target)
     var low: Int
     var high: Int
-}
-
-struct GarminPushWorkout: Codable, Equatable {
-    var sessionId: String
-    var title: String
-    var date: String   // "yyyy-MM-dd"; the sidecar schedules by calendar date
-    var kind: String
-    var distanceKm: Double
-    var durationMinutes: Int
-    var target: GarminPushTarget
-    var notes: String
-}
-
-struct GarminPushRequest: Codable, Equatable {
-    var workouts: [GarminPushWorkout]
-}
-
-struct GarminPushResultItem: Codable, Equatable {
-    var sessionId: String
-    var garminWorkoutId: String?
-    var scheduled: Bool
-    var error: String?
-}
-
-struct GarminPushResponse: Codable, Equatable {
-    var results: [GarminPushResultItem]
-    var error: String? = nil
-}
-
-struct GarminDeleteRequest: Codable, Equatable {
-    var workoutIds: [String]
-}
-
-struct GarminDeleteResultItem: Codable, Equatable {
-    var workoutId: String
-    var deleted: Bool
-    var error: String?
-}
-
-struct GarminDeleteResponse: Codable, Equatable {
-    var results: [GarminDeleteResultItem]
-    var error: String? = nil
 }
 
 enum GarminPlanSyncStatus: String, Codable, Equatable {
@@ -935,7 +857,7 @@ struct GarminSyncWorkout: Codable, Equatable {
     var kind: String
     var distanceKm: Double
     var durationMinutes: Int
-    var target: GarminPushTarget
+    var target: GarminSyncTarget
     var notes: String
     var existingGarminWorkoutId: String?
     var steps: [RunStep]? = nil
@@ -949,10 +871,6 @@ struct GarminSyncPlanRequest: Codable, Equatable {
     /// The athlete's local today ("yyyy-MM-dd"). The proxy never deletes a
     /// synced workout dated on or before it just because it was not resent.
     var lockedThroughDate: String? = nil
-}
-
-struct GarminRetrySyncRequest: Codable, Equatable {
-    var userId: String
 }
 
 struct GarminSyncWorkoutStatus: Codable, Equatable {
@@ -1010,9 +928,9 @@ struct AutoPlanGeneratedPlan: Codable, Equatable {
     var weekStart: Date
     var source: AutoPlanTriggerSource
     var summary: String
-    var strengthWeek: CoachPlanResponse?
-    var runningWeek: RunningWeekResponse?
+    /// Strength with the runs around it, or strength alone without a running goal.
     var combinedWeek: CombinedWeekResponse?
+    var strengthWeek: CoachPlanResponse?
     /// The half year above it. Nil without a running goal, or when the coach has none tonight.
     @IfReadable var seasonOutline: SeasonOutline? = nil
     @IfReadable var sketch: [SketchDay]? = nil
@@ -1046,62 +964,23 @@ struct AutoPlanTriggerResponse: Codable, Equatable {
     var planRevisionId: String?
     var generatedPlan: AutoPlanGeneratedPlan?
     var generated: Bool
-    var strengthWeek: CoachPlanResponse?
-    var runningWeek: RunningWeekResponse?
-    var combinedWeek: CombinedWeekResponse?
-}
-
-/// Maps planned running sessions onto the sidecar's push contract. Strength
-/// and non-planned sessions never reach the watch. An unset target stays
-/// empty: build_workout maps a non pace/hr type to "no target" on the step.
-func garminPushWorkouts(from sessions: [WorkoutSession], calendar: Calendar = .current) -> [GarminPushWorkout] {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.calendar = calendar
-    formatter.timeZone = calendar.timeZone
-    formatter.dateFormat = "yyyy-MM-dd"
-
-    return sessions
-        .filter { $0.discipline == .running && $0.status == .planned }
-        .map { session in
-            GarminPushWorkout(
-                sessionId: session.id.uuidString,
-                title: session.title,
-                date: formatter.string(from: session.scheduledDate),
-                kind: session.runKindRaw,
-                distanceKm: session.plannedDistanceKm,
-                durationMinutes: session.estimatedDurationMinutes,
-                target: GarminPushTarget(
-                    type: session.runTargetTypeRaw,
-                    low: session.runTargetLow,
-                    high: session.runTargetHigh
-                ),
-                notes: session.runZone
-            )
-        }
 }
 
 /// Maps future planned running sessions onto the proxy's durable Garmin sync
 /// contract. Existing Garmin IDs are sent so the server can adopt already
 /// synced sessions instead of creating duplicates.
 func garminSyncWorkouts(from sessions: [WorkoutSession], calendar: Calendar = .current) -> [GarminSyncWorkout] {
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.calendar = calendar
-    formatter.timeZone = calendar.timeZone
-    formatter.dateFormat = "yyyy-MM-dd"
-
-    return sessions
+    sessions
         .filter { $0.discipline == .running && $0.status == .planned }
         .map { session in
             GarminSyncWorkout(
                 sessionId: session.id.uuidString,
                 title: session.title,
-                date: formatter.string(from: session.scheduledDate),
+                date: calendar.text(of: session.scheduledDate),
                 kind: session.runKindRaw,
                 distanceKm: session.plannedDistanceKm,
                 durationMinutes: session.estimatedDurationMinutes,
-                target: GarminPushTarget(
+                target: GarminSyncTarget(
                     type: session.runTargetTypeRaw,
                     low: session.runTargetLow,
                     high: session.runTargetHigh
@@ -1111,21 +990,6 @@ func garminSyncWorkouts(from sessions: [WorkoutSession], calendar: Calendar = .c
                 steps: session.runSteps.isEmpty ? nil : session.runSteps
             )
         }
-}
-
-/// Stamps `garminWorkoutId` and `pushedToGarminAt` onto the sessions named by
-/// the scheduled push results. Failed items and session ids that match no
-/// session are ignored. Returns how many sessions were stamped.
-@discardableResult
-func applyGarminPushResults(_ results: [GarminPushResultItem], to sessions: [WorkoutSession], at date: Date = Date()) -> Int {
-    var applied = 0
-    for result in results where result.scheduled {
-        guard let session = sessions.first(where: { $0.id.uuidString == result.sessionId }) else { continue }
-        session.garminWorkoutId = result.garminWorkoutId ?? ""
-        session.pushedToGarminAt = date
-        applied += 1
-    }
-    return applied
 }
 
 /// Applies the durable proxy sync status to matching sessions. Synced items
@@ -1195,618 +1059,6 @@ struct CoachPlannedEffortResponse: Codable, Equatable {
             targetRIR: targetRIR,
             stimulus: stimulus,
             reason: reason
-        )
-    }
-}
-
-func legacyPlannedEffort(from intensity: String, reason: String) -> PlannedEffort {
-    let label = PlannedEffortLabel.fromLegacyIntensity(intensity) ?? .medium
-    switch label {
-    case .light:
-        return PlannedEffort(label: .light, targetRPE: 3, targetRIR: 6, stimulus: .technique, reason: reason)
-    case .medium:
-        return PlannedEffort(label: .medium, targetRPE: 6, targetRIR: 4, stimulus: .volume, reason: reason)
-    case .hard:
-        return PlannedEffort(label: .hard, targetRPE: 7, targetRIR: 3, stimulus: .strength, reason: reason)
-    case .veryHard:
-        return PlannedEffort(label: .veryHard, targetRPE: 9, targetRIR: 1, stimulus: .strength, reason: reason)
-    case .maxOutput:
-        return PlannedEffort(label: .maxOutput, targetRPE: 10, targetRIR: 0, stimulus: .test, reason: reason)
-    }
-}
-
-func inferredSessionEffort(from session: CoachSessionResponse) -> PlannedEffort {
-    if let effort = session.plannedEffort?.plannedEffort {
-        return effort
-    }
-
-    let labels = session.exercises.map {
-        ($0.plannedEffort?.plannedEffort ?? legacyPlannedEffort(
-            from: $0.intensity,
-            reason: "Derived from legacy exercise intensity while the coach server is updated."
-        )).label
-    }
-    let label = labels.max(by: { effortRank($0) < effortRank($1) }) ?? .medium
-    return legacyPlannedEffort(
-        from: label.title,
-        reason: "Derived from exercise intensities because the coach server did not send planned effort yet."
-    )
-}
-
-private func effortRank(_ label: PlannedEffortLabel) -> Int {
-    switch label {
-    case .light: 0
-    case .medium: 1
-    case .hard: 2
-    case .veryHard: 3
-    case .maxOutput: 4
-    }
-}
-
-enum CoachClientError: Error, LocalizedError {
-    case offlineCoachRequired
-    case invalidURL
-    case proxyUnavailable(URL, URLError)
-    case transportFailed(URL, URLError)
-    case invalidResponse
-    case invalidStatus(Int, String?)
-    case missingGarminRoute(URL)
-    case missingCoachChatRoute(URL)
-    case validationFailed([String])
-
-    var errorDescription: String? {
-        switch self {
-        case .offlineCoachRequired:
-            "Tests require the local offline coach. Start it with ./scripts/dev.sh on your Mac."
-        case .invalidURL:
-            "The hosted coach proxy URL is invalid. Use https://lockin.elevenfactor.com/generate-week-plan."
-        case .proxyUnavailable(let endpoint, _):
-            if LocalCoachClient.isPrivateDevelopmentHost(endpoint.host()?.lowercased() ?? "") {
-                """
-                The local coach proxy is not reachable at \(endpoint.absoluteString).
-
-                Start it on your Mac with: cd Proxy && npm run dev. On a physical iPhone, use your Mac's LAN IP instead of 127.0.0.1.
-                """
-            } else {
-                """
-                The hosted coach proxy is not reachable at \(endpoint.absoluteString).
-
-                Check that the Coolify deployment is healthy, DNS has propagated, and the app domain is set to https://lockin.elevenfactor.com.
-                """
-            }
-        case .transportFailed(let endpoint, let error):
-            "The app could not reach the hosted coach proxy at \(endpoint.absoluteString): \(error.localizedDescription)"
-        case .invalidResponse:
-            "The hosted coach proxy returned a response the app could not read."
-        case .invalidStatus(let status, let message):
-            if let message, message.contains("OPENAI_API_KEY") {
-                """
-                The hosted coach proxy is running, but OPENAI_API_KEY is not set.
-
-                Set OPENAI_API_KEY in the Coolify environment variables, then redeploy.
-                """
-            } else if let message, !message.isEmpty {
-                "The hosted coach proxy returned HTTP \(status): \(message)"
-            } else {
-                "The hosted coach proxy returned HTTP \(status)."
-            }
-        case .missingGarminRoute(let endpoint):
-            """
-            The hosted coach proxy is running, but it does not expose \(endpoint.path) yet.
-
-            Redeploy the coach proxy with the Garmin routes, then make sure GARMIN_SERVICE_URL points to the Garmin service.
-            """
-        case .missingCoachChatRoute(let endpoint):
-            if LocalCoachClient.isPrivateDevelopmentHost(endpoint.host()?.lowercased() ?? "") {
-                """
-                The local coach proxy is reachable at \(endpoint.absoluteString), but it does not expose coach chat yet.
-
-                Restart it from this workspace with: cd Proxy && npm run dev.
-                """
-            } else {
-                """
-                The hosted coach proxy is running, but it does not expose \(endpoint.path) yet.
-
-                For a Debug build on your iPhone, rebuild with COACH_PROXY_ENDPOINT set to your Mac's LAN proxy URL. For production, redeploy the hosted proxy with the coach chat route.
-                """
-            }
-        case .validationFailed(let messages): messages.joined(separator: "\n")
-        }
-    }
-}
-
-private extension URLError {
-    var isLocalProxyConnectionFailure: Bool {
-        switch code {
-        case .cannotConnectToHost, .cannotFindHost, .networkConnectionLost, .notConnectedToInternet, .timedOut:
-            true
-        default:
-            false
-        }
-    }
-}
-
-struct CoachPlanValidator {
-    private let validContextStates: Set<String> = ["building", "plateau", "overreaching", "recovery_needed", "insufficient_history"]
-    private let validLoggingFields: Set<String> = ["pullUps", "pushUps", "plankSeconds"]
-    private let normalProgressionStates: Set<String> = ["building", "plateau", "insufficient_history"]
-
-    private struct GoalWorkSummary {
-        var target: Int = 0
-        var volume: Int = 0
-    }
-
-    private struct GoalTrend {
-        var latestTarget: Int?
-        var latestVolume: Int?
-        var flatCount: Int
-    }
-
-    func validate(
-        response: CoachPlanResponse,
-        baseline: Baseline,
-        preferences: TrainingPreferences,
-        weekStart: Date,
-        plannedSessions: [CoachPlannedSession] = [],
-        trainingLogs: [CoachLog] = []
-    ) -> PlanValidationResult {
-        var messages: [String] = []
-        let hasExplicitTrainingDays = !preferences.trainingDays.isEmpty
-        let selectedDays = TrainingWeekday.normalized(preferences.trainingDays, weeklySessions: preferences.weeklySessions)
-        let explicitDayOffsets = TrainingWeekday.dayOffsets(
-            for: Set(selectedDays),
-            weeklySessions: selectedDays.count,
-            weekStart: weekStart
-        ).filter { (1...6).contains($0) }
-        let maximumSessionCount = hasExplicitTrainingDays ? explicitDayOffsets.count : preferences.weeklySessions
-        let allowedDayOffsets = hasExplicitTrainingDays ? Set(explicitDayOffsets) : []
-        let hasSafetyFlags = !response.safetyFlags.isEmpty
-
-        if !validContextStates.contains(response.contextState) {
-            messages.append("AI plan has an unknown context state.")
-        }
-
-        if response.sessions.count > maximumSessionCount {
-            messages.append("AI plan must contain no more than \(maximumSessionCount) future sessions.")
-        }
-
-        if maximumSessionCount > 0, response.sessions.isEmpty, !hasSafetyFlags {
-            messages.append("AI plan has no future strength sessions, so safety flags must explain why.")
-        }
-
-        var previousDayOffset = -1
-        var sessionEffortLabels: [PlannedEffortLabel] = []
-        var usefulGoalWork: [String: GoalWorkSummary] = [:]
-
-        for (index, session) in response.sessions.enumerated() {
-            if !(1...6).contains(session.dayOffset) {
-                messages.append("AI session \(index + 1) must have a day offset from 1 through 6; day offset 0 is today and cannot be planned during a refresh.")
-            }
-
-            if hasExplicitTrainingDays, (1...6).contains(session.dayOffset), !allowedDayOffsets.contains(session.dayOffset) {
-                messages.append("AI session \(index + 1) is scheduled on a rest day.")
-            }
-
-            if session.dayOffset <= previousDayOffset {
-                messages.append("AI sessions must use strictly increasing day offsets.")
-            }
-            previousDayOffset = session.dayOffset
-
-            guard SessionFocus(rawValue: session.focus) != nil else {
-                messages.append("AI session \(index + 1) has an unknown focus.")
-                continue
-            }
-
-            if let effort = validateEffort(
-                session.plannedEffort,
-                fallback: inferredSessionEffort(from: session),
-                owner: "AI session \(index + 1)",
-                contextState: response.contextState,
-                messages: &messages
-            ) {
-                sessionEffortLabels.append(effort.label)
-            }
-
-            if session.estimatedDurationMinutes < 0 {
-                messages.append("AI session \(index + 1) has a negative duration.")
-            }
-
-            for field in session.loggingFieldsRequired where !validLoggingFields.contains(field) {
-                messages.append("AI session \(index + 1) has an unknown logging field.")
-            }
-
-            for exercise in session.exercises {
-                guard ExerciseKind(rawValue: exercise.exercise) != nil else {
-                    messages.append("AI session \(index + 1) has an unknown exercise.")
-                    continue
-                }
-
-                if exercise.sets < 1 {
-                    messages.append("AI session \(index + 1) has a non-positive set count.")
-                }
-
-                if exercise.reps < 0 || exercise.seconds < 0 || exercise.restSeconds < 0 {
-                    messages.append("AI session \(index + 1) has a negative reps, hold, or rest value.")
-                }
-
-                if let effort = validateEffort(
-                    exercise.plannedEffort,
-                    fallback: legacyPlannedEffort(
-                        from: exercise.intensity,
-                        reason: "Derived from legacy exercise intensity while the coach server is updated."
-                    ),
-                    owner: "AI session \(index + 1) \(exercise.exercise)",
-                    contextState: response.contextState,
-                    messages: &messages
-                ) {
-                    collectUsefulGoalWork(exercise: exercise, effort: effort, usefulGoalWork: &usefulGoalWork)
-                }
-            }
-        }
-
-        if normalProgressionStates.contains(response.contextState), response.safetyFlags.isEmpty {
-            if !sessionEffortLabels.isEmpty, sessionEffortLabels.allSatisfy({ $0 == .light }) {
-                messages.append("AI plan cannot be all light unless safety flags explain why.")
-            }
-            validateUsefulGoalFloor(baseline: baseline, usefulGoalWork: usefulGoalWork, messages: &messages)
-            validateFlatPrescriptionProgression(
-                plannedSessions: plannedSessions,
-                trainingLogs: trainingLogs,
-                usefulGoalWork: usefulGoalWork,
-                weekStart: weekStart,
-                messages: &messages
-            )
-        }
-
-        return PlanValidationResult(status: messages.isEmpty ? .accepted : .rejected, messages: messages)
-    }
-
-    /// The schedule-safety part of `validate`, without the coaching-quality
-    /// rules: offsets 1–6 on allowed days, strictly increasing, no more
-    /// sessions than allowed days, and known focus, exercises and counts.
-    func validateStructure(response: CoachPlanResponse, allowedDayOffsets: [Int]) -> PlanValidationResult {
-        var messages: [String] = []
-        let allowed = Set(allowedDayOffsets)
-        if response.sessions.count > allowed.count {
-            messages.append("AI plan must contain no more than \(allowed.count) future sessions.")
-        }
-        var previousDayOffset = -1
-        for (index, session) in response.sessions.enumerated() {
-            if !(1...6).contains(session.dayOffset) {
-                messages.append("AI session \(index + 1) must have a day offset from 1 through 6; day offset 0 is today and cannot be planned during a refresh.")
-            } else if !allowed.contains(session.dayOffset) {
-                messages.append("AI session \(index + 1) is scheduled on a rest day.")
-            }
-            if session.dayOffset <= previousDayOffset {
-                messages.append("AI sessions must use strictly increasing day offsets.")
-            }
-            previousDayOffset = session.dayOffset
-            if SessionFocus(rawValue: session.focus) == nil {
-                messages.append("AI session \(index + 1) has an unknown focus.")
-            }
-            for exercise in session.exercises {
-                if ExerciseKind(rawValue: exercise.exercise) == nil {
-                    messages.append("AI session \(index + 1) has an unknown exercise.")
-                }
-                if exercise.sets < 1 || exercise.reps < 0 || exercise.seconds < 0 || exercise.restSeconds < 0 {
-                    messages.append("AI session \(index + 1) has an invalid set, rep, hold, or rest value.")
-                }
-            }
-        }
-        return PlanValidationResult(status: messages.isEmpty ? .accepted : .rejected, messages: messages)
-    }
-
-    private func validateEffort(
-        _ response: CoachPlannedEffortResponse?,
-        fallback: PlannedEffort,
-        owner: String,
-        contextState: String,
-        messages: inout [String]
-    ) -> PlannedEffort? {
-        guard let response else { return fallback }
-        guard let effort = response.plannedEffort else {
-            messages.append("\(owner) has an unknown planned effort label or stimulus.")
-            return nil
-        }
-
-        guard (1...10).contains(effort.targetRPE) else {
-            messages.append("\(owner) planned effort target RPE must be 1 through 10.")
-            return effort
-        }
-
-        guard (0...10).contains(effort.targetRIR) else {
-            messages.append("\(owner) planned effort target reserve must be 0 through 10.")
-            return effort
-        }
-
-        let allowedRPERange: ClosedRange<Int> = switch effort.label {
-        case .light: 1...4
-        case .medium: 5...6
-        case .hard: 7...8
-        case .veryHard: 9...9
-        case .maxOutput: 10...10
-        }
-        if !allowedRPERange.contains(effort.targetRPE) {
-            messages.append("\(owner) target RPE does not match \(effort.label.title.lowercased()) effort.")
-        }
-
-        if effort.label == .maxOutput, effort.stimulus != .test {
-            messages.append("\(owner) max output effort is only allowed for tests.")
-        }
-
-        if contextState == "recovery_needed", [.hard, .veryHard, .maxOutput].contains(effort.label) {
-            messages.append("\(owner) cannot be \(effort.label.title.lowercased()) during recovery.")
-        }
-
-        return effort
-    }
-
-    private func collectUsefulGoalWork(exercise: CoachExerciseResponse, effort: PlannedEffort, usefulGoalWork: inout [String: GoalWorkSummary]) {
-        guard effort.label != .light, effort.stimulus != .recovery, effort.stimulus != .technique else { return }
-        switch exercise.exercise {
-        case ExerciseKind.pullUp.rawValue:
-            recordGoalWork(metric: "pullUps", target: exercise.reps, sets: exercise.sets, usefulGoalWork: &usefulGoalWork)
-        case ExerciseKind.pushUp.rawValue:
-            recordGoalWork(metric: "pushUps", target: exercise.reps, sets: exercise.sets, usefulGoalWork: &usefulGoalWork)
-        case ExerciseKind.plank.rawValue:
-            recordGoalWork(metric: "plankSeconds", target: exercise.seconds, sets: exercise.sets, usefulGoalWork: &usefulGoalWork)
-        default:
-            break
-        }
-    }
-
-    private func recordGoalWork(metric: String, target: Int, sets: Int, usefulGoalWork: inout [String: GoalWorkSummary]) {
-        var summary = usefulGoalWork[metric] ?? GoalWorkSummary()
-        summary.target = max(summary.target, target)
-        summary.volume = max(summary.volume, target * max(sets, 0))
-        usefulGoalWork[metric] = summary
-    }
-
-    private func validateUsefulGoalFloor(baseline: Baseline, usefulGoalWork: [String: GoalWorkSummary], messages: inout [String]) {
-        let checks: [(metric: String, best: Int, label: String)] = [
-            ("pullUps", baseline.pullUps, "pull-up"),
-            ("pushUps", baseline.pushUps, "push-up"),
-            ("plankSeconds", baseline.plankSeconds, "plank")
-        ]
-
-        for check in checks {
-            guard check.best >= 10, let prescribed = usefulGoalWork[check.metric]?.target else { continue }
-            let minimum = Int(ceil(Double(check.best) * 0.45))
-            if prescribed < minimum {
-                messages.append("AI \(check.label) goal work is below the useful stimulus floor.")
-            }
-        }
-    }
-
-    private func validateFlatPrescriptionProgression(
-        plannedSessions: [CoachPlannedSession],
-        trainingLogs: [CoachLog],
-        usefulGoalWork: [String: GoalWorkSummary],
-        weekStart: Date,
-        messages: inout [String]
-    ) {
-        guard hasCleanProgressionSignal(trainingLogs: trainingLogs, plannedSessions: plannedSessions) else { return }
-
-        let trends = recentGoalTrends(plannedSessions: plannedSessions, before: weekStart)
-        let checks = [
-            (metric: "pullUps", label: "pull-up"),
-            (metric: "pushUps", label: "push-up"),
-            (metric: "plankSeconds", label: "plank")
-        ]
-
-        for check in checks {
-            guard
-                let trend = trends[check.metric],
-                trend.flatCount >= 2,
-                let latestTarget = trend.latestTarget,
-                let latestVolume = trend.latestVolume
-            else { continue }
-
-            let prescribed = usefulGoalWork[check.metric]
-            if prescribed == nil || (prescribed?.target ?? 0) <= latestTarget && (prescribed?.volume ?? 0) <= latestVolume {
-                messages.append("AI \(check.label) work repeats the recent flat prescription. Increase reps, hold time, sets, or add safety flags with a clear reason.")
-            }
-        }
-    }
-
-    private func hasCleanProgressionSignal(trainingLogs: [CoachLog], plannedSessions: [CoachPlannedSession]) -> Bool {
-        let recentLogs = trainingLogs
-            .sorted { $0.completedAt > $1.completedAt }
-            .prefix(5)
-            .filter { $0.loggedPullUps || $0.loggedPushUps || $0.loggedPlankSeconds }
-
-        guard recentLogs.count >= 2 else { return false }
-        if recentLogs.contains(where: { $0.painLevel >= 4 || $0.fatigueLevel >= 9 }) { return false }
-        // Effort above the plan after doing clearly more than planned comes
-        // from the extra work: a sign the athlete can do more, not a warning.
-        let plannedExercises = Dictionary(plannedSessions.map { ($0.id, $0.exercises) }, uniquingKeysWith: { first, _ in first })
-        let effortLogs = recentLogs.filter { !$0.didMoreThanPlanned(plannedExercises[$0.sessionId] ?? []) }
-        if effortLogs.filter({ $0.rpe >= 9 }).count >= 2 { return false }
-        if effortLogs.compactMap(\.rpeDelta).filter({ $0 >= 2 }).count >= 2 { return false }
-        return true
-    }
-
-    private func recentGoalTrends(plannedSessions: [CoachPlannedSession], before weekStart: Date) -> [String: GoalTrend] {
-        let entries = plannedSessions
-            .filter { $0.scheduledDate < weekStart }
-            .flatMap { session in
-                session.exercises.compactMap { prescription -> (metric: String, target: Int, volume: Int, date: Date)? in
-                    guard isUsefulGoalPrescription(prescription) else { return nil }
-                    let target = prescription.exercise == ExerciseKind.plank.rawValue ? prescription.targetSeconds : prescription.targetReps
-                    guard target > 0 else { return nil }
-                    return (
-                        metric: metricName(for: prescription.exercise),
-                        target: target,
-                        volume: target * prescription.sets,
-                        date: session.scheduledDate
-                    )
-                }
-            }
-            .sorted { $0.date > $1.date }
-
-        return [
-            "pullUps": goalTrend(from: entries.filter { $0.metric == "pullUps" }),
-            "pushUps": goalTrend(from: entries.filter { $0.metric == "pushUps" }),
-            "plankSeconds": goalTrend(from: entries.filter { $0.metric == "plankSeconds" })
-        ]
-    }
-
-    private func isUsefulGoalPrescription(_ prescription: CoachPlannedExercisePrescription) -> Bool {
-        guard [
-            ExerciseKind.pullUp.rawValue,
-            ExerciseKind.pushUp.rawValue,
-            ExerciseKind.plank.rawValue
-        ].contains(prescription.exercise) else { return false }
-        if prescription.plannedEffortLabel == PlannedEffortLabel.light.rawValue { return false }
-        if prescription.plannedEffortStimulus == EffortStimulus.recovery.rawValue || prescription.plannedEffortStimulus == EffortStimulus.technique.rawValue {
-            return false
-        }
-        return prescription.sets > 0
-    }
-
-    private func metricName(for exercise: String) -> String {
-        switch exercise {
-        case ExerciseKind.pullUp.rawValue:
-            "pullUps"
-        case ExerciseKind.pushUp.rawValue:
-            "pushUps"
-        default:
-            "plankSeconds"
-        }
-    }
-
-    private func goalTrend(from entries: [(metric: String, target: Int, volume: Int, date: Date)]) -> GoalTrend {
-        guard let latest = entries.first else {
-            return GoalTrend(latestTarget: nil, latestVolume: nil, flatCount: 0)
-        }
-
-        var flatCount = 0
-        for entry in entries {
-            if entry.target != latest.target || entry.volume != latest.volume { break }
-            flatCount += 1
-        }
-
-        return GoalTrend(latestTarget: latest.target, latestVolume: latest.volume, flatCount: flatCount)
-    }
-}
-
-extension CoachLog {
-    /// The athlete did clearly more than the session planned: one logged
-    /// goal metric at least 2 reps (5 seconds on a plank) and at least 10%
-    /// above the plan, and none below it. The plan for a metric is the session's
-    /// highest target of that exercise at any effort, light and technique
-    /// work included; a metric the session did not plan, or tests, is not
-    /// compared. The proxy judges delivered work by the same rule.
-    func didMoreThanPlanned(_ plannedExercises: [CoachPlannedExercisePrescription]) -> Bool {
-        let metrics: [(exercise: ExerciseKind, logged: Bool, delivered: Int, minimumExtra: Int)] = [
-            (.pullUp, loggedPullUps, pullUps, 2),
-            (.pushUp, loggedPushUps, pushUps, 2),
-            (.plank, loggedPlankSeconds, plankSeconds, 5)
-        ]
-        var overDelivered = false
-        for metric in metrics where metric.logged {
-            let ofExercise = plannedExercises.filter { $0.exercise == metric.exercise.rawValue }
-            // A session that tests the exercise logs the test result, not extra work.
-            let testsExercise = ofExercise.contains {
-                $0.plannedEffortStimulus == EffortStimulus.test.rawValue || $0.plannedEffortLabel == PlannedEffortLabel.maxOutput.rawValue
-            }
-            if testsExercise { continue }
-            let planned = ofExercise
-                .map { metric.exercise == .plank ? $0.targetSeconds : $0.targetReps }
-                .max() ?? 0
-            guard planned > 0 else { continue }
-            if metric.delivered < planned { return false }
-            let margin = max(metric.minimumExtra, Int(ceil(Double(planned) * 0.1)))
-            if metric.delivered >= planned + margin { overDelivered = true }
-        }
-        return overDelivered
-    }
-}
-
-struct RunningWeekValidator {
-    /// `hasSelectedDays` is true when the athlete picked running days; then
-    /// an empty `allowedDayOffsets` (no running day left this week) allows
-    /// no runs at all. Without a selection, any future day is fine.
-    func validate(response: RunningWeekResponse, allowedDayOffsets: [Int], hasSelectedDays: Bool? = nil) -> PlanValidationResult {
-        var messages: [String] = []
-        let allowed = Set(allowedDayOffsets)
-        let constrained = hasSelectedDays ?? !allowed.isEmpty
-        var previousDayOffset = -1
-
-        for (index, session) in response.sessions.enumerated() {
-            if !(1...6).contains(session.dayOffset) {
-                messages.append("AI run \(index + 1) must have a day offset from 1 through 6; day offset 0 is today and cannot be planned during a refresh.")
-            }
-
-            if constrained, (1...6).contains(session.dayOffset), !allowed.contains(session.dayOffset) {
-                messages.append("AI run \(index + 1) is scheduled on a non-running day.")
-            }
-
-            if session.dayOffset <= previousDayOffset {
-                messages.append("AI runs must use strictly increasing day offsets.")
-            }
-            previousDayOffset = session.dayOffset
-
-            if RunKind(rawValue: session.kind) == nil {
-                messages.append("AI run \(index + 1) has an unknown kind.")
-            }
-
-            if session.target.low > session.target.high {
-                messages.append("AI run \(index + 1) has an inverted target range.")
-            }
-
-            if session.distanceKm < 0 || session.durationMinutes < 0 || session.elevationMeters < 0 {
-                messages.append("AI run \(index + 1) has a negative distance, duration, or elevation.")
-            }
-        }
-
-        return PlanValidationResult(status: messages.isEmpty ? .accepted : .rejected, messages: messages)
-    }
-}
-
-extension CoachPlanResponse {
-    func weeklyPlan(weekStart: Date, weekIndex: Int = 0) -> WeeklyPlan {
-        let calendar = Calendar.current
-        let start = calendar.startOfDay(for: weekStart)
-        return WeeklyPlan(
-            weekStart: start,
-            weekIndex: weekIndex,
-            sessions: sessions.map { session in
-                let date = calendar.date(byAdding: .day, value: session.dayOffset, to: start) ?? start
-                let safety = session.safetyNotes.isEmpty ? "No extra safety notes." : session.safetyNotes.joined(separator: " ")
-                return TrainingSessionPlan(
-                    date: date,
-                    title: session.title,
-                    focus: SessionFocus(rawValue: session.focus) ?? .mixed,
-                    weekIndex: weekIndex,
-                    summary: "AI: \(session.purpose)",
-                    plannedEffort: inferredSessionEffort(from: session),
-                    estimatedDurationMinutes: max(0, session.estimatedDurationMinutes),
-                    blocks: [
-                        WorkoutBlockPlan(
-                            name: "AI Coach Plan",
-                            detail: "\(session.progressionRationale) \(safety)",
-                            sets: session.exercises.compactMap { exercise in
-                                guard let kind = ExerciseKind(rawValue: exercise.exercise) else { return nil }
-                                return ExerciseSetPlan(
-                                    exercise: kind,
-                                    sets: exercise.sets,
-                                    reps: exercise.reps,
-                                    seconds: exercise.seconds,
-                                    restSeconds: exercise.restSeconds,
-                                    intensity: exercise.intensity,
-                                    plannedEffort: exercise.plannedEffort?.plannedEffort ?? legacyPlannedEffort(
-                                        from: exercise.intensity,
-                                        reason: "Derived from legacy exercise intensity while the coach server is updated."
-                                    )
-                                )
-                            }
-                        )
-                    ]
-                )
-            },
-            summary: summary,
-            shouldTest: false
         )
     }
 }
@@ -1950,11 +1202,6 @@ func makeCoachRequest(
     timeZone: TimeZone = .current,
     currentPlanGeneratedAt: Date? = nil
 ) -> CoachPlanRequest {
-    let baseline = Baseline(
-        pullUps: profile.baselinePullUps,
-        pushUps: profile.baselinePushUps,
-        plankSeconds: profile.baselinePlankSeconds
-    )
     let selectedDays = TrainingWeekday.normalized(profile.trainingDays, weeklySessions: profile.weeklySessions)
     let dayOffsets = TrainingWeekday.dayOffsets(
         for: Set(selectedDays),
@@ -1968,16 +1215,18 @@ func makeCoachRequest(
         uniquingKeysWith: { first, _ in first }
     )
     let plannedRunKinds = plannedRuns.mapValues(\.runKindRaw)
+    let timed5Ks = timedFiveKs(in: runLogs)
     let running = raceGoal.map { goal in
         CoachRunningRequest(
             raceGoal: CoachRunningGoal(
                 name: goal.name,
-                raceDate: goal.day(in: profile.season(for: goal)),
+                raceDate: goal.day(),
                 distanceKm: goal.distanceKm,
                 elevationGainM: goal.elevationGainM,
                 goalSeconds: goal.isSpeedGoal && goal.goalSeconds > 0 ? goal.goalSeconds : nil,
                 currentSeconds: goal.isSpeedGoal && goal.currentSeconds > 0 ? goal.currentSeconds : nil,
-                currentMeasuredAt: goal.isSpeedGoal && goal.currentSeconds > 0 ? goal.currentMeasuredAt : nil
+                currentMeasuredAt: goal.isSpeedGoal && goal.currentSeconds > 0 ? goal.currentMeasuredAt : nil,
+                timed5Ks: goal.isSpeedGoal && !timed5Ks.isEmpty ? timed5Ks : nil
             ),
             baselineWeeklyKm: goal.baselineWeeklyKm,
             longestRecentRunKm: goal.longestRecentRunKm,
@@ -2022,9 +1271,9 @@ func makeCoachRequest(
         userId: profile.id.uuidString,
         model: CoachModelCatalog.normalized(modelID),
         baseline: CoachBaseline(
-            pullUps: baseline.pullUps,
-            pushUps: baseline.pushUps,
-            plankSeconds: baseline.plankSeconds
+            pullUps: profile.baselinePullUps,
+            pushUps: profile.baselinePushUps,
+            plankSeconds: profile.baselinePlankSeconds
         ),
         goals: CoachGoals(
             pullUps: profile.goalPullUps,
@@ -2091,6 +1340,7 @@ func makeCoachRequest(
                 steps: session.runSteps.isEmpty ? nil : session.runSteps
             )
         },
+        strengthResults: StrengthLevel(profile: profile, logs: logs, sessions: sessions, prescriptions: prescriptions).results,
         planBlockStartedAt: profile.planStartDay(),
         planBlockId: profile.planBlockId,
         currentPlanGeneratedAt: currentPlanGeneratedAt,
@@ -2137,832 +1387,4 @@ func coachPlannedSessions(from sessions: [WorkoutSession], now: Date = Date()) -
     return sessions
         .filter { $0.scheduledDate >= start && $0.scheduledDate <= end }
         .sorted { $0.scheduledDate < $1.scheduledDate }
-}
-
-struct LocalCoachClient {
-    static let hostedEndpointString = "https://lockin.elevenfactor.com/generate-week-plan"
-    private static let bundledProxyEndpointKey = "CoachProxyEndpoint"
-    // The endpoint is configuration, not app state: it is never stored on the
-    // device and never shown or editable in the app. Debug Simulator builds
-    // talk to the proxy on the developer's machine. A Debug build installed on
-    // a physical iPhone can embed COACH_PROXY_ENDPOINT at build time to point
-    // to a Mac LAN IP. Release builds (TestFlight, App Store) compile the
-    // local path out entirely and stay pinned to the hosted proxy.
-    #if DEBUG
-    static let defaultEndpointString = resolvedDevelopmentEndpoint()
-    static let allowsLocalEndpointsByDefault = true
-
-    static func resolvedDevelopmentEndpoint(
-        environment: [String: String] = ProcessInfo.processInfo.environment,
-        isSimulator: Bool = isRunningInSimulator,
-        bundledEndpoint: String? = Bundle.main.object(forInfoDictionaryKey: bundledProxyEndpointKey) as? String
-    ) -> String {
-        if let override = validatedDevelopmentEndpoint(environment["COACH_PROXY_ENDPOINT"], isSimulator: isSimulator) {
-            return override
-        }
-        if let bundledEndpoint = validatedDevelopmentEndpoint(bundledEndpoint, isSimulator: isSimulator) {
-            return bundledEndpoint
-        }
-        return isSimulator ? "http://127.0.0.1:8787/generate-week-plan" : hostedEndpointString
-    }
-    #else
-    static let defaultEndpointString = hostedEndpointString
-    static let allowsLocalEndpointsByDefault = false
-    #endif
-    private static let hostedProxyHost = "lockin.elevenfactor.com"
-    #if DEBUG
-    private static var isRunningInSimulator: Bool {
-        #if targetEnvironment(simulator)
-        return true
-        #else
-        return false
-        #endif
-    }
-    #endif
-
-    var endpoint: URL
-    var session: URLSession = .shared
-    /// The coach reasons before it plans: a week can take a few minutes, and
-    /// longer when it repairs the plan. A plan that finishes after the app
-    /// stopped waiting is picked up on the next open.
-    static let planningTimeout: TimeInterval = 900
-    var validator = CoachPlanValidator()
-    var runningValidator = RunningWeekValidator()
-    /// Sent as `X-Lockin-App-Token` when set. The proxy requires it once
-    /// LOCKIN_APP_TOKEN is configured there; it comes from the
-    /// COACH_PROXY_APP_TOKEN build setting (Debug: also the scheme env var).
-    var appToken: String? = Self.configuredAppToken
-
-    static let configuredAppToken: String? = {
-        #if DEBUG
-        if let override = ProcessInfo.processInfo.environment["COACH_PROXY_APP_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !override.isEmpty {
-            return override
-        }
-        #endif
-        let bundled = (Bundle.main.object(forInfoDictionaryKey: "CoachProxyAppToken") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return bundled.isEmpty || bundled.hasPrefix("$(") ? nil : bundled
-    }()
-
-    func authorized(_ request: URLRequest) -> URLRequest {
-        guard let appToken, !appToken.isEmpty else { return request }
-        var request = request
-        request.setValue(appToken, forHTTPHeaderField: "X-Lockin-App-Token")
-        return request
-    }
-
-    init(endpointString: String = defaultEndpointString, allowsLocalEndpoints: Bool = allowsLocalEndpointsByDefault) throws {
-        guard let endpoint = Self.normalizedEndpoint(from: endpointString, allowsLocalEndpoints: allowsLocalEndpoints) else { throw CoachClientError.invalidURL }
-        self.endpoint = endpoint
-    }
-
-    // Check the proxy before sending any training data. A stale local server
-    // or an endpoint override must not turn a test into paid inference.
-    static var isTestRun: Bool {
-        #if targetEnvironment(simulator)
-        return true
-        #else
-        return ProcessInfo.processInfo.arguments.contains("UITesting") ||
-            ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
-        #endif
-    }
-
-    func guardedCoachRequest(_ request: URLRequest) async throws -> URLRequest {
-        let local = Self.isPrivateDevelopmentHost(request.url?.host?.lowercased() ?? "")
-        guard local || Self.isTestRun else { return authorized(request) }
-        guard local else { throw CoachClientError.offlineCoachRequired }
-        let health = try await fetchProxyHealth()
-        guard health.isOfflineCoach else {
-            throw CoachClientError.offlineCoachRequired
-        }
-        var offline = authorized(request)
-        offline.setValue("1", forHTTPHeaderField: "X-Lockin-Require-Mock")
-        return offline
-    }
-
-    func generatePlan(request: CoachPlanRequest, baseline: Baseline, preferences: TrainingPreferences) async throws -> CoachPlanResponse {
-        var urlRequest = URLRequest(url: endpoint)
-        urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = Self.planningTimeout
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(request)
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: guardedCoachRequest(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(endpoint, error)
-            }
-            throw CoachClientError.transportFailed(endpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        let plan = try JSONDecoder.coachDecoder.decode(CoachPlanResponse.self, from: data)
-        let validation = validator.validate(
-            response: plan,
-            baseline: baseline,
-            preferences: preferences,
-            weekStart: request.weekStart,
-            plannedSessions: request.plannedSessions,
-            trainingLogs: request.trainingLogs
-        )
-        guard validation.status != .rejected else { throw CoachClientError.validationFailed(validation.messages) }
-        return plan
-    }
-
-    func generateCombinedWeek(request: CoachPlanRequest, baseline: Baseline, preferences: TrainingPreferences) async throws -> CombinedWeekResponse {
-        guard let weekEndpoint = Self.generateWeekEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
-        var urlRequest = URLRequest(url: weekEndpoint)
-        urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = Self.planningTimeout
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(request)
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: guardedCoachRequest(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(weekEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(weekEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        let combined = try JSONDecoder.coachDecoder.decode(CombinedWeekResponse.self, from: data)
-        let strengthValidation = validator.validate(
-            response: combined.strengthWeek,
-            baseline: baseline,
-            preferences: preferences,
-            weekStart: request.weekStart,
-            plannedSessions: request.plannedSessions,
-            trainingLogs: request.trainingLogs
-        )
-        guard strengthValidation.status != .rejected else { throw CoachClientError.validationFailed(strengthValidation.messages) }
-        let runningValidation = runningValidator.validate(
-            response: combined.runningWeek,
-            allowedDayOffsets: request.running?.runningDayOffsets ?? []
-        )
-        guard runningValidation.status != .rejected else { throw CoachClientError.validationFailed(runningValidation.messages) }
-        return combined
-    }
-
-    func generateVerdict(request: CoachPlanRequest) async throws -> CoachVerdictResponse {
-        guard let verdictEndpoint = Self.verdictEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
-        var urlRequest = URLRequest(url: verdictEndpoint)
-        urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 240
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(request)
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: guardedCoachRequest(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(verdictEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(verdictEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        return try JSONDecoder.coachDecoder.decode(CoachVerdictResponse.self, from: data)
-    }
-
-    func sendCoachChat(_ request: CoachChatRequest) async throws -> CoachChatResponse {
-        guard let chatEndpoint = Self.chatEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
-        var urlRequest = URLRequest(url: chatEndpoint)
-        urlRequest.httpMethod = "POST"
-        // The proxy gives the coach model 45 s before it falls back to a
-        // quick answer; leave room for that answer to arrive.
-        urlRequest.timeoutInterval = 180
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(request)
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: guardedCoachRequest(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(chatEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(chatEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            if http.statusCode == 404 {
-                throw CoachClientError.missingCoachChatRoute(chatEndpoint)
-            }
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        return try JSONDecoder.coachDecoder.decode(CoachChatResponse.self, from: data)
-    }
-
-    func fetchProxyHealth() async throws -> CoachProxyHealthResponse {
-        guard let healthEndpoint = Self.healthEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
-        let urlRequest = URLRequest(url: healthEndpoint, cachePolicy: .reloadIgnoringLocalCacheData)
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(healthEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(healthEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        return try JSONDecoder.coachDecoder.decode(CoachProxyHealthResponse.self, from: data)
-    }
-
-    func fetchAvailableModels() async throws -> CoachModelsResponse {
-        guard let modelEndpoint = Self.modelEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
-        let urlRequest = URLRequest(url: modelEndpoint)
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(modelEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(modelEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        return try JSONDecoder.coachDecoder.decode(CoachModelsResponse.self, from: data)
-    }
-
-    func fetchAutoPlanStatus(userId: String) async throws -> AutoPlanStatusResponse {
-        guard let statusEndpoint = Self.autoPlanStatusEndpoint(from: endpoint, userId: userId) else { throw CoachClientError.invalidURL }
-        var urlRequest = URLRequest(url: statusEndpoint)
-        urlRequest.timeoutInterval = 15
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(statusEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(statusEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        return try JSONDecoder.coachDecoder.decode(AutoPlanStatusResponse.self, from: data)
-    }
-
-    func triggerAutoPlan(_ request: AutoPlanTriggerRequest) async throws -> AutoPlanTriggerResponse {
-        guard let triggerEndpoint = Self.autoPlanTriggerEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
-        var urlRequest = URLRequest(url: triggerEndpoint)
-        urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = Self.planningTimeout
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(request)
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: guardedCoachRequest(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(triggerEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(triggerEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        return try JSONDecoder.coachDecoder.decode(AutoPlanTriggerResponse.self, from: data)
-    }
-
-    func fetchGarminStatus(userId: String? = nil) async throws -> GarminStatusResponse {
-        guard let statusEndpoint = Self.garminStatusEndpoint(from: endpoint, userId: userId) else { throw CoachClientError.invalidURL }
-        var urlRequest = URLRequest(url: statusEndpoint)
-        urlRequest.timeoutInterval = 15
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(statusEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(statusEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw proxyStatusError(http, data: data, endpoint: statusEndpoint, isGarminRoute: true)
-        }
-
-        return try JSONDecoder.coachDecoder.decode(GarminStatusResponse.self, from: data)
-    }
-
-    func connectGarmin(_ request: GarminConnectRequest) async throws -> GarminStatusResponse {
-        guard let connectEndpoint = Self.garminConnectEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
-        var urlRequest = URLRequest(url: connectEndpoint)
-        urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 75
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(request)
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(connectEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(connectEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw proxyStatusError(http, data: data, endpoint: connectEndpoint, isGarminRoute: true)
-        }
-
-        return try JSONDecoder.coachDecoder.decode(GarminStatusResponse.self, from: data)
-    }
-
-    func disconnectGarmin(userId: String) async throws -> GarminStatusResponse {
-        guard let disconnectEndpoint = Self.garminDisconnectEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
-        var urlRequest = URLRequest(url: disconnectEndpoint)
-        urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 30
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(GarminDisconnectRequest(userId: userId))
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(disconnectEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(disconnectEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw proxyStatusError(http, data: data, endpoint: disconnectEndpoint, isGarminRoute: true)
-        }
-
-        return try JSONDecoder.coachDecoder.decode(GarminStatusResponse.self, from: data)
-    }
-
-    func fetchGarminSnapshot(sinceDays: Int = 7, userId: String? = nil) async throws -> GarminSnapshotResponse {
-        guard let snapshotEndpoint = Self.garminSnapshotEndpoint(from: endpoint, sinceDays: sinceDays, userId: userId) else {
-            throw CoachClientError.invalidURL
-        }
-        var urlRequest = URLRequest(url: snapshotEndpoint)
-        // The proxy route budget is 120s (a cold sidecar cache serializes ~29
-        // upstream Garmin calls), so leave headroom on top of that.
-        urlRequest.timeoutInterval = 150
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(snapshotEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(snapshotEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        return try JSONDecoder.coachDecoder.decode(GarminSnapshotResponse.self, from: data)
-    }
-
-    func fetchGarminSyncStatus(userId: String) async throws -> GarminSyncPlanResponse {
-        guard let syncStatusEndpoint = Self.garminSyncStatusEndpoint(from: endpoint, userId: userId) else { throw CoachClientError.invalidURL }
-        var urlRequest = URLRequest(url: syncStatusEndpoint)
-        urlRequest.timeoutInterval = 15
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(syncStatusEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(syncStatusEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        return try JSONDecoder.coachDecoder.decode(GarminSyncPlanResponse.self, from: data)
-    }
-
-    func syncGarminPlan(_ request: GarminSyncPlanRequest) async throws -> GarminSyncPlanResponse {
-        guard let syncEndpoint = Self.garminSyncPlanEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
-        var urlRequest = URLRequest(url: syncEndpoint)
-        urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 120
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(request)
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(syncEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(syncEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        return try JSONDecoder.coachDecoder.decode(GarminSyncPlanResponse.self, from: data)
-    }
-
-    func retryGarminSync(userId: String) async throws -> GarminSyncPlanResponse {
-        guard let retryEndpoint = Self.garminRetrySyncEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
-        var urlRequest = URLRequest(url: retryEndpoint)
-        urlRequest.httpMethod = "POST"
-        urlRequest.timeoutInterval = 120
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(GarminRetrySyncRequest(userId: userId))
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(retryEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(retryEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        return try JSONDecoder.coachDecoder.decode(GarminSyncPlanResponse.self, from: data)
-    }
-
-    func pushWorkoutsToGarmin(_ workouts: [GarminPushWorkout]) async throws -> GarminPushResponse {
-        guard let pushEndpoint = Self.garminPushEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
-        var urlRequest = URLRequest(url: pushEndpoint)
-        urlRequest.httpMethod = "POST"
-        // The proxy gives the sidecar a 60s budget per batch; leave headroom.
-        urlRequest.timeoutInterval = 90
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(GarminPushRequest(workouts: workouts))
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(pushEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(pushEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        return try JSONDecoder.coachDecoder.decode(GarminPushResponse.self, from: data)
-    }
-
-    func deleteGarminWorkouts(_ ids: [String]) async throws -> GarminDeleteResponse {
-        guard !ids.isEmpty else { return GarminDeleteResponse(results: []) }
-        guard let deleteEndpoint = Self.garminDeleteEndpoint(from: endpoint) else { throw CoachClientError.invalidURL }
-        var urlRequest = URLRequest(url: deleteEndpoint)
-        urlRequest.httpMethod = "POST"
-        // Same sidecar budget as the push path.
-        urlRequest.timeoutInterval = 90
-        urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        urlRequest.httpBody = try JSONEncoder.coachEncoder.encode(GarminDeleteRequest(workoutIds: ids))
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: authorized(urlRequest))
-        } catch let error as URLError {
-            if error.isLocalProxyConnectionFailure {
-                throw CoachClientError.proxyUnavailable(deleteEndpoint, error)
-            }
-            throw CoachClientError.transportFailed(deleteEndpoint, error)
-        }
-
-        guard let http = response as? HTTPURLResponse else { throw CoachClientError.invalidResponse }
-        guard (200..<300).contains(http.statusCode) else {
-            throw CoachClientError.invalidStatus(http.statusCode, proxyErrorMessage(from: data))
-        }
-
-        return try JSONDecoder.coachDecoder.decode(GarminDeleteResponse.self, from: data)
-    }
-
-    private static func normalizedEndpoint(from value: String, allowsLocalEndpoints: Bool) -> URL? {
-        var rawValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawValue.isEmpty else { return nil }
-        let hadScheme = rawValue.contains("://")
-        if !hadScheme {
-            rawValue = "https://\(rawValue)"
-        }
-        guard var components = URLComponents(string: rawValue) else { return nil }
-        let scheme = components.scheme?.lowercased()
-        let host = components.host?.lowercased() ?? ""
-
-        if host == hostedProxyHost {
-            guard scheme == "https" else { return nil }
-            components.scheme = "https"
-            components.host = hostedProxyHost
-        } else if allowsLocalEndpoints, scheme == "http" || scheme == "https", isPrivateDevelopmentHost(host) {
-            // Debug-only: a proxy on the developer's own machine (simulator) or LAN (device).
-            // A bare "192.168.x.x:8787" gets http, since local dev servers don't serve TLS.
-            if !hadScheme {
-                components.scheme = "http"
-            }
-        } else {
-            return nil
-        }
-
-        if components.path.isEmpty || components.path == "/" {
-            components.path = "/generate-week-plan"
-        }
-        return components.url
-    }
-
-    static func isPrivateDevelopmentHost(_ host: String) -> Bool {
-        if host == "localhost" || host == "127.0.0.1" || host == "::1" { return true }
-        let octets = host.split(separator: ".").compactMap { Int($0) }
-        guard octets.count == 4, octets.allSatisfy({ (0...255).contains($0) }) else { return false }
-        if octets[0] == 10 { return true }
-        if octets[0] == 192, octets[1] == 168 { return true }
-        if octets[0] == 172, (16...31).contains(octets[1]) { return true }
-        return false
-    }
-
-    private static func isLoopbackEndpoint(_ value: String) -> Bool {
-        var rawValue = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !rawValue.contains("://") {
-            rawValue = "http://\(rawValue)"
-        }
-        guard let host = URLComponents(string: rawValue)?.host?.lowercased() else { return false }
-        return host == "localhost" || host == "127.0.0.1" || host == "::1"
-    }
-
-    private static func validatedDevelopmentEndpoint(_ value: String?, isSimulator: Bool) -> String? {
-        guard let value else { return nil }
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains("$(") else { return nil }
-        if !isSimulator, isLoopbackEndpoint(trimmed) {
-            return nil
-        }
-        return trimmed
-    }
-
-    private static func generateWeekEndpoint(from endpoint: URL) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/generate-week"
-        components.query = nil
-        return components.url
-    }
-
-    private static func verdictEndpoint(from endpoint: URL) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/coach-verdict"
-        components.query = nil
-        return components.url
-    }
-
-    private static func chatEndpoint(from endpoint: URL) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/coach-chat"
-        components.query = nil
-        return components.url
-    }
-
-    private static func healthEndpoint(from endpoint: URL) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/health"
-        components.query = nil
-        return components.url
-    }
-
-    private static func modelEndpoint(from endpoint: URL) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/models"
-        components.query = nil
-        return components.url
-    }
-
-    private static func autoPlanStatusEndpoint(from endpoint: URL, userId: String) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/plan/status"
-        components.queryItems = [URLQueryItem(name: "userId", value: userId)]
-        return components.url
-    }
-
-    private static func autoPlanTriggerEndpoint(from endpoint: URL) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/plan/trigger"
-        components.query = nil
-        return components.url
-    }
-
-    private static func garminStatusEndpoint(from endpoint: URL, userId: String?) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/garmin/status"
-        components.queryItems = garminUserQueryItems(userId: userId)
-        return components.url
-    }
-
-    private static func garminConnectEndpoint(from endpoint: URL) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/garmin/connect"
-        components.query = nil
-        return components.url
-    }
-
-    private static func garminDisconnectEndpoint(from endpoint: URL) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/garmin/disconnect"
-        components.query = nil
-        return components.url
-    }
-
-    private static func garminSnapshotEndpoint(from endpoint: URL, sinceDays: Int, userId: String?) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/garmin/snapshot"
-        components.queryItems = [URLQueryItem(name: "sinceDays", value: "\(sinceDays)")] + garminUserQueryItems(userId: userId)
-        return components.url
-    }
-
-    private static func garminSyncStatusEndpoint(from endpoint: URL, userId: String) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/garmin/sync-status"
-        components.queryItems = [URLQueryItem(name: "userId", value: userId)]
-        return components.url
-    }
-
-    private static func garminSyncPlanEndpoint(from endpoint: URL) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/garmin/sync-plan"
-        components.query = nil
-        return components.url
-    }
-
-    private static func garminRetrySyncEndpoint(from endpoint: URL) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/garmin/retry-sync"
-        components.query = nil
-        return components.url
-    }
-
-    private static func garminPushEndpoint(from endpoint: URL) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/garmin/push-workouts"
-        components.query = nil
-        return components.url
-    }
-
-    private static func garminDeleteEndpoint(from endpoint: URL) -> URL? {
-        guard var components = URLComponents(url: endpoint, resolvingAgainstBaseURL: false) else { return nil }
-        components.path = "/garmin/delete-workouts"
-        components.query = nil
-        return components.url
-    }
-
-    private static func garminUserQueryItems(userId: String?) -> [URLQueryItem] {
-        let trimmed = userId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? [] : [URLQueryItem(name: "userId", value: trimmed)]
-    }
-
-    private func proxyStatusError(_ response: HTTPURLResponse, data: Data, endpoint: URL, isGarminRoute: Bool = false) -> CoachClientError {
-        if isGarminRoute, response.statusCode == 404 {
-            return .missingGarminRoute(endpoint)
-        }
-        return .invalidStatus(response.statusCode, proxyErrorMessage(from: data))
-    }
-
-    private func proxyErrorMessage(from data: Data) -> String? {
-        guard !data.isEmpty else { return nil }
-        if
-            let object = try? JSONSerialization.jsonObject(with: data),
-            let dictionary = object as? [String: Any]
-        {
-            var parts: [String] = []
-            if let error = dictionary["error"] as? String {
-                parts.append(error)
-            } else if
-                let error = dictionary["error"] as? [String: Any],
-                let message = error["message"] as? String
-            {
-                parts.append(message)
-            }
-            if let messages = dictionary["messages"] as? [String], !messages.isEmpty {
-                parts.append(messages.joined(separator: "\n"))
-            }
-            if let contextState = dictionary["contextState"] as? String {
-                parts.append("Context state: \(contextState)")
-            }
-            return parts.isEmpty ? nil : parts.joined(separator: "\n")
-        }
-
-        let rawMessage = String(data: data, encoding: .utf8)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return rawMessage?.isEmpty == false ? rawMessage : nil
-    }
-}
-
-extension JSONEncoder {
-    static var coachEncoder: JSONEncoder {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        return encoder
-    }
-}
-
-extension JSONDecoder {
-    static var coachDecoder: JSONDecoder {
-        let decoder = JSONDecoder()
-        // Not `.iso8601`: on iOS 17 it rejects fractional seconds, and the
-        // proxy's dates come from JavaScript's toISOString() ("...:00.123Z").
-        decoder.dateDecodingStrategy = .custom { decoder in
-            let container = try decoder.singleValueContainer()
-            let value = try container.decode(String.self)
-            guard let date = parseCoachDate(value) else {
-                throw DecodingError.dataCorruptedError(
-                    in: container,
-                    debugDescription: "Expected an ISO-8601 date, got \(value)"
-                )
-            }
-            return date
-        }
-        return decoder
-    }
-}
-
-/// An ISO-8601 instant with or without fractional seconds.
-func parseCoachDate(_ value: String) -> Date? {
-    let plain = ISO8601DateFormatter()
-    if let date = plain.date(from: value) { return date }
-    let fractional = ISO8601DateFormatter()
-    fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return fractional.date(from: value)
 }

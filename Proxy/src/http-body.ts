@@ -75,7 +75,7 @@ export function parseJSONBody(text: string): unknown {
 
 /**
  * A JSON object body. An empty body is `{}` when `allowEmpty` is set (the
- * storage and Garmin routes accept that), else a 400 like invalid JSON.
+ * Garmin routes accept that), else a 400 like invalid JSON.
  */
 export function parseJSONObjectBody(text: string, options: { allowEmpty?: boolean } = {}): Record<string, unknown> {
   if (options.allowEmpty && !text.trim()) return {};
@@ -95,12 +95,12 @@ export const INTERNAL_ERROR_MESSAGE = "The coach proxy hit an internal error. Tr
  * handler. Client mistakes keep their message; everything else is a 500 with
  * a generic message (the details go to the server log, not the client).
  */
-export function errorResponseFor(error: unknown, isLegacyClientError: (error: unknown) => error is Error): ErrorResponse {
+export function errorResponseFor(error: unknown): ErrorResponse {
   if (error instanceof RequestBodyTooLargeError) {
     return { status: 413, body: { error: error.message } };
   }
-  if (error instanceof ClientInputError || isLegacyClientError(error)) {
-    return { status: 400, body: { error: (error as Error).message } };
+  if (error instanceof ClientInputError) {
+    return { status: 400, body: { error: error.message } };
   }
   return { status: 500, body: { error: INTERNAL_ERROR_MESSAGE } };
 }

@@ -121,25 +121,6 @@ struct CoachView: View {
         )
         generationStatus = outcome.message
     }
-
-    private func rescheduleRemindersIfEnabled() async throws {
-        guard profile.remindersEnabled else { return }
-        let reminderSessions = try modelContext.fetch(FetchDescriptor<WorkoutSession>(sortBy: [SortDescriptor(\.scheduledDate)]))
-        await WorkoutNotificationScheduler().scheduleWorkoutReminders(for: reminderSessions, at: profile.reminderTime)
-    }
-
-    /// Reminder refresh failures must not mask a successful plan save: append a mild
-    /// note to the existing status instead of replacing it.
-    private func rescheduleRemindersReportingFailure() async {
-        do {
-            try await rescheduleRemindersIfEnabled()
-        } catch {
-            generationStatus = [generationStatus, "(Reminder refresh failed.)"]
-                .compactMap { $0 }
-                .joined(separator: " ")
-        }
-    }
-
 }
 
 private enum CoachSection: String, CaseIterable, Identifiable {
@@ -226,7 +207,7 @@ private struct CoachReadSectionView: View {
     private var raceLensText: String? {
         guard let raceGoal else { return nil }
         let trimmedName = raceGoal.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        return coachRaceLensText(raceName: trimmedName.isEmpty ? "Race" : trimmedName, raceDate: raceGoal.raceDate, now: today)
+        return coachRaceLensText(raceName: trimmedName.isEmpty ? "Race" : trimmedName, raceDate: raceGoal.day(), now: today)
     }
 
     var body: some View {
@@ -678,7 +659,7 @@ private struct CoachInputsCard: View {
                     .accessibilityIdentifier("coach-week-shape")
                 if let raceGoal {
                     InfoLine(title: "Race goal", value: raceGoalSummary(raceGoal))
-                    InfoLine(title: coachRaceCountdownTitle(raceDate: raceGoal.raceDate, now: today), value: coachRaceCountdownText(raceDate: raceGoal.raceDate, now: today))
+                    InfoLine(title: coachRaceCountdownTitle(raceDate: raceGoal.day(), now: today), value: coachRaceCountdownText(raceDate: raceGoal.day(), now: today))
                     InfoLine(title: "Running days", value: runningDaysText)
                 }
                 InfoLine(title: "Recent training", value: historyCount == 0 ? "No logged sessions yet" : "\(historyCount) logged sessions with readiness and notes")
@@ -695,7 +676,7 @@ private struct CoachInputsCard: View {
         let trimmedName = goal.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let name = trimmedName.isEmpty ? "Race" : trimmedName
         let distance = goal.distanceKm.formatted(.number.precision(.fractionLength(0...1)))
-        let raceDate = goal.raceDate.formatted(date: .abbreviated, time: .omitted)
+        let raceDate = goal.day().formatted(date: .abbreviated, time: .omitted)
         return "\(name), \(distance) km, \(goal.elevationGainM) m climb, \(raceDate)"
     }
 

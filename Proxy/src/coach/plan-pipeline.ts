@@ -116,8 +116,30 @@ export async function runCombinedWeekPipeline(deps: CombinedPipelineDeps): Promi
   });
   if (!running.ok) return running;
 
-  const runningWeek = running.value;
-  const plannedRuns: PlannedRunSummary[] = runningWeek.sessions.map((session) => ({
+  const strength = await planStrengthWeek(deps, signals, continuity, running.value);
+  if (!strength.ok) return strength;
+  return {
+    ok: true,
+    runningWeek: running.value,
+    strengthWeek: strength.strengthWeek,
+    adjustments: [...running.adjustments, ...strength.adjustments],
+    repairs: running.repairs + strength.repairs
+  };
+}
+
+export async function runStrengthWeekPipeline(deps: StrengthPipelineDeps): Promise<StrengthPipelineResult> {
+  return planStrengthWeek(deps, computeTrainingSignals(deps.context, deps.now ?? new Date()), continuityState(deps.context));
+}
+
+/** The strength week: around the runs that are fixed by now, or on its own without a running goal. */
+async function planStrengthWeek(
+  deps: StrengthPipelineDeps,
+  signals: TrainingSignals | null,
+  changes: ContinuityState | null,
+  runningWeek?: RunningWeek
+): Promise<StrengthPipelineResult> {
+  const { context } = deps;
+  const plannedRuns: PlannedRunSummary[] | undefined = runningWeek?.sessions.map((session) => ({
     dayOffset: session.dayOffset,
     kind: session.kind,
     distanceKm: session.distanceKm,
@@ -129,51 +151,12 @@ export async function runCombinedWeekPipeline(deps: CombinedPipelineDeps): Promi
   // prompt, the clamp, the validator and continuity all read these. Running
   // load never holds upper-body progression (no maintenance week).
   const week = strengthWeek(context, { plannedRuns });
-  const strengthContinuity = withDueTests(continuity, context, week);
-  const strengthGuidance: StrengthPlannerGuidance = {
-    trainingSignals: signals,
-    guardrails: strengthGuardrailsForPrompt(context, week),
-    maxSessionsThisWeek: maxStrengthSessions(context, { runOffsets: week.runOffsets }),
-    plannedRuns,
-    continuity: toContinuityGuidance(strengthContinuity)
-  };
-
-  const strength = await generateValidated<WeeklyPlan>({
-    stage: "strength",
-    beforeCall: deps.beforeCall,
-    generate: (repair) => deps.generateStrength(strengthGuidance, repair),
-    prepare: (plan) => {
-      const legs = withoutLegsBeforeHardRuns(plan, plannedRuns, context);
-      const clamped = clampWeeklyPlan(legs.plan, context, week);
-      const notes = strengthContinuity?.keep && context.currentPlan ? strengthContinuityNotes(clamped.plan, context.currentPlan) : [];
-      return { value: clamped.plan, adjustments: [...legs.adjustments, ...clamped.adjustments, ...notes] };
-    },
-    validate: (plan) => [
-      ...validateWeeklyPlan(plan, context, week).messages,
-      ...validateCombinedWeek(runningWeek, plan, context)
-    ],
-    record: deps.recordValidationFailure
-  });
-  if (!strength.ok) return strength;
-
-  return {
-    ok: true,
-    runningWeek,
-    strengthWeek: strength.value,
-    adjustments: [...running.adjustments, ...strength.adjustments],
-    repairs: running.repairs + strength.repairs
-  };
-}
-
-export async function runStrengthWeekPipeline(deps: StrengthPipelineDeps): Promise<StrengthPipelineResult> {
-  const { context } = deps;
-  const signals = computeTrainingSignals(context, deps.now ?? new Date());
-  const week = strengthWeek(context);
-  const continuity = withDueTests(continuityState(context), context, week);
+  const continuity = withDueTests(changes, context, week);
   const guidance: StrengthPlannerGuidance = {
     trainingSignals: signals,
     guardrails: strengthGuardrailsForPrompt(context, week),
     maxSessionsThisWeek: maxStrengthSessions(context, { runOffsets: week.runOffsets }),
+    ...(plannedRuns ? { plannedRuns } : {}),
     continuity: toContinuityGuidance(continuity)
   };
   const strength = await generateValidated<WeeklyPlan>({
@@ -181,11 +164,15 @@ export async function runStrengthWeekPipeline(deps: StrengthPipelineDeps): Promi
     beforeCall: deps.beforeCall,
     generate: (repair) => deps.generateStrength(guidance, repair),
     prepare: (plan) => {
-      const clamped = clampWeeklyPlan(plan, context, week);
+      const legs = withoutLegsBeforeHardRuns(plan, plannedRuns ?? [], context);
+      const clamped = clampWeeklyPlan(legs.plan, context, week);
       const notes = continuity?.keep && context.currentPlan ? strengthContinuityNotes(clamped.plan, context.currentPlan) : [];
-      return { value: clamped.plan, adjustments: [...clamped.adjustments, ...notes] };
+      return { value: clamped.plan, adjustments: [...legs.adjustments, ...clamped.adjustments, ...notes] };
     },
-    validate: (plan) => validateWeeklyPlan(plan, context, week).messages,
+    validate: (plan) => [
+      ...validateWeeklyPlan(plan, context, week).messages,
+      ...(runningWeek ? validateCombinedWeek(runningWeek, plan, context) : [])
+    ],
     record: deps.recordValidationFailure
   });
   if (!strength.ok) return strength;

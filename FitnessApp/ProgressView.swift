@@ -6,6 +6,7 @@ struct ProgressView: View {
     @Environment(\.currentDay) private var today
     @Query(sort: \PerformanceLog.completedAt, order: .reverse) private var logs: [PerformanceLog]
     @Query(sort: \WorkoutSession.scheduledDate) private var sessions: [WorkoutSession]
+    @Query private var prescriptions: [SetPrescription]
     @Query private var ranks: [RankState]
     @Query(sort: \GarminDailySnapshot.date, order: .reverse) private var snapshots: [GarminDailySnapshot]
     @Query(sort: \RunLog.completedAt, order: .reverse) private var runLogs: [RunLog]
@@ -15,18 +16,6 @@ struct ProgressView: View {
 
     private var rank: RankState {
         ranks.first ?? RankState()
-    }
-
-    private var latestPullUps: Int {
-        logs.first(where: { $0.loggedPullUps })?.pullUps ?? profile.baselinePullUps
-    }
-
-    private var latestPushUps: Int {
-        logs.first(where: { $0.loggedPushUps })?.pushUps ?? profile.baselinePushUps
-    }
-
-    private var latestPlankSeconds: Int {
-        logs.first(where: { $0.loggedPlankSeconds })?.plankSeconds ?? profile.baselinePlankSeconds
     }
 
     private var missedTrainingCount: Int {
@@ -66,7 +55,9 @@ struct ProgressView: View {
         func pace(_ seconds: Int) -> String {
             runPaceText(secondsPerKm: Int((Double(seconds) / goal.distanceKm).rounded()))
         }
-        let source = goal.currentMeasuredAt.map { "5K test on \($0.formatted(.dateTime.day().month(.wide)))." }
+        let timed5Ks = timedFiveKs(in: runLogs)
+        let source = !timed5Ks.isEmpty ? "Timed 5K: \(testListText(timed5Ks.map { (format(seconds: $0.seconds), $0.date) }))."
+            : goal.currentMeasuredAt.map { "5K test on \($0.formatted(.dateTime.day().month(.wide)))." }
             ?? "An estimate until your first 5K test."
         return SummitGoalRow(
             title: "\(runDistanceText(km: goal.distanceKm)) time",
@@ -82,32 +73,36 @@ struct ProgressView: View {
     }
 
     private var strengthGoals: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let level = StrengthLevel(profile: profile, logs: logs, sessions: sessions, prescriptions: prescriptions)
+        return VStack(alignment: .leading, spacing: 10) {
             SectionHeader("Strength goals")
             VStack(spacing: 0) {
                 SummitGoalRow(
                     title: "Pull-ups",
-                    current: latestPullUps,
+                    current: level.now.pullUps,
                     goal: profile.goalPullUps,
                     start: profile.baselinePullUps,
-                    benchmark: "20"
+                    benchmark: "20",
+                    caption: level.testsText(.pullUps)
                 )
                 Hairline()
                 SummitGoalRow(
                     title: "Push-ups",
-                    current: latestPushUps,
+                    current: level.now.pushUps,
                     goal: profile.goalPushUps,
                     start: profile.baselinePushUps,
-                    benchmark: "50"
+                    benchmark: "50",
+                    caption: level.testsText(.pushUps)
                 )
                 Hairline()
                 SummitGoalRow(
                     title: "Plank",
-                    current: latestPlankSeconds,
+                    current: level.now.plankSeconds,
                     goal: profile.goalPlankSeconds,
                     start: profile.baselinePlankSeconds,
                     seconds: true,
-                    benchmark: "2:00"
+                    benchmark: "2:00",
+                    caption: level.testsText(.plankSeconds)
                 )
             }
             .padding(.horizontal, 14)
@@ -124,16 +119,7 @@ private struct RaceHeader: View {
     @Environment(\.currentDay) private var today
     var raceGoal: RaceGoal
 
-    private var calendar: Calendar { Calendar.current }
-
-    /// Whole days to race day; negative once it has passed.
-    private var daysToRace: Int {
-        calendar.dateComponents(
-            [.day],
-            from: calendar.startOfDay(for: today),
-            to: calendar.startOfDay(for: raceGoal.raceDate)
-        ).day ?? 0
-    }
+    private var daysToRace: Int { daysUntilRaceDay(raceGoal.day(), now: today) }
 
     // Same weeks math as CoachView's coachRaceCountdownText: ceil of remaining days / 7.
     private var weeksOut: Int {
@@ -152,7 +138,7 @@ private struct RaceHeader: View {
     }
 
     private var metaText: String {
-        var parts = [raceDayText(raceGoal.raceDate, month: .wide)]
+        var parts = [raceDayText(raceGoal.day(), month: .wide)]
         if raceGoal.distanceKm > 0 {
             parts.append("\(raceGoal.distanceKm.formatted(.number.precision(.fractionLength(0...1)))) km")
         }
@@ -195,87 +181,62 @@ private struct RaceHeader: View {
 
 // MARK: - Weekly distance
 
-/// Eight calendar weeks of running drawn like an elevation profile, with
-/// you marked on the current week and the trail running on to race day.
+/// The running of eight calendar weeks, the way Garmin counts them; not the
+/// week of the coach, which moves along with today.
+struct WeeklyDistance {
+    struct Week: Identifiable {
+        var start: Date
+        var km = 0.0
+        /// What the plan asked for.
+        var plannedKm = 0.0
+        var climbM = 0
+        var descentM = 0
+
+        var id: Date { start }
+    }
+
+    /// The current one is the last.
+    private(set) var weeks: [Week] = []
+    /// Of the last six weeks.
+    private(set) var longestRunKm = 0.0
+
+    init(runLogs: [RunLog], sessions: [WorkoutSession], today: Date, calendar: Calendar = .current) {
+        guard let thisWeek = calendar.dateInterval(of: .weekOfYear, for: today) else { return }
+        weeks = (0..<8).reversed().compactMap { back in
+            calendar.date(byAdding: .weekOfYear, value: -back, to: thisWeek.start).map { Week(start: $0) }
+        }
+        func week(of date: Date) -> Int? { date < thisWeek.end ? weeks.lastIndex { $0.start <= date } : nil }
+
+        for session in sessions where session.isRun {
+            if let week = week(of: session.scheduledDate) { weeks[week].plannedKm += session.plannedDistanceKm }
+        }
+        let sixWeeksAgo = calendar.date(byAdding: .weekOfYear, value: -6, to: calendar.startOfDay(for: today)) ?? today
+        // A run from Garmin counts right away; feedback can land later.
+        for run in confirmedRunLogs(from: runLogs, calendar: calendar) {
+            if run.completedAt >= sixWeeksAgo { longestRunKm = max(longestRunKm, run.distanceKm) }
+            guard let week = week(of: run.completedAt) else { continue }
+            weeks[week].km += run.distanceKm
+            weeks[week].climbM += run.elevationGainM
+            weeks[week].descentM += run.elevationLossM
+        }
+    }
+}
+
+/// The weeks drawn like an elevation profile, with you marked on the current
+/// one and the trail running on to race day.
 private struct WeeklyDistanceCard: View {
     @Environment(\.currentDay) private var today
     var runLogs: [RunLog]
-    var sessions: [WorkoutSession] = []
+    var sessions: [WorkoutSession]
     var raceGoal: RaceGoal?
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    private var calendar: Calendar { Calendar.current }
-
-    // Garmin-completed runs count toward volume immediately; feedback can land later.
-    private var confirmedLogs: [RunLog] {
-        confirmedRunLogs(from: runLogs)
-    }
-
-    // Calendar weeks (Garmin convention), intentionally not the coach's rolling plan window.
-    private var thisWeekInterval: DateInterval? {
-        calendar.dateInterval(of: .weekOfYear, for: today)
-    }
-
-    private var lastWeekInterval: DateInterval? {
-        guard let thisWeek = thisWeekInterval,
-              let lastWeekStart = calendar.date(byAdding: .weekOfYear, value: -1, to: thisWeek.start)
-        else { return nil }
-        return DateInterval(start: lastWeekStart, end: thisWeek.start)
-    }
-
-    private var longestRecentRunKm: Double {
-        let cutoff = calendar.date(byAdding: .weekOfYear, value: -6, to: calendar.startOfDay(for: today)) ?? today
-        return confirmedLogs
-            .filter { $0.completedAt >= cutoff }
-            .map(\.distanceKm)
-            .max() ?? 0
-    }
-
-    private struct WeekVolume: Identifiable {
-        let weekStart: Date
-        let km: Double
-        let plannedKm: Double
-        let isCurrent: Bool
-        var id: Date { weekStart }
-    }
-
-    /// Eight calendar weeks ending in the current one — actual Garmin
-    /// volume next to what the plan asked for.
-    private var weeklyVolumes: [WeekVolume] {
-        guard let thisWeek = thisWeekInterval else { return [] }
-        return (0..<8).reversed().compactMap { offset in
-            guard let start = calendar.date(byAdding: .weekOfYear, value: -offset, to: thisWeek.start) else { return nil }
-            let end = calendar.date(byAdding: .weekOfYear, value: 1, to: start) ?? start
-            let km = confirmedLogs
-                .filter { start <= $0.completedAt && $0.completedAt < end }
-                .reduce(0) { $0 + $1.distanceKm }
-            let plannedKm = sessions
-                .filter { $0.isRun && start <= $0.scheduledDate && $0.scheduledDate < end }
-                .reduce(0) { $0 + $1.plannedDistanceKm }
-            return WeekVolume(weekStart: start, km: km, plannedKm: plannedKm, isCurrent: offset == 0)
-        }
-    }
-
-    private var hasChartData: Bool {
-        weeklyVolumes.contains { $0.km > 0 || $0.plannedKm > 0 }
-    }
-
-    private var hasPlannedData: Bool {
-        weeklyVolumes.contains { $0.plannedKm > 0 }
-    }
-
     private var raceIsAhead: Bool {
-        guard let raceGoal else { return false }
-        return calendar.startOfDay(for: raceGoal.raceDate) >= calendar.startOfDay(for: today)
-    }
-
-    private var yMax: Double {
-        let peak = weeklyVolumes.map { max($0.km, $0.plannedKm) }.max() ?? 0
-        return max(10, peak * 1.35)
+        raceGoal.map { daysUntilRaceDay($0.day(), now: today) >= 0 } ?? false
     }
 
     var body: some View {
+        let running = WeeklyDistance(runLogs: runLogs, sessions: sessions, today: today)
+        let hasPlan = running.weeks.contains { $0.plannedKm > 0 }
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
                 Text("Weekly distance")
@@ -287,9 +248,9 @@ private struct WeeklyDistanceCard: View {
                     .foregroundStyle(AppTheme.muted)
             }
 
-            if hasChartData {
+            if hasPlan || running.weeks.contains(where: { $0.km > 0 }) {
                 HStack(alignment: .bottom, spacing: 0) {
-                    profileChart
+                    profileChart(running.weeks, hasPlan: hasPlan)
                     if raceIsAhead {
                         RaceFlagTail()
                             .frame(width: 64, height: 120, alignment: .bottom)
@@ -304,7 +265,7 @@ private struct WeeklyDistanceCard: View {
                 .font(.trail(12, .regular, relativeTo: .caption1))
                 .foregroundStyle(AppTheme.muted)
 
-                if hasPlannedData {
+                if hasPlan {
                     HStack(spacing: 14) {
                         legendLine(dashed: false, label: "Run")
                         legendLine(dashed: true, label: "Planned")
@@ -320,26 +281,26 @@ private struct WeeklyDistanceCard: View {
             Hairline()
 
             HStack(alignment: .top, spacing: 8) {
-                statColumn(value: distanceText(in: thisWeekInterval), caption: climbCaption("This week", in: thisWeekInterval))
-                statColumn(value: distanceText(in: lastWeekInterval), caption: climbCaption("Last week", in: lastWeekInterval))
-                statColumn(value: longestRunText, caption: "Longest run")
+                weekColumn("This week", running.weeks.last)
+                weekColumn("Last week", running.weeks.dropLast().last)
+                statColumn(value: running.longestRunKm > 0 ? runDistanceText(km: running.longestRunKm) : "—", caption: "Longest run")
             }
         }
         .card(padding: 14)
     }
 
-    private var profileChart: some View {
+    private func profileChart(_ weeks: [WeeklyDistance.Week], hasPlan: Bool) -> some View {
         Chart {
-            ForEach(weeklyVolumes) { week in
+            ForEach(weeks) { week in
                 AreaMark(
-                    x: .value("Week", week.weekStart, unit: .weekOfYear),
+                    x: .value("Week", week.start, unit: .weekOfYear),
                     y: .value("Kilometres", week.km)
                 )
                 .foregroundStyle(AppTheme.post.opacity(0.35))
                 .interpolationMethod(.linear)
 
                 LineMark(
-                    x: .value("Week", week.weekStart, unit: .weekOfYear),
+                    x: .value("Week", week.start, unit: .weekOfYear),
                     y: .value("Kilometres", week.km),
                     series: .value("Kind", "Run")
                 )
@@ -347,9 +308,9 @@ private struct WeeklyDistanceCard: View {
                 .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
                 .interpolationMethod(.linear)
 
-                if hasPlannedData {
+                if hasPlan {
                     LineMark(
-                        x: .value("Week", week.weekStart, unit: .weekOfYear),
+                        x: .value("Week", week.start, unit: .weekOfYear),
                         y: .value("Kilometres", week.plannedKm),
                         series: .value("Kind", "Planned")
                     )
@@ -359,9 +320,9 @@ private struct WeeklyDistanceCard: View {
                 }
             }
 
-            if let current = weeklyVolumes.last {
+            if let current = weeks.last {
                 PointMark(
-                    x: .value("Week", current.weekStart, unit: .weekOfYear),
+                    x: .value("Week", current.start, unit: .weekOfYear),
                     y: .value("Kilometres", current.km)
                 )
                 .symbol {
@@ -381,11 +342,11 @@ private struct WeeklyDistanceCard: View {
         .chartXAxis(.hidden)
         .chartYAxis(.hidden)
         .chartLegend(.hidden)
-        .chartYScale(domain: 0...yMax)
+        .chartYScale(domain: 0...max(10, 1.35 * (weeks.map { max($0.km, $0.plannedKm) }.max() ?? 0)))
         .frame(height: 120)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Weekly running distance, last 8 weeks")
-        .accessibilityValue(weeklyVolumes.map { runDistanceText(km: $0.km) }.joined(separator: ", "))
+        .accessibilityValue(weeks.map { runDistanceText(km: $0.km) }.joined(separator: ", "))
     }
 
     private func statColumn(value: String, caption: String) -> some View {
@@ -403,31 +364,13 @@ private struct WeeklyDistanceCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func logs(in interval: DateInterval?) -> [RunLog] {
-        guard let interval else { return [] }
-        return confirmedLogs.filter { interval.start <= $0.completedAt && $0.completedAt < interval.end }
-    }
-
-    private func distanceText(in interval: DateInterval?) -> String {
-        runDistanceText(km: logs(in: interval).reduce(0) { $0 + $1.distanceKm })
-    }
-
     /// "This week, +420 m": the climb, and the descent once Garmin delivers
     /// it, since downhill conditioning matters in an ultra block.
-    private func climbCaption(_ label: String, in interval: DateInterval?) -> String {
-        let weekLogs = logs(in: interval)
-        let climb = weekLogs.reduce(0) { $0 + $1.elevationGainM }
-        let descent = weekLogs.reduce(0) { $0 + $1.elevationLossM }
-        guard climb > 0 || descent > 0 else { return label }
-        var text = "\(label), +\(climb)"
-        if descent > 0 {
-            text += " \u{2212}\(descent)"
-        }
-        return text + " m"
-    }
-
-    private var longestRunText: String {
-        longestRecentRunKm > 0 ? runDistanceText(km: longestRecentRunKm) : "—"
+    private func weekColumn(_ label: String, _ week: WeeklyDistance.Week?) -> some View {
+        let climb = week?.climbM ?? 0
+        let descent = week?.descentM ?? 0
+        let metres = climb > 0 || descent > 0 ? ", +\(climb)\(descent > 0 ? " \u{2212}\(descent)" : "") m" : ""
+        return statColumn(value: runDistanceText(km: week?.km ?? 0), caption: label + metres)
     }
 
     private func legendLine(dashed: Bool, label: String) -> some View {

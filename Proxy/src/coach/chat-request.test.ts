@@ -52,7 +52,10 @@ test("checks the coach request fields the context builder relies on", () => {
     [{ ...chatRequest(), plannedSessions: [null] }, /must be objects/],
     [{ ...chatRequest(), weekStart: 20260628 }, /weekStart and request.weeklySessions/],
     [{ ...chatRequest(), profileNotes: 7 }, /profileNotes must be a string/],
-    [{ ...chatRequest(), running: { raceGoal: {} } }, /recentRuns array/]
+    [{ ...chatRequest(), strengthResults: "none" }, /strengthResults must be an array of objects/],
+    [{ ...chatRequest(), strengthResults: [null] }, /strengthResults must be an array of objects/],
+    [{ ...chatRequest(), running: { raceGoal: {} } }, /recentRuns array/],
+    [{ ...chatRequest(), running: { raceGoal: { timed5Ks: [null] }, recentRuns: [] } }, /timed5Ks must be an array of objects/]
   ];
   for (const [request, message] of broken) {
     assert.throws(() => assertCoachRequestShape(request), (error: unknown) => error instanceof ClientInputError && message.test(error.message));

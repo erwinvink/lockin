@@ -1,4 +1,4 @@
-import { hasPullUpBar, lastTestOf } from "./assessment";
+import { hasPullUpBar } from "./assessment";
 import { isRaceRun } from "./compute-training-signals";
 import { GOAL_METRICS, metricForExercise, prescribedValue, type GoalMetric } from "./goal-metrics";
 import { median, round1 } from "./numbers";
@@ -65,7 +65,6 @@ export type SeasonStart = {
   best: number;
   /** Strict reps (seconds for the plank) in a normal week: sets times reps. 0 when they are no measure yet. */
   weekly: number;
-  lastTest: { day: DayKey; source: "test" | "baseline" } | null;
 }>;
 
 const EXECUTED_SHARE: Record<string, number> = { completed: 1, deload: 1, partial: 0.5 };
@@ -111,13 +110,11 @@ export function seasonStart(request: CoachRequest, context: CoachContext, histor
   const past = history.filter((week) => !week.soFar);
   const strength = (metric: GoalMetric): SeasonStart[GoalMetric] => {
     const best = context.history.bestRecentTests[metric] ?? request.baseline[metric];
-    const last = lastTestOf(context, metric);
     const least = metric === "pullUps" && !hasPullUpBar(context) ? 0 : leastStrengthWeek(metric, best, strengthSessionsPerWeek(request));
     const usual = past.filter((week) => !week.note && week[metric] > 0).slice(-START_LIMITS.normalWeeks).map((week) => week[metric]);
     return {
       best,
-      weekly: least > 0 && usual.length > 0 ? Math.max(least, Math.round(median(usual))) : least,
-      lastTest: last ? { day: dayOfMidnight(last.date, request.timeZone)!, source: last.source } : null
+      weekly: least > 0 && usual.length > 0 ? Math.max(least, Math.round(median(usual))) : least
     };
   };
   return {

@@ -59,6 +59,12 @@ export type CoachRequest = {
   targetDate: string;
   trainingLogs: TrainingLog[];
   plannedSessions: PlannedSession[];
+  /**
+   * Every finished strength test, and per goal exercise the best set since the
+   * last one (newer apps). The logs and sessions above only reach back a few
+   * months; these results count until a newer test (strength-level.ts).
+   */
+  strengthResults?: StrengthResult[];
   /** Local midnight the current plan block began (ISO-8601); optional for old clients. */
   planBlockStartedAt?: string;
   /**
@@ -99,6 +105,15 @@ export type TrainingLog = {
   /** Context only: "more than planned: 38 push-ups against 10 planned", or the shortfall. */
   deliveredVsPlan?: string;
   notes: string;
+};
+
+export type StrengthResult = {
+  metric: "pullUps" | "pushUps" | "plankSeconds";
+  /** The day it was trained, as its local midnight (ISO-8601). */
+  date: string;
+  /** Reps, or seconds for the plank. */
+  value: number;
+  kind: "test" | "set";
 };
 
 export type PlannedSession = {
@@ -216,12 +231,14 @@ export type CoachContext = {
     twoFullMonthTrend: TrendSummary;
     /** Plateau and decline evidence: the last 21 days against the 21 before (logs since the block start). */
     rollingTrend?: RollingTrendSummary;
-    /** The current level: the baseline plus logs since the plan block start (all logs without one). */
+    /** The current level: the last test, or the baseline without one, and any better set since (strength-level.ts). */
     bestRecentTests: {
       pullUps: number | null;
       pushUps: number | null;
       plankSeconds: number | null;
     };
+    /** Every finished test, the oldest first; absent before the first one. */
+    strengthTests?: Partial<Record<"pullUps" | "pushUps" | "plankSeconds", Array<{ day: string; result: number }>>>;
     /** Higher bests logged before the current block (context only). */
     bestBeforeBlock?: {
       blockStartedAt: string;
@@ -312,6 +329,8 @@ export type TimeGoal = {
   /** The current time was run as a timed effort in the last 12 weeks: only then does it set interval pace. */
   currentIsMeasured: boolean;
   secondsToGain: number | null;
+  /** Every timed 5K so far, the oldest first; absent before the first one. */
+  timed5Ks?: Array<{ day: string; time: string }>;
 };
 
 export type SpeedFocus = "aerobic_base" | "threshold" | "speed" | "test";
@@ -697,6 +716,8 @@ export type RunningRequest = {
     currentSeconds?: number;
     /** When currentSeconds was run as a timed effort (ISO-8601). */
     currentMeasuredAt?: string;
+    /** Every timed 5K the athlete ran (newer apps); currentSeconds only holds the last one. */
+    timed5Ks?: Array<{ date: string; seconds: number }>;
   };
   baselineWeeklyKm: number;
   longestRecentRunKm: number;

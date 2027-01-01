@@ -116,6 +116,16 @@ test("a strength test waits for Monday, opens its own exercise, and only a new b
   assert.deepEqual(kindsOn("2027-01-11", {}, tested(5)), [], "the same result changes nothing");
 });
 
+test("an old test is no decline once its log is no longer sent; a lower test is", () => {
+  const stored = { ...reviewedBefore("2027-01-11"), basis: { ...outline.basis, best: { ...outline.basis.best, pushUps: 45 } } };
+  const results = (...values: Array<[DayKey, number]>) => (request: CoachRequest): CoachRequest =>
+    ({ ...request, strengthResults: values.map(([day, value]) => ({ metric: "pushUps", date: localTime(day), value, kind: "test" })) });
+  assert.deepEqual(reasonsOn("2027-01-11", {}, results(["2026-12-26", 45]), stored), []);
+  assert.deepEqual(reasonsOn("2027-01-11", {}, results(["2026-12-26", 45], ["2027-01-06", 41]), stored), [
+    { kind: "test", opens: ["pushUps"], text: "The best set of push-ups is now 41, tested on 6 January. It was 45." }
+  ]);
+});
+
 test("a week that was missed moves the easier weeks, which opens everything on Monday", () => {
   const missed = { "2027-01-04": 0 };
   assert.deepEqual(kindsOn("2027-01-08", missed), []);

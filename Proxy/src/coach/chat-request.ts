@@ -43,7 +43,7 @@ export function parseCoachChatPayload(value: unknown): CoachChatPayload {
   return { request: value.request, messages: normalized };
 }
 
-/** A coach request body (/coach-verdict, /generate-week, /generate-week-plan): 400 for invalid JSON or shape. */
+/** A coach request body: 400 for invalid JSON or shape. */
 export function parseCoachRequestBody(text: string): CoachRequest {
   const value = parseJSONBody(text);
   assertCoachRequestShape(value);
@@ -72,6 +72,9 @@ export function assertCoachRequestShape(value: unknown): asserts value is CoachR
   if (!(value.trainingLogs as unknown[]).every(isRecord) || !(value.plannedSessions as unknown[]).every(isRecord)) {
     throw new ClientInputError("request training logs and planned sessions must be objects");
   }
+  if (!isListOfRecords(value.strengthResults)) {
+    throw new ClientInputError("request.strengthResults must be an array of objects");
+  }
   if (typeof value.weekStart !== "string" || typeof value.weeklySessions !== "number") {
     throw new ClientInputError("request.weekStart and request.weeklySessions are required");
   }
@@ -82,6 +85,9 @@ export function assertCoachRequestShape(value: unknown): asserts value is CoachR
     const running = value.running;
     if (!isRecord(running) || !isRecord(running.raceGoal) || !Array.isArray(running.recentRuns) || !running.recentRuns.every(isRecord)) {
       throw new ClientInputError("request.running must have a raceGoal and a recentRuns array");
+    }
+    if (!isListOfRecords(running.raceGoal.timed5Ks)) {
+      throw new ClientInputError("request.running.raceGoal.timed5Ks must be an array of objects");
     }
   }
 }
@@ -102,6 +108,11 @@ export function buildCoachContextFromClient(
     }
     throw error;
   }
+}
+
+/** An optional list: an older app does not send it. */
+function isListOfRecords(value: unknown): boolean {
+  return value === undefined || value === null || (Array.isArray(value) && value.every(isRecord));
 }
 
 function cleanString(value: unknown): string {

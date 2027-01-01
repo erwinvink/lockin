@@ -22,6 +22,7 @@ Core app flow:
 - Let the athlete check off work, log actual performance, RPE, pain, fatigue, and notes. The actual-RPE slider starts at the planned RPE.
 - Let the athlete log a session the morning after: yesterday's unlogged sessions stay on Today, and logging one that was already marked missed refunds the miss.
 - Track streak, best streak, missed trainings, and latest measured progress against goals.
+- Keep every strength test and every timed 5K, however long ago. What the athlete can do now is the last test, or a better set since then. That number never expires: only a newer test can lower it.
 - After a pain or "very weak" log, ask the coach for a new plan; if no new plan arrives, deload the next planned strength session on the device.
 - Keep a Calendar screen with what was done and what is planned: a month with the workouts of the chosen day under it, or one list that runs forward from the first training to the end of the plan and opens at today. An icon says what it is, green is done, red is missed, grey is still to come. Every month has its own landscape, with what the month adds up to and the days to the next timed 5K. The weeks after the exact plan are a sketch: probable days, and what the week will hold about.
 - Show the half year in Calendar: what may come of it, 26 weeks of running, push-ups, pull-ups and plank with a from-to range, the easier weeks and tests, and what each part of it is for.
@@ -86,7 +87,7 @@ Important boundaries:
 - CloudKit is configured as a private iCloud option/fallback path for iOS storage, not as a shared backend for Android.
 - The OpenAI API key must only exist in the proxy environment.
 - The mobile app should call the hosted proxy over HTTPS.
-- The Garmin sidecar is never exposed publicly; only the proxy reaches it. The only server-side state in the whole system is the Garmin session tokens on the sidecar's token volume.
+- The Garmin sidecar is never exposed publicly; only the proxy reaches it. Server-side state lives on two persistent volumes: the proxy keeps each athlete's last request, plan, half year and watch-sync state, and the sidecar keeps the Garmin session tokens.
 - The current app does not have account login or multi-device server sync.
 
 ## Android handoff
@@ -105,9 +106,11 @@ For Android, build a native client that mirrors the iOS product contract:
 The most useful iOS source files for the Android builder:
 
 - `FitnessApp/AppModels.swift` - local data model names and fields
-- `FitnessApp/CoachClient.swift` - coach request/response structs and endpoint rules
+- `FitnessApp/CoachClient.swift` - coach request/response structs, and how a plan is asked for and taken in
+- `FitnessApp/LocalCoachClient.swift` - every call to the proxy, and which addresses are allowed
 - `FitnessApp/TrainingPlanStore.swift` - persistence behavior for generated plans
-- `FitnessApp/TrainingEngine.swift` - local scoring, streak, deload, and fallback planning logic
+- `FitnessApp/StrengthLevel.swift` - what the athlete can do now: the last test, and any better set since
+- `FitnessApp/SessionScore.swift` - what a finished or missed session does to the streak, and when the next one has to be lighter
 - `FitnessApp/TodayView.swift` - today's workout and logging flow
 - `FitnessApp/TrainingCalendar.swift` - which sessions and runs belong to which day, week and month, and how heavy a day is
 - `FitnessApp/CalendarView.swift` - the month and the list of what was done and what is planned
@@ -131,19 +134,16 @@ Routes:
 
 - `GET /health` reports `coachMode` and whether the proxy is using a hosted key.
 - `GET /models` returns available text model IDs plus the default model.
-- `POST /generate-week` returns a coordinated running + strength week. Requires a running race goal in the request; the coach context is enriched with Garmin wellness and activities when the sidecar is reachable.
-- `POST /generate-week-plan` is the legacy strength-only route and intentionally skips Garmin enrichment.
+- `POST /plan/trigger` plans when there is a reason to, and answers with the plan: `generatedPlan.combinedWeek` (runs and strength) with a race goal, `generatedPlan.strengthWeek` without one. The coach also sees the last days of Garmin wellness when the sidecar is reachable.
+- `GET /plan/status?userId=...` returns the last plan, so the app can fetch the one made at night.
 - `POST /coach-verdict` returns a short coach read on the athlete's current state.
+- `POST /coach-chat` answers a question of the athlete.
 - `GET /garmin/status` reports sidecar reachability and Garmin login state.
 - `GET /garmin/snapshot?sinceDays=N` returns Garmin status, wellness days, and running activities in one response (default 7 days).
-- `POST /garmin/push-workouts` pushes planned runs to the watch as scheduled structured workouts.
-- `POST /garmin/delete-workouts` deletes previously pushed workouts from Garmin.
+- `POST /garmin/connect` and `POST /garmin/disconnect` manage the athlete's Garmin session.
+- `POST /garmin/sync-plan` makes the watch match the planned runs; `GET /garmin/sync-status` and `POST /garmin/retry-sync` follow it up.
 
-The iOS default generation endpoint is:
-
-```text
-https://lockin.elevenfactor.com/generate-week-plan
-```
+`Proxy/README.md` describes each route.
 
 The client request includes:
 
@@ -156,6 +156,7 @@ The client request includes:
 - equipment
 - target date
 - recent performance logs
+- every strength test and every timed 5K there has been, however long ago, and the best set of each exercise since
 - planned/completed/missed sessions
 - the athlete's time zone (IANA id), used for "today" and "due"
 
@@ -226,7 +227,7 @@ When the proxy is locked with `LOCKIN_APP_TOKEN`, build the app with the same va
 The iOS app should point at the hosted proxy:
 
 ```text
-https://lockin.elevenfactor.com/generate-week-plan
+https://lockin.elevenfactor.com
 ```
 
 ### Coach proxy
@@ -235,7 +236,7 @@ The proxy is a Node/TypeScript app in `Proxy/`.
 
 Server requirements:
 
-- Node.js `22.13.0` or newer. The sync store uses Node's built-in `node:sqlite` module; before Node `22.13.0`, it still requires `--experimental-sqlite`.
+- Node.js `22.13.0` or newer
 - `npm install`
 - `npm start -- --hosted` for a deployment outside Docker
 - `NODE_ENV=production` and `OPENAI_API_KEY` injected into the server environment
@@ -245,7 +246,7 @@ Server requirements:
 Coolify-style setup:
 
 - App/root directory: `Proxy`
-- Runtime: Node `22.13.0` or newer. If Coolify/Nixpacks chooses an older Node 22 patch, set `NIXPACKS_NODE_VERSION=22.13.0` or add `NODE_OPTIONS=--experimental-sqlite`.
+- Runtime: Node `22.13.0` or newer, as in `Proxy/Dockerfile`
 - Install command: `npm install`
 - Start command: use the default `Proxy/Dockerfile` command, or `npm start -- --hosted` for a custom start command
 - Environment variables:
@@ -253,7 +254,6 @@ Coolify-style setup:
   - `PORT=8787` if the host does not inject its own port
   - `LOCKIN_APP_TOKEN` (recommended): requires `X-Lockin-App-Token` on every route except `GET /health`. See the iOS section for the rollout order.
   - `COACH_ALLOWED_MODELS` (optional): comma-separated models the app may ask for; anything else falls back to the default `gpt-6.3-astra`.
-  - `LOCKIN_AUTH_SECRET` when the `/v1` storage API is used. In production, `/v1` refuses to run with the built-in development secret.
   - See `Proxy/README.md` for the full list.
 - Health check: `GET /health`
 - Public domain: `https://lockin.elevenfactor.com`
@@ -316,4 +316,4 @@ Design/              design handoff and reference material, when present locally
 - Keep secrets out of the mobile clients and out of git.
 - Treat the proxy JSON contract as shared mobile infrastructure.
 - Keep iOS-specific persistence details out of the Android architecture unless they map cleanly to Android local storage.
-- If server-side sync is added later, it should be a separate authenticated API. Do not make mobile clients talk directly to a server-side SQLite database.
+- If server-side sync is added later, it should be a separate authenticated API. A first version (`Proxy/src/storage`, never used by the app) was removed on 31 December 2026 and is still in git.

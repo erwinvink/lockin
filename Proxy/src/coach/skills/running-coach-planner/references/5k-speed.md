@@ -10,6 +10,8 @@ For a race of 10 km or shorter (`season.speedGoal`).
 - **Estimated or old time:** set targets from `easyReference` and describe the effort in `notes` (threshold: short phrases only; 5K effort: hard, with two more repetitions possible).
 - **When recent runs are clearly faster than the current time,** trust the runs.
 
+`timed5Ks` lists every timed 5K so far, the oldest first. It shows what each block brought; paces come from the current time, also when an older one was faster.
+
 ## The 12-week block
 
 While the race is more than 16 weeks away, `season.speedBlock` says where the athlete is. Each block starts from a higher level than the last.

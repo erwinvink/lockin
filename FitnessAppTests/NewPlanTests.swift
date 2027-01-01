@@ -47,7 +47,7 @@ final class NewPlanTests: XCTestCase {
         modelContext.insert(RunLog(sessionId: doneToday.id, completedAt: day(0), distanceKm: 8, movingSeconds: 2_800))
         modelContext.insert(GarminDailySnapshot(date: calendar.startOfDay(for: now), sleepScore: 80))
         modelContext.insert(CoachChatMessage(role: .user, text: "How is my week?"))
-        let plan = CoachPlan(weekStart: calendar.startOfDay(for: now), summary: "Old plan", source: .ai, validationStatus: .accepted)
+        let plan = CoachPlan(weekStart: calendar.startOfDay(for: now), summary: "Old plan", source: .ai)
         modelContext.insert(plan)
         modelContext.insert(CoachDecision(planId: plan.id, rationale: "Old plan", safetyFlags: []))
         modelContext.insert(CoachVerdict(sourceLogId: log.id, headline: "Back on track", summary: "", latestChange: "", recommendation: "", shouldUpdatePlan: false, contextState: "building", safetyFlags: []))
@@ -121,7 +121,7 @@ final class NewPlanTests: XCTestCase {
         let goals = try modelContext.fetch(FetchDescriptor<RaceGoal>())
         XCTAssertEqual(goals.map(\.id), [raceGoal.id])
         XCTAssertEqual(raceGoal.name, "Lavaredo 80K")
-        XCTAssertEqual(raceGoal.raceDate, day(140))
+        XCTAssertEqual(raceGoal.day(), calendar.startOfDay(for: day(140)))
         XCTAssertEqual(raceGoal.distanceKm, 80)
         XCTAssertEqual(raceGoal.elevationGainM, 4_600)
         XCTAssertEqual(raceGoal.baselineWeeklyKm, 35)
@@ -164,7 +164,7 @@ final class NewPlanTests: XCTestCase {
 
         let goal = try XCTUnwrap(try modelContext.fetch(FetchDescriptor<RaceGoal>()).first)
         XCTAssertEqual(goal.name, "Zugspitz Trail")
-        XCTAssertEqual(goal.raceDate, day(70))
+        XCTAssertEqual(goal.day(), calendar.startOfDay(for: day(70)))
         XCTAssertEqual(goal.distanceKm, 5, "A new race starts as the 5K goal")
         XCTAssertEqual(goal.goalSeconds, 1_050)
         XCTAssertEqual(profile.runningDays, [.tuesday, .thursday, .saturday])
@@ -181,67 +181,6 @@ final class NewPlanTests: XCTestCase {
         profile.planBlockStartedAt = now
         XCTAssertEqual(profile.planBlockStartedAtRaw, now)
         XCTAssertEqual(profile.planBlockStartedAt, now)
-    }
-
-    func testCurrentNumbersAreTheBaselineRaisedByTheBestSetSinceTheBlockStart() {
-        // The block started when the profile was made, 30 days ago.
-        let profile = profileFixture()
-        let logs = [
-            // The best counts, not the latest.
-            logFixture(day: -3, pullUps: 7, pushUps: 12, plankSeconds: 0, logged: (true, true, false)),
-            logFixture(day: -10, pullUps: 9, pushUps: 0, plankSeconds: 0, logged: (true, false, false)),
-            // Older than four weeks but in the block: it still counts.
-            logFixture(day: -29, pullUps: 0, pushUps: 31, plankSeconds: 0, logged: (false, true, false))
-        ]
-
-        let numbers = currentStrengthNumbers(profile: profile, logs: logs, now: now)
-
-        // Nothing logged for the plank: the baseline.
-        XCTAssertEqual(numbers, StrengthNumbers(pullUps: 9, pushUps: 31, plankSeconds: 60))
-    }
-
-    /// A working set is only the reps the plan asked for, so a taper or an
-    /// easy week logs less than the athlete can do. That never lowers him.
-    func testEasySessionsBelowTheBaselineNeverLowerTheCurrentNumbers() {
-        let profile = profileFixture()
-        profile.baselinePushUps = 40
-        let logs = [
-            logFixture(day: -2, pullUps: 3, pushUps: 12, plankSeconds: 30, logged: (true, true, true)),
-            logFixture(day: -5, pullUps: 4, pushUps: 9, plankSeconds: 40, logged: (true, true, true))
-        ]
-
-        let numbers = currentStrengthNumbers(profile: profile, logs: logs, now: now)
-
-        XCTAssertEqual(numbers, StrengthNumbers(pullUps: 5, pushUps: 40, plankSeconds: 60))
-    }
-
-    /// A new plan with a lower retest: the retest is the new baseline, and
-    /// the higher sets logged before it no longer count.
-    func testCurrentNumbersIgnoreLogsFromBeforeThePlanBlockStart() {
-        let profile = profileFixture(createdAt: day(-60))
-        profile.planBlockStartedAt = day(-10)
-        let logs = [
-            logFixture(day: -12, pullUps: 12, pushUps: 45, plankSeconds: 120, logged: (true, true, true)),
-            logFixture(day: -4, pullUps: 6, pushUps: 18, plankSeconds: 0, logged: (true, true, false))
-        ]
-
-        let numbers = currentStrengthNumbers(profile: profile, logs: logs, now: now)
-
-        XCTAssertEqual(numbers, StrengthNumbers(pullUps: 6, pushUps: 20, plankSeconds: 60))
-    }
-
-    /// A block that started long ago counts three months of logs, the same
-    /// logs the coach gets.
-    func testCurrentNumbersCountOnlyTheLastThreeMonthsOfLogs() {
-        let profile = profileFixture(createdAt: day(-200))
-        let logs = [
-            logFixture(day: -100, pullUps: 12, pushUps: 45, plankSeconds: 120, logged: (true, true, true)),
-            logFixture(day: -80, pullUps: 7, pushUps: 0, plankSeconds: 0, logged: (true, false, false))
-        ]
-
-        let numbers = currentStrengthNumbers(profile: profile, logs: logs, now: now)
-
-        XCTAssertEqual(numbers, StrengthNumbers(pullUps: 7, pushUps: 20, plankSeconds: 60))
     }
 
     func testPlanInputsPrefillFromProfileAndRaceGoal() {
@@ -480,6 +419,72 @@ final class NewPlanTests: XCTestCase {
         XCTAssertEqual(goal.currentSeconds, 3_127, accuracy: 2)
     }
 
+    /// The race goal only has the latest time, and the runs the coach gets go back ten weeks.
+    func testEveryTimedFiveKStaysWithItsRunAndGoesToTheCoach() throws {
+        let container = try ModelContainerFactory.make(inMemory: true)
+        let modelContext = container.mainContext
+        let goal = RaceGoal(name: "5K", raceDate: day(300), distanceKm: 5, goalSeconds: 1_050, currentSeconds: 1_725, createdAt: day(-200))
+        modelContext.insert(goal)
+        func timed5Ks() throws -> [CoachTimedFiveK]? {
+            makeCoachRequest(
+                profile: profileFixture(), modelID: "gpt-5-mini", logs: [], sessions: [], raceGoal: goal,
+                runLogs: try modelContext.fetch(FetchDescriptor<RunLog>())
+            ).running?.raceGoal.timed5Ks
+        }
+        XCTAssertNil(try timed5Ks(), "Nothing timed yet")
+
+        let test = insertSession("5K test", day: 0, status: .planned, discipline: .running, in: modelContext)
+        try recordManualRun(
+            RunLogEntry(distanceKm: 8, movingSeconds: 3_000, rpe: 9, howFelt: 3, notes: "", testSeconds: 1_600),
+            for: test, in: modelContext, now: now
+        )
+        // One of long ago that gets its time today. The goal keeps the latest.
+        let older = insertSession("5K test", day: -120, status: .completed, discipline: .running, in: modelContext)
+        let olderRun = RunLog(sessionId: older.id, completedAt: day(-120), distanceKm: 8, movingSeconds: 3_100)
+        modelContext.insert(olderRun)
+        try rateRun(olderRun, rpe: 9, howFelt: 3, testSeconds: 1_700, session: older, in: modelContext)
+        XCTAssertEqual(goal.currentSeconds, 1_600)
+        XCTAssertEqual(try timed5Ks(), [CoachTimedFiveK(date: day(-120), seconds: 1_700), CoachTimedFiveK(date: now, seconds: 1_600)])
+
+        // Another rating is no new time.
+        try rateRun(olderRun, rpe: 8, howFelt: 4, session: older, in: modelContext)
+        XCTAssertEqual(try timed5Ks()?.count, 2)
+        // Of no use for a race that is not about speed.
+        goal.distanceKm = 50
+        XCTAssertNil(try timed5Ks())
+    }
+
+    /// Until this version the time was on the race goal only, where the next test takes its place.
+    func testATimedFiveKFromBeforeGetsItsTimeWhenTheAppOpens() throws {
+        let container = try ModelContainerFactory.make(inMemory: true)
+        let modelContext = container.mainContext
+        let goal = RaceGoal(name: "5K", raceDate: day(300), distanceKm: 5, goalSeconds: 1_050, currentSeconds: 1_600, createdAt: day(-30))
+        modelContext.insert(goal)
+        func run(_ title: String, at date: Date) -> RunLog {
+            let session = insertSession(title, day: -3, status: .completed, discipline: .running, in: modelContext)
+            let run = RunLog(sessionId: session.id, completedAt: date, distanceKm: 8, movingSeconds: 3_000)
+            modelContext.insert(run)
+            return run
+        }
+        let easy = run("Easy run", at: day(-3))
+        // Logged by hand first: the watch gave the run another time that day.
+        let test = run("5K test", at: day(-3).addingTimeInterval(1_800))
+
+        keepFiveKTime(in: modelContext)
+        XCTAssertEqual(test.testSeconds, 0, "An estimate belongs to no run")
+        goal.currentMeasuredAt = day(-3)
+        keepFiveKTime(in: modelContext)
+        XCTAssertEqual([easy.testSeconds, test.testSeconds], [0, 1_600])
+        XCTAssertFalse(modelContext.hasChanges)
+
+        // A goal over 10 km has the equivalent time.
+        test.testSeconds = 0
+        goal.distanceKm = 10
+        goal.currentSeconds = 3_127
+        keepFiveKTime(in: modelContext)
+        XCTAssertEqual(test.testSeconds, 1_500, accuracy: 1)
+    }
+
     // MARK: Fixtures
 
     private func day(_ offset: Int) -> Date {
@@ -537,23 +542,6 @@ final class NewPlanTests: XCTestCase {
             intensity: "Moderate"
         ))
         return session
-    }
-
-    private func logFixture(day offset: Int, pullUps: Int, pushUps: Int, plankSeconds: Int, logged: (Bool, Bool, Bool)) -> PerformanceLog {
-        PerformanceLog(
-            sessionId: UUID(),
-            completedAt: day(offset),
-            pullUps: pullUps,
-            pushUps: pushUps,
-            plankSeconds: plankSeconds,
-            loggedPullUps: logged.0,
-            loggedPushUps: logged.1,
-            loggedPlankSeconds: logged.2,
-            rpe: 7,
-            painLevel: 0,
-            fatigueLevel: 5,
-            notes: ""
-        )
     }
 }
 

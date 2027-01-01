@@ -35,36 +35,6 @@ struct EffortPill: View {
     }
 }
 
-// MARK: - Session rows
-
-struct WorkoutStatusIcon: View {
-    var status: SessionStatus
-
-    private var waypoint: WaypointState {
-        switch status {
-        case .planned: .planned
-        case .completed, .deload, .partial: .done
-        case .missed: .missed
-        }
-    }
-
-    private var accessibilityLabel: String {
-        switch status {
-        case .planned: "Open"
-        case .completed: "Done"
-        case .partial: "Partial"
-        case .missed: "Missed"
-        case .deload: "Deloaded"
-        }
-    }
-
-    var body: some View {
-        WaypointMarker(state: waypoint, size: 22)
-            .accessibilityElement()
-            .accessibilityLabel(accessibilityLabel)
-    }
-}
-
 // MARK: - Rows and fields
 
 struct InfoLine: View {

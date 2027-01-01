@@ -55,7 +55,10 @@ struct CalendarView: View {
         CalendarScreen(
             words: words,
             results: profile.flatMap { profile in
-                season.map { ExpectedResult.all($0.outline.expectations, profile: profile, race: raceGoals.first, logs: logs) }
+                season.map {
+                    let now = StrengthLevel(profile: profile, logs: logs, sessions: sessions, prescriptions: prescriptions).now
+                    return ExpectedResult.all($0.outline.expectations, profile: profile, now: now, race: raceGoals.first)
+                }
             } ?? [],
             tabTaps: tabTaps,
             onOpen: { openEntry = $0 }
@@ -1256,8 +1259,7 @@ struct CalendarWords {
     /// As it was when the session was logged, or else as it is in the plan.
     private func plannedRPE(of entry: CalendarEntry) -> Int? {
         if let log = entry.strengthLog, log.hasPlannedRPESnapshot { return log.plannedRPE }
-        guard let session = entry.session else { return nil }
-        return session.plannedEffortTargetRPE > 0 ? session.plannedEffortTargetRPE : session.plannedEffortLabel?.defaultTargetRPE
+        return entry.session?.plannedRPE
     }
 
     private func ranText(_ entry: CalendarEntry) -> String {
@@ -1300,14 +1302,6 @@ struct WorkoutDetailsSheet: View {
             : estimatedWorkoutDurationMinutes(for: session, prescriptions: prescriptions)
     }
 
-    private var summaryText: String {
-        var summary = session.summary
-        if summary.hasPrefix("AI: ") {
-            summary = String(summary.dropFirst(4))
-        }
-        return summary.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -1326,8 +1320,8 @@ struct WorkoutDetailsSheet: View {
                         LoggedStrength(log: log)
                     }
 
-                    if !summaryText.isEmpty {
-                        Text(summaryText)
+                    if !session.purpose.isEmpty {
+                        Text(session.purpose)
                             .font(.trail(17, .regular, relativeTo: .body))
                             .foregroundStyle(AppTheme.text)
                             .lineSpacing(2)

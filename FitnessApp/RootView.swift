@@ -156,19 +156,22 @@ func seedSpeedGoalPreview(
     try modelContext.save()
 }
 
-/// Before the two weeks: eighteen more of running and strength, with a missed
-/// session now and then, a week off, and some runs outside the plan.
+/// Before the two weeks: eighteen more of the same plan, running and strength,
+/// with a test every six weeks, a missed session now and then but never a test,
+/// a week off, and some runs outside the plan.
 func seedMonthsOfTraining(in modelContext: ModelContext, now: Date = Date(), calendar: Calendar = .current) throws {
     func strength(_ focus: SessionFocus, _ title: String, on day: Date, week: Int, status: SessionStatus) {
+        let isTest = week % 6 == 0
         let session = insertPreviewSession(
             date: day, title: title, weekIndex: 0, focus: focus, status: status, scoreImpact: 0,
-            summary: "AI: Strict work from the generated week.", pullTarget: 5, pushTarget: 18, plankTarget: 60, plannedRPE: 7, in: modelContext
+            summary: "AI: Strict work from the generated week.", pullTarget: 5, pushTarget: 18, plankTarget: 60, plannedRPE: isTest ? 10 : 7, in: modelContext
         )
         guard status == .completed else { return }
         modelContext.insert(PerformanceLog(
-            sessionId: session.id, completedAt: day, pullUps: 12 - week / 3, pushUps: 40 - week, plankSeconds: 150 - week * 4,
+            sessionId: session.id, completedAt: day,
+            pullUps: 12 - week / 3 + (isTest ? 3 : 0), pushUps: 40 - week + (isTest ? 8 : 0), plankSeconds: 150 - week * 4 + (isTest ? 30 : 0),
             loggedPullUps: focus == .pull, loggedPushUps: focus == .push, loggedPlankSeconds: focus == .core,
-            rpe: 6 + week % 3, plannedRPE: 7, painLevel: 0, fatigueLevel: 5, notes: ""
+            rpe: isTest ? 10 : 6 + week % 3, plannedRPE: isTest ? 10 : 7, painLevel: 0, fatigueLevel: 5, notes: ""
         ))
     }
     func run(_ kind: RunKind?, _ title: String, km: Double, pace: Int, on day: Date, status: SessionStatus = .completed) {
@@ -197,7 +200,7 @@ func seedMonthsOfTraining(in modelContext: ModelContext, now: Date = Date(), cal
     for offset in -140 ... -15 where !(63..<70).contains(-offset) {
         guard let day = calendar.date(byAdding: .day, value: offset, to: calendar.startOfDay(for: now)) else { continue }
         let week = -offset / 7
-        let status: SessionStatus = offset % 11 == 0 ? .missed : .completed
+        let status: SessionStatus = offset % 11 == 0 && week % 6 != 0 ? .missed : .completed
         switch calendar.component(.weekday, from: day) {
         case 1 where week % 3 == 0: run(nil, "", km: 5.2, pace: 400, on: day)
         case 2: strength(.pull, "Pull strength", on: day, week: week, status: status)
@@ -210,6 +213,11 @@ func seedMonthsOfTraining(in modelContext: ModelContext, now: Date = Date(), cal
         default: break
         }
     }
+    try modelContext.fetch(FetchDescriptor<UserProfile>()).first?.planBlockStartedAt = calendar.date(byAdding: .day, value: -140, to: now) ?? now
+    let firstTimed5K = calendar.date(byAdding: .day, value: -80, to: now) ?? now
+    let timed = RunLog(sessionId: RunLog.unattachedSessionId, completedAt: firstTimed5K, distanceKm: 8, movingSeconds: 3_010, garminActivityId: "preview-timed-5k")
+    timed.testSeconds = 1_790
+    modelContext.insert(timed)
     // The plan reaches six days ahead, on most days into next week.
     if let day = calendar.date(byAdding: .day, value: 6, to: calendar.startOfDay(for: now)) {
         run(.easy, "Easy Run", km: 8, pace: 395, on: day, status: .planned)
@@ -224,11 +232,7 @@ func seedHalfYear(in modelContext: ModelContext, now: Date = Date(), calendar: C
     guard let profile = try modelContext.fetch(FetchDescriptor<UserProfile>()).first,
           let goal = try modelContext.fetch(FetchDescriptor<RaceGoal>()).first else { return }
     let monday = calendar.monday(of: now)
-    func text(_ date: Date) -> String {
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
-    }
-    func day(_ offset: Int) -> String { text(calendar.date(byAdding: .day, value: offset, to: monday) ?? monday) }
+    func day(_ offset: Int) -> String { calendar.text(of: calendar.date(byAdding: .day, value: offset, to: monday) ?? monday) }
     func about(_ most: Double, _ share: Double, step: Double) -> SeasonOutline.Amount {
         .init(low: (most * share * 0.84 / step).rounded() * step, high: (most * share / step).rounded() * step)
     }
@@ -286,8 +290,8 @@ func seedHalfYear(in modelContext: ModelContext, now: Date = Date(), calendar: C
     }
     var first = 0
     let outline = SeasonOutline(
-        writtenOn: text(now),
-        basis: .init(race: .init(day: text(goal.raceDate), distanceKm: goal.distanceKm)),
+        writtenOn: calendar.text(of: now),
+        basis: .init(race: .init(day: goal.chosenDay, distanceKm: goal.distanceKm)),
         summary: "Distance comes first, then a longer hard pace, then speed. You go through these three twice, with more distance the second time. Pull-ups and push-ups take turns beside it.",
         whatChanged: "",
         later: "The second half of the year goes the same way from a higher level, with more running at 5K pace.",
@@ -362,13 +366,13 @@ func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(
         (-2, "Push + Core", .push, 8, 28, 95, 6, 8, 0, 6, "Good session, little tired after work.")
     ]
 
-    let missedSession = insertPreviewSession(
+    _ = insertPreviewSession(
         date: day(-9),
         title: "Mixed Session",
         weekIndex: 1,
         focus: .mixed,
         status: .missed,
-        scoreImpact: TrainingEngine.missedSessionConsistencyDelta,
+        scoreImpact: ScoreOutcome.missed.consistencyDelta,
         summary: "AI: Missed because the day got away. Counted as a missed training, not extra volume.",
         pullTarget: 5,
         pushTarget: 18,
@@ -377,7 +381,6 @@ func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(
     )
 
     var latestLogID: UUID?
-    var latestLog: PerformanceLog?
     for (index, seed) in completedSeed.enumerated() {
         let status: SessionStatus = seed.pain >= 4 || seed.fatigue >= 9 ? .deload : .completed
         let session = insertPreviewSession(
@@ -410,26 +413,13 @@ func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(
         )
         modelContext.insert(log)
         latestLogID = log.id
-        latestLog = log
 
-        let outcome = TrainingEngine().score(
-            log: SessionLogInput(
-                completed: true,
-                pullUps: seed.pullUps,
-                pushUps: seed.pushUps,
-                plankSeconds: seed.plank,
-                rpe: seed.rpe,
-                painLevel: seed.pain,
-                fatigueLevel: seed.fatigue
-            ),
-            plannedSession: nil
-        )
+        let outcome = ScoreOutcome.finished(rpe: seed.rpe, painLevel: seed.pain, fatigueLevel: seed.fatigue)
         session.scoreImpact = outcome.consistencyDelta
         applyScoreOutcome(outcome, to: rank)
 
         if index == 2 {
-            applyScoreOutcome(missedSessionOutcome(profile: profile, latestLog: latestLog), to: rank)
-            missedSession.scoreImpact = TrainingEngine.missedSessionConsistencyDelta
+            applyScoreOutcome(.missed, to: rank)
         }
     }
 
@@ -608,7 +598,6 @@ func seedTwoWeekActivityPreview(in modelContext: ModelContext, now: Date = Date(
         weekStart: rollingPlanStart(date: now, calendar: calendar),
         summary: "Two-week preview: streak recovered after one miss, with the next AI sessions still open.",
         source: .ai,
-        validationStatus: .accepted,
         generatedAt: day(-1, hour: 20)
     )
     modelContext.insert(plan)

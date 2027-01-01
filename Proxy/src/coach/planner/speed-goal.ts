@@ -1,5 +1,5 @@
 import { validTimeZone } from "../local-time";
-import { PLANNED_OFFSETS, planWeekOf, trainingWeekAt } from "./training-weeks";
+import { dayOfInstant, PLANNED_OFFSETS, planWeekOf, trainingWeekAt } from "./training-weeks";
 import type { CoachRequest, PlannedSession, RunningRequest, SpeedBlock, SpeedFocus, TimeGoal } from "./types";
 
 /**
@@ -177,18 +177,23 @@ export function daysSinceTest(sessions: PlannedSession[], weekStart: string): nu
 }
 
 /** The time goal in paces; undefined without a goal time. Unreadable client values count as absent. */
-export function timeGoalOf(race: RunningRequest["raceGoal"], weekStart: string): TimeGoal | undefined {
+export function timeGoalOf(race: RunningRequest["raceGoal"], weekStart: string, timeZone?: string): TimeGoal | undefined {
   const goal = positive(race.goalSeconds);
   const distance = positive(race.distanceKm);
   if (goal === null || distance === null) return undefined;
   const current = positive(race.currentSeconds);
+  const timed5Ks = (race.timed5Ks ?? [])
+    .filter((run) => positive(run.seconds) !== null && Number.isFinite(Date.parse(run.date)))
+    .sort((a, b) => Date.parse(a.date) - Date.parse(b.date))
+    .map((run) => ({ day: dayOfInstant(run.date, timeZone)!, time: clock(run.seconds) }));
   return {
     goalTime: clock(goal),
     goalPacePerKm: clock(goal / distance),
     currentTime: current === null ? null : clock(current),
     currentPacePerKm: current === null ? null : clock(current / distance),
     currentIsMeasured: isMeasured(race, weekStart),
-    secondsToGain: current === null ? null : Math.max(0, Math.round(current - goal))
+    secondsToGain: current === null ? null : Math.max(0, Math.round(current - goal)),
+    ...(timed5Ks.length > 0 ? { timed5Ks } : {})
   };
 }
 
