@@ -1,12 +1,12 @@
 import { hasPullUpBar } from "./assessment";
 import { GOAL_METRICS, type GoalMetric } from "./goal-metrics";
 import { RECOVERY_CYCLE } from "./periodization";
-import { weeklyCapFrom } from "./running-guardrails";
+import { easyRunsIn, weeklyCapFrom } from "./running-guardrails";
 import { RUNNING_LIMITS } from "./running-limits";
 import { phaseForDaysToRace, TAPER_LIMITS } from "./running-phase-limits";
 import { postRaceDaysFor } from "./season";
 import { seasonBlocks, type SeasonFocus, type SeasonFrameWeek } from "./season-frame";
-import { easierHardRuns, fitHardRuns, hardKm, hardRunText, isReadableHardRun, type HardRun } from "./season-hard-runs";
+import { easierHardRuns, fitHardRuns, hardKm, hardRunKm, hardRunText, isReadableHardRun, type HardRun } from "./season-hard-runs";
 import { leastStrengthWeek, longRunShare, strengthSessionsPerWeek, type SeasonHistoryWeek, type SeasonStart } from "./season-start";
 import { sessionBudget } from "./session-budget";
 import { TEST_KM, TEST_MIN_KM } from "./speed-goal";
@@ -77,6 +77,8 @@ export type SeasonBlockAnswer = {
 };
 
 export type SeasonRange = { low: number; high: number };
+/** "18" or "18 to 20". */
+export const rangeText = ({ low, high }: SeasonRange): string => (low === high ? String(low) : `${low} to ${high}`);
 
 export type SeasonOutlineWeek = SeasonFrameWeek & {
   /** Beside a race. */
@@ -271,13 +273,14 @@ export function drawSeason(input: {
       const at = (track: SeasonTrack) => climb(before[track], top[track], rise, loading);
       const row = weeks.length + 1;
       const keptRunning = keptWeek(week, "running");
-      if (keptRunning?.runs !== undefined) runs = keptRunning.runs;
+      if (keptRunning?.runs !== undefined && week.kind === "loading") runs = keptRunning.runs;
       const running = line.next(week, row, { km: at("weekKm"), longest: at("longestRunKm"), runs }, keptRunning);
       const hardRuns = keptRunning ? keptRunning.hardRuns : hardRunsOf(week, answer, lastHardRuns, { weekKm: middle(running.km), runsPerWeek: runs, pace: workPace }, note);
       if (hardRuns && setsHardRuns(week)) lastHardRuns = hardRuns;
       const strength = strengthWeek(week, row, (metric) => (week.kind === "loading" ? at(metric) : top[metric]), limits);
       for (const metric of GOAL_METRICS) strength[metric] = (keptWeek(week, metric) ?? strength)[metric];
-      weeks.push({ ...week, ...running, ...(hardRuns ? { runs, hardRuns, hardKm: keptRunning?.hardKm ?? hardKm(hardRuns, workPace) } : {}), ...strength });
+      const size = hardRuns && { runs: keptRunning?.runs ?? (week.kind === "easier" ? Math.min(runs, runsHeld(running, hardRuns, workPace)) : runs), hardRuns, hardKm: keptRunning?.hardKm ?? hardKm(hardRuns, workPace) };
+      weeks.push({ ...week, ...running, ...size, ...strength });
       if (week.kind === "loading") rise += 1;
     }
     if (isKept("running")) before = top;
@@ -319,6 +322,12 @@ function hardRunsOf(
   const text = (runs: HardRun[]) => runs.map(hardRunText).join(" and ") || "none";
   if (text(fitting) !== text(wanted)) note(`hard runs in the week of ${week.monday}: ${text(wanted)} became ${text(fitting)}.`);
   return fitting;
+}
+
+/** How many runs fit in the distance of an easier week: its longest run or the timed 5K, its hard run, and easy ones of the shortest length. */
+function runsHeld({ km, longestRunKm }: Pick<SeasonOutlineWeek, "km" | "longestRunKm">, hardRuns: HardRun[], pace: number): number {
+  const keyKm = hardRuns.reduce((sum, run) => sum + hardRunKm(run, pace), longestRunKm ?? TEST_KM);
+  return 1 + hardRuns.length + easyRunsIn((km?.high ?? 0) - keyKm);
 }
 
 const middle = (range: SeasonRange | null) => (range ? (range.low + range.high) / 2 : 0);

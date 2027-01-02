@@ -1,5 +1,7 @@
 import { round1 } from "./numbers";
+import { RUN_STEP_LIMITS } from "./run-steps";
 import { maxHardRunsFor } from "./running-guardrails";
+import { RUNNING_LIMITS } from "./running-limits";
 import { isSpeedGoal } from "./speed-goal";
 import type { CoachRequest } from "./types";
 
@@ -24,6 +26,8 @@ export const HARD_RUN_LIMITS = {
   easierShare: 0.5,
   /** Timed work counts at the athlete's race pace; without one of 10 km or shorter, at this one. */
   ordinaryPaceSecPerKm: 330,
+  /** An ordinary jog between two repetitions, for the length of the whole run. */
+  jogMeters: 200,
   /** One block gets shorter in steps of this. */
   blockStep: { meters: 500, seconds: 60 }
 } as const;
@@ -60,6 +64,12 @@ const metersTogether = (runs: HardRun[], pace: number) => runs.reduce((sum, run)
 /** The repetitions together, without the easy running around them. */
 export function hardKm(runs: HardRun[], pace: number): number {
   return round1(metersTogether(runs, pace) / 1000);
+}
+
+/** The shortest run that holds it: its repetitions, a jog between them, and the least easy running around them. No run is shorter than an easy one. */
+export function hardRunKm(run: HardRun, pace: number): number {
+  const { firstEasyMeters, lastEasyMeters } = RUN_STEP_LIMITS;
+  return Math.max(RUNNING_LIMITS.easyRunMinimumKm, (metersTogether([run], pace) + (run.repeats - 1) * HARD_RUN_LIMITS.jogMeters + firstEasyMeters + lastEasyMeters) / 1000);
 }
 
 /**

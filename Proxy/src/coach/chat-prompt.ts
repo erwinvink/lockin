@@ -356,8 +356,13 @@ function strengthLogSummary(log: TrainingLog, session: PlannedSession | undefine
     pain: log.painLevel,
     fatigue: log.fatigueLevel,
     felt: log.howYouFelt ? humanize(log.howYouFelt) : null,
-    notes: log.notes?.trim() ? truncateText(log.notes.trim().replace(/\s+/g, " "), LOG_NOTE_MAX_LENGTH) : null
+    notes: ownWords(log.notes)
   });
+}
+
+/** What the athlete wrote with a session, on one line. */
+function ownWords(notes: string | undefined): string | null {
+  return notes?.trim() ? truncateText(notes.trim().replace(/\s+/g, " "), LOG_NOTE_MAX_LENGTH) : null;
 }
 
 function sessionSummary(session: PlannedSession, timeZone: string): Record<string, unknown> {
@@ -421,6 +426,7 @@ function runSummary(run: RunSummary, timeZone: string): Record<string, unknown> 
     averageHr: run.averageHr ?? null,
     rpe: run.rpe ?? null,
     feel: run.feelScore ? feelLabel(run.feelScore) : null,
+    notes: ownWords(run.notes),
     repetitions: run.repetitions ? repetitionsSummary(run.repetitions) : null
   });
 }

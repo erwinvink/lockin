@@ -105,7 +105,8 @@ function staysOf(weeks: SeasonFrameWeek[], previous: SeasonOutline | null, kept:
   const last = weeks.at(-1)?.monday;
   const amounts = previous?.blocks.find((block) => block.to === last)?.amounts;
   if (!amounts) return {};
-  const runs = previous?.weeks.find((week) => week.monday === last)?.runs;
+  const building = weeks.filter((week) => week.kind === "loading").at(-1)?.monday;
+  const runs = previous?.weeks.find((week) => week.monday === building)?.runs;
   return {
     ...(kept.has("running") ? { biggestWeekKm: amounts.weekKm, longestRunKm: amounts.longestRunKm, ...(runs !== undefined ? { runsPerWeek: runs } : {}) } : {}),
     ...Object.fromEntries(GOAL_METRICS.filter((metric) => kept.has(metric)).map((metric) => [metric, amounts[metric]]))

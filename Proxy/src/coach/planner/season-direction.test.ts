@@ -44,7 +44,7 @@ test("the running coach reads what each calendar week is for, about how much it 
   });
 });
 
-test("the running coach reads how long the runs on tonight's days are, so that they add up to the week", () => {
+test("the running coach reads how many runs belong on tonight's days and how long they are, so that they add up to the week", () => {
   const lengths = (today: DayKey, weeksKm: Record<DayKey, number> = weeks) => {
     const request = withPastPlan(diaryRequest(today, weeksKm));
     const context = seasonContext(request);
@@ -52,10 +52,10 @@ test("the running coach reads how long the runs on tonight's days are, so that t
     return seasonDirection(outline, request, context, "running", asks)!.weeks.map((week) => week.runsOnTheseDays);
   };
   // 5.4 km was planned for Tuesday: with these the week holds 16 to 18 km.
-  assert.deepEqual(lengths("2026-12-30"), [{ longRunKm: 7, otherRunsAverageKm: "4 to 5.5" }, { otherRunsAverageKm: "5 to 6" }]);
-  assert.deepEqual(lengths("2027-01-01"), [{ longRunKm: 7 }, { otherRunsAverageKm: "5 to 6" }], "Friday: only the long run is left of this week");
-  // After two weeks without running the limits of tonight hold less than the half year: the runs are as long as fits.
-  assert.deepEqual(lengths("2027-01-06", { ...weeks, "2026-12-21": 0, "2026-12-28": 0, "2027-01-04": 0 })[0], { longRunKm: 5.5, otherRunsAverageKm: "4" });
+  assert.deepEqual(lengths("2026-12-30"), [{ runs: 2, longRunKm: 7, otherRunsAverageKm: "4 to 5.5" }, { runs: 1, otherRunsAverageKm: "5 to 6" }]);
+  assert.deepEqual(lengths("2027-01-01"), [{ runs: 1, longRunKm: 7 }, { runs: 2, otherRunsAverageKm: "5 to 6" }], "Friday: only the long run is left of this week");
+  // After two weeks without running the seven days hold 10.2 km, and the rules want a third run on Tuesday in the week of the timed 5K: these are as long as fits beside it.
+  assert.deepEqual(lengths("2027-01-06", { ...weeks, "2026-12-21": 0, "2026-12-28": 0, "2027-01-04": 0 })[0], { runs: 2, longRunKm: 3.5, otherRunsAverageKm: "3" });
   assert.ok(on("2026-12-30", "running")!.weeks.every((week) => week.runsOnTheseDays === undefined), "nothing to ask, nothing to say");
 });
 

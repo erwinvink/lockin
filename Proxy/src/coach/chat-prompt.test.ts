@@ -47,6 +47,12 @@ test("the chat sees how fast each repetition was, next to what was planned", () 
   assert.equal("repetitions" in payload.running.recentRuns[1], false);
 });
 
+test("the chat reads what the athlete wrote with a run", () => {
+  const withNote = context();
+  withNote.running!.recentRuns.push({ completedAt: "2026-06-27T07:00:00Z", distanceKm: 5, movingSeconds: 1900, elevationGainM: 5, notes: "Left calf hurt from km 3." });
+  assert.ok(payloadText({ context: withNote }).includes('"notes":"Left calf hurt from km 3."'));
+});
+
 test("the chat knows how every strength test went", () => {
   const withTests = context();
   withTests.history.strengthTests = { pushUps: [{ day: "2026-04-14", result: 26 }, { day: "2026-05-26", result: 28 }] };

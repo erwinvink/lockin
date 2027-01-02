@@ -481,6 +481,8 @@ struct CoachRunSummary: Codable, Equatable {
     var averageHr: Int?
     var rpe: Int?
     var feelScore: Int? = nil   // 1 very weak ... 5 very strong; nil when nobody rated it
+    /// What the athlete wrote with the run, in their own words; nil when they wrote nothing.
+    var notes: String? = nil
     /// The planned session's run kind when the run completed one, else a
     /// conservative inference (easy / tempo / long), else nil.
     var kind: String?
@@ -1250,6 +1252,7 @@ func makeCoachRequest(
                 .map {
                     let planned = plannedRuns[$0.sessionId]
                     let hasRepetitions = !repetitionLaps($0.laps, plannedKind: planned?.runKind).isEmpty
+                    let notes = $0.notes.trimmingCharacters(in: .whitespacesAndNewlines)
                     return CoachRunSummary(
                         completedAt: $0.completedAt,
                         distanceKm: $0.distanceKm,
@@ -1259,6 +1262,7 @@ func makeCoachRequest(
                         averageHr: $0.averageHr > 0 ? $0.averageHr : nil,
                         rpe: $0.rpe > 0 ? $0.rpe : nil,
                         feelScore: $0.ratedFeel,
+                        notes: notes.isEmpty ? nil : notes,
                         kind: coachRunKind(for: $0, plannedKindsBySessionId: plannedRunKinds, peers: recentRunLogs),
                         laps: hasRepetitions ? $0.laps : nil,
                         plannedTarget: hasRepetitions ? planned.flatMap(coachRunTarget(of:)) : nil

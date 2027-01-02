@@ -51,6 +51,7 @@ export function seasonRequest(overrides: Partial<CoachRequest> = {}, running: Pa
   };
   const today = overrides.weekStart ? addDays(overrides.weekStart.slice(0, 10), overrides.weekStart.includes("T00") ? 0 : 1) : TODAY;
   const runningDays = running.runningDays ?? ["tuesday", "thursday", "saturday"];
+  const longRunDay = "longRunDay" in running ? running.longRunDay : "saturday";
   const trainingDays = overrides.trainingDays ?? ["monday", "wednesday", "friday"];
   return {
     userId: "synthetic",
@@ -74,8 +75,8 @@ export function seasonRequest(overrides: Partial<CoachRequest> = {}, running: Pa
       longestRecentRunKm: 7,
       runningDays,
       runningDayOffsets: offsets(runningDays, today),
-      longRunDay: "saturday",
-      longRunDayOffset: offsets(["saturday"], today)[0],
+      longRunDay,
+      longRunDayOffset: longRunDay ? offsets([longRunDay], today)[0] : undefined,
       recentRuns: [...runWeek("2026-11-30", 12), ...runWeek("2026-12-07", 15), ...runWeek("2026-12-14", 17), ...runWeek("2026-12-21", 19), ...runWeek("2026-12-28", 18).slice(0, 1)],
       ...running
     },
@@ -128,6 +129,11 @@ export function withPastPlan(request: CoachRequest): CoachRequest {
   });
   return { ...request, plannedSessions: [...past.filter((session) => !planned.has(session.id)), ...request.plannedSessions] };
 }
+/** The same athlete, who wrote this with the run of that day. */
+export const withRunNote = (request: CoachRequest, day: DayKey, notes: string): CoachRequest => ({
+  ...request, running: { ...request.running!, recentRuns: request.running!.recentRuns.map((run) => (dayOfInstant(run.completedAt, request.timeZone) === day ? { ...run, notes } : run)) }
+});
+
 export function seasonContext(request: CoachRequest, hour = 1.5): CoachContext {
   return buildCoachContext(request, new Date(Date.parse(request.weekStart) + hour * 60 * 60 * 1000));
 }

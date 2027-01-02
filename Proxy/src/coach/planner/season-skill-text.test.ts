@@ -65,6 +65,8 @@ test("the season limits reference carries the code's numbers", () => {
     assert.ok(LIMITS.includes(expected), `limits.md should say: ${expected}`);
   }
   assert.match(LIMITS, /one a week with two to four runs, two with five, none with a single run/);
+  assert.match(LIMITS, /\*\*Easier week:\*\* .*It has no more runs than fit in its distance, none of them under 3 km\./);
+  assert.equal(RUNNING_LIMITS.easyRunMinimumKm, 3);
   assert.deepEqual([1, 2, 3, 4, 5].map(mostHardRuns), [0, 1, 1, 1, 2]);
   assert.match(LIMITS, /halfway to the low end/);
   assert.ok(LIMITS.includes(`keeps at least that, and at least ${pct(DISTANCE_LIMITS.keptShare)} of what they run now`));

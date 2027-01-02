@@ -810,6 +810,18 @@ function computedRelaxations(context: CoachContext, anchorMs: number, raceDayOff
   return relaxations;
 }
 
+/** How many runs of the shortest length fit in so many km. */
+export const easyRunsIn = (km: number) => Math.max(0, Math.floor((km + 1e-9) / RUNNING_LIMITS.easyRunMinimumKm));
+const runsWithTestIn = (km: number) => 1 + easyRunsIn(km - TEST_KM);
+
+/** How many runs these running days hold. The days of a recovery week hold what is left of it, with the timed 5K in it or without; the others are normal. */
+export function runsOnDays(offsets: number[], recoveryWeeks: RecoveryBudget[]): number {
+  return recoveryWeeks.reduce((sum, week) => {
+    const days = offsets.filter((offset) => week.dayOffsets.includes(offset)).length;
+    const runs = week.fitsTimed5K ? Math.min(easyRunsIn(week.kmLeft), runsWithTestIn(week.kmLeft)) : easyRunsIn(week.kmLeft);
+    return sum - days + Math.min(days, runs);
+  }, offsets.length);
+}
 
 /**
  * Keeps the run-count floor reachable under the weekly cap: minRuns easy
@@ -827,19 +839,11 @@ function feasibleFrequency(
   if (weeklyVolume.kind !== "capped") return policy;
   const budget = kmLeftAfterToday(weeklyVolume, today);
   const todayKm = today?.distanceKm ?? 0;
-  const easyRunsIn = (km: number) => Math.max(0, Math.floor((km + 1e-9) / RUNNING_LIMITS.easyRunMinimumKm));
-  const runsWithTestIn = (km: number) => 1 + easyRunsIn(km - TEST_KM);
   const withTest = testDue && budget >= TEST_MIN_KM;
   const fits = withTest ? runsWithTestIn(budget) : easyRunsIn(budget);
-  // A recovery week's days hold what is left of it, with the timed 5K in it or without; the other running days are normal.
-  const easier = recoveryWeeks.map((week) => {
-    const days = runningDays.filter((offset) => week.dayOffsets.includes(offset)).length;
-    const runs = week.fitsTimed5K ? Math.min(easyRunsIn(week.kmLeft), runsWithTestIn(week.kmLeft)) : easyRunsIn(week.kmLeft);
-    return { days, runs: Math.min(days, runs), kmLeft: week.kmLeft };
-  });
-  const daysHold = easier.reduce((sum, { days, runs }) => sum - days + runs, runningDays.length);
-  if (easier.length > 0 && Math.min(fits, daysHold) < policy.minRuns) {
-    return { ...policy, minRuns: Math.min(fits, daysHold), basis: `${policy.basis}; ${easier.map(({ kmLeft }) => `${kmLeft} km`).join(" and ")} are left for the recovery ${easier.length > 1 ? "weeks'" : "week's"} days` };
+  const daysHold = runsOnDays(runningDays, recoveryWeeks);
+  if (recoveryWeeks.length > 0 && Math.min(fits, daysHold) < policy.minRuns) {
+    return { ...policy, minRuns: Math.min(fits, daysHold), basis: `${policy.basis}; ${recoveryWeeks.map(({ kmLeft }) => `${kmLeft} km`).join(" and ")} are left for the recovery ${recoveryWeeks.length > 1 ? "weeks'" : "week's"} days` };
   }
   if (policy.minRuns <= fits) return policy;
   const minRuns = fits;

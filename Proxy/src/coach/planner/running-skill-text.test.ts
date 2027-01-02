@@ -64,9 +64,13 @@ test("the running skill makes the days add up to the half year, and never as a d
   const section = SKILL.split("\n## ").find((text) => text.startsWith("The half-year outline"));
   assert.ok(section, "SKILL.md explains the outline");
   for (const field of ["outputRules.seasonOutline", "purpose", "wholeWeek", "doneAndToday", "runsOnTheseDays", "dayOffsets", "hardRuns", "heldBackBy"]) assert.ok(section.includes(`\`${field}\``), field);
-  assert.match(section, /the others on average\. A hard run with its warm-up is longer/);
-  assert.match(section, /Missed kilometres and tonight's limits are already in it: there is nothing to catch up/);
+  assert.match(section, /the number of runs, the long run, and the others on average\. A hard run with its warm-up is longer, so the easy runs are shorter, down to 3 km/);
+  assert.match(section, /In a range of runs, the extra ones can come later\./, "a run the week has no room for is not in the number");
+  assert.doesNotMatch(section, /still needs/, "the whole week less what is done is another number of runs after a missed or an extra one");
+  assert.match(section, /Missed and extra runs and tonight's limits are already in it: there is nothing to catch up/, "the number of runs done and told is not always that of the week");
   assert.match(section, /Start from them: the same effort, about the same work/);
+  assert.match(section, /You choose pace, jogs and day, or a later day of that week/, "the plan may hold only the first days of a week");
+  assert.match(section, /On tired legs or after a bad one: fewer repetitions, not fewer kilometres\./, "only a complaint takes distance off");
   assert.doesNotMatch(SKILL, /never earns an extra run|a direction, not a target/, "the days have to add up");
   assert.match(FIVE_K, /When the half-year outline names the week's hard runs, start from those/);
 });
@@ -78,11 +82,13 @@ test("the coach can say which complaint keeps the week under the half year, befo
   assert.deepEqual(heldBackBy.properties.complaint, { type: "string", enum: [...COMPLAINTS] });
   assert.deepEqual([heldBackBy.required, heldBackBy.additionalProperties], [Object.keys(heldBackBy.properties), false]);
   assert.match(SKILL, /a complaint that is there now and touches running/);
+  assert.match(SKILL, /Choose it in `heldBackBy`, name it in its `text`/, "code doesn't believe a complaint without words");
   assert.match(SKILL, /their usual "weak" and a sore elbow are `none`, with no text/);
 });
 
 test("a timed 5K has two easy days on both sides", () => {
   assert.match(FIVE_K, /two days before it without hard running or strength/);
+  assert.match(FIVE_K, /the only quality session of its week/, "a plan can hold days of the week after it, with a hard run of their own");
   assert.match(FIVE_K, /keep the next two days/);
 });
 

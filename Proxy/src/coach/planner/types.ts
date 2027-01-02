@@ -703,6 +703,8 @@ export type RunSummary = {
   // 1 very weak ... 5 very strong; omitted when the athlete never set it.
   // Carries catastrophic-run signals that RPE alone can miss (run-feel.ts).
   feelScore?: number;
+  /** What the athlete wrote with the run, in their own words (newer apps). */
+  notes?: string;
   kind?: string;
   /**
    * The legs of a structured run and the target its plan gave them, from the

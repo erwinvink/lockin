@@ -4,9 +4,10 @@ import { runningGuardrails, weeklyBudgetAfterToday } from "./running-guardrails"
 import { QUALITY_RUN_KINDS } from "./running-phase-limits";
 import type { SeasonFocus, SeasonWeekKind } from "./season-frame";
 import { hardRunText } from "./season-hard-runs";
-import { OUTLINE_LIMITS, weekHolds, type SeasonLead, type SeasonOutline, type SeasonRange, type StrengthFocus } from "./season-outline";
+import { OUTLINE_LIMITS, rangeText, weekHolds, type SeasonLead, type SeasonOutline, type StrengthFocus } from "./season-outline";
 import { ordinaryWeekCap, seasonHistory, strengthSessionsPerWeek } from "./season-start";
-import { outlinedWeeks, type OutlinedWeek, type RunLengths, type SeasonWeekAsk } from "./season-week";
+import { outlinedWeeks, type OutlinedWeek } from "./season-week";
+import type { RunsOnTheseDays, SeasonWeekAsk } from "./season-week-runs";
 import { sessionBudget } from "./session-budget";
 import { addDays, dayOfMidnight, daysFrom, type DayKey } from "./training-weeks";
 import type { CoachContext, CoachRequest } from "./types";
@@ -16,8 +17,9 @@ import type { CoachContext, CoachRequest } from "./types";
  * the weekly coaches choose between weeks that are all allowed; it is never a
  * limit or a debt. So an amount is only named for a whole week that can still
  * hold it, by an athlete who is ready for it, and never as what is left to do.
- * How long tonight's runs are, so that the days add up to the week, comes from
- * season-week.ts: the same numbers the plan is checked with.
+ * How many runs belong on tonight's days and how long they are, so that the
+ * days add up to the week, comes from season-week.ts: the same numbers the plan
+ * is checked with.
  */
 export type SeasonDirection = {
   weeks: DirectionWeek[];
@@ -41,8 +43,8 @@ export type DirectionWeek = {
   wholeWeek?: Record<string, string | number>;
   /** Of the week that is under way: finished work and what is planned today. */
   doneAndToday?: Record<string, number>;
-  /** How long the runs on dayOffsets are, so that the days add up to the week. */
-  runsOnTheseDays?: RunLengths;
+  /** What belongs on dayOffsets, so that the days add up to the week: how many runs, and how long they are. */
+  runsOnTheseDays?: RunsOnTheseDays;
 };
 
 const KIND: Record<SeasonWeekKind, string> = {
@@ -63,7 +65,7 @@ export function seasonDirection(
     const { week, dayOffsets, kind, counts } = outlined;
     const choice = outline.blocks.find((block) => block.from <= week.monday && week.monday <= block.to)?.choice;
     const own = describe({ ...outlined, request, context });
-    const lengths = asks.find((ask) => ask.monday === week.monday)?.lengths ?? {};
+    const onTheseDays = asks.find((ask) => ask.monday === week.monday)?.onTheseDays;
     const tests = week.events.flatMap((event) => (event.kind === "strength_test" ? [] : [`${event.kind === "race" ? "race" : "timed 5K"} on ${event.date} (dayOffset ${daysFrom(today, event.date)})`]));
     // A calendar that moved since the outline was written keeps the job of the week, but not its amounts.
     return {
@@ -75,7 +77,7 @@ export function seasonDirection(
       ...(counts && own.hardRuns ? { hardRuns: own.hardRuns } : {}),
       ...(counts && own.holds ? { wholeWeek: own.amounts } : {}),
       ...(own.done ? { doneAndToday: own.done } : {}),
-      ...(Object.keys(lengths).length > 0 ? { runsOnTheseDays: lengths } : {})
+      ...(onTheseDays ? { runsOnTheseDays: onTheseDays } : {})
     };
   });
   if (weeks.length === 0) return null;
@@ -147,4 +149,3 @@ function plannedToday(request: CoachRequest, metric: GoalMetric): number {
 }
 
 const exerciseFocus = (focus: Record<GoalMetric, StrengthFocus>): ExerciseFocus => ({ pullUps: focus.pullUps, pushUps: focus.pushUps, plank: focus.plankSeconds });
-const rangeText = ({ low, high }: SeasonRange) => (low === high ? String(low) : `${low} to ${high}`);

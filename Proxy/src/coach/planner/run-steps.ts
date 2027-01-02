@@ -28,10 +28,9 @@ const STRIDE_PACE_RATIO = 0.6;
  * became too short loses its strides first, then repetitions.
  */
 export function fitRunSteps(run: Run): RunStep[] {
-  const total = Math.round(run.distanceKm * 1000);
+  const total = metersOf(run);
   if (!(total > 0)) return [];
-  let lines = linesOf(run) ?? linesOf({ ...run, workout: defaultWorkout(run) });
-  while (lines && !fits(lines, total)) lines = shortened(lines, total);
+  const lines = linesThatFit(run);
   if (lines) return legsThatAddUp(lines, total);
   if (!QUALITY_RUN_KINDS.has(run.kind)) return oneBlock(run);
   const warmup = roundTo100(total * 0.3);
@@ -42,10 +41,29 @@ export function fitRunSteps(run: Run): RunStep[] {
   return steps.filter((step) => step.meters > 0);
 }
 
+const metersOf = (run: Run) => Math.round(run.distanceKm * 1000);
+
+/** What the planner wrote, or what such a run has otherwise, as far as it fits in the run's distance. Null when one block is all there is. */
+function linesThatFit(run: Run): Line[] | null {
+  const total = metersOf(run);
+  let lines = linesOf(run) ?? linesOf({ ...run, workout: defaultWorkout(run) });
+  while (lines && !fits(lines, total)) lines = shortened(lines, total);
+  return lines;
+}
+
 /** The whole run in one go. */
 function oneBlock(run: Run): RunStep[] {
-  const meters = Math.round(run.distanceKm * 1000);
+  const meters = metersOf(run);
   return meters > 0 ? [{ kind: QUALITY_RUN_KINDS.has(run.kind) ? "work" : "run", meters }] : [];
+}
+
+/** The workout of a run before it gets longer: a hard run keeps the hard part that fits in the length it has now, so only easy running is added. */
+export function workoutToKeep(run: Run): Run["workout"] {
+  if (!QUALITY_RUN_KINDS.has(run.kind)) return run.workout;
+  const oneWorkBlock = (): Line[] => fitRunSteps(run).filter((step) => step.kind === "work").map(({ meters }) => ({ kind: "work", repeats: 1, leg: { meters }, jog: null }));
+  return (linesThatFit(run) ?? oneWorkBlock()).map(({ kind, repeats, leg, jog }) => ({
+    part: kind === "warmup" || kind === "cooldown" ? kind : "run", repeats, meters: leg.meters, seconds: leg.seconds ?? 0, jogMeters: jog?.meters ?? 0, jogSeconds: jog?.seconds ?? 0
+  }));
 }
 
 /** The week with each run's legs, and no talk of strides in a run without them. Race day is the race in one block. */

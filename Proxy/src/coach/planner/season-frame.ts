@@ -4,7 +4,7 @@ import { RECOVERY_CYCLE } from "./periodization";
 import { computeSeason } from "./season";
 import { isTimedRun, SPEED_GOAL, speedWeek } from "./speed-goal";
 import { addDays, dayOfInstant, dayOfMidnight, daysFrom, mondayOf, trainingWeeksStart, WEEKDAYS, type DayKey } from "./training-weeks";
-import type { CoachContext, CoachRequest, SeasonPhase, SpeedFocus } from "./types";
+import type { CoachContext, CoachRequest, RunningRequest, SeasonPhase, SpeedFocus } from "./types";
 
 /**
  * The frame of the season outline: the 26 calendar weeks from this one with
@@ -96,10 +96,9 @@ function timed5KPlanner(request: CoachRequest, today: DayKey) {
   });
   const done = timed.filter(({ day, status }) => day <= today && (status === "completed" || status === "partial")).map(({ day }) => day).sort().at(-1) ?? null;
   const planned = timed.filter(({ day, status }) => day >= today && status === "planned").map(({ day }) => day).sort()[0] ?? null;
-  const longRunDay = weekdayNumbers([running.longRunDay ?? ""])[0];
   const runningDays = weekdayNumbers(running.runningDays);
-  // The long-run day first, else the latest running day of the week.
-  const days = [...(longRunDay === undefined ? [] : [longRunDay]), ...(runningDays.length > 0 ? runningDays : WEEKDAYS.map((_, day) => day)).sort((a, b) => b - a)];
+  // The day of the long run first, else the latest running day that is still to come.
+  const days = [longRunWeekday(running), ...(runningDays.length > 0 ? runningDays : WEEKDAYS.map((_, day) => day)).sort((a, b) => b - a)];
   let last = done;
   let measured = (running.raceGoal.currentSeconds ?? 0) > 0 ? dayOfInstant(running.raceGoal.currentMeasuredAt ?? "", request.timeZone) : null;
 
@@ -148,6 +147,14 @@ function strengthTestPlanner(request: CoachRequest, context: CoachContext, today
     }
     return metrics.length > 0 ? [{ kind: "strength_test", metrics }] : [];
   };
+}
+
+/** The day of the long run: the one the athlete chose, else the latest running day of the week, as the app shows it. */
+export function longRunWeekday({ longRunDay, runningDays }: Pick<RunningRequest, "longRunDay" | "runningDays">): number {
+  const days = weekdayNumbers(runningDays);
+  const [chosen] = weekdayNumbers([longRunDay ?? ""]);
+  if (chosen !== undefined && (days.length === 0 || days.includes(chosen))) return chosen;
+  return days.length > 0 ? Math.max(...days) : WEEKDAYS.length - 1;
 }
 
 /** 0 is Monday; names that are no weekday are left out. */

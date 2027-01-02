@@ -293,7 +293,8 @@ async function runAutoPlanTrigger(trigger: AutoPlanTrigger): Promise<AutoPlanTri
       serverCoach,
       {
         season: (context) => updateSeason(serverCoach, trigger, decision, context, isWanted),
-        beforeCall: async () => { if (!(await isWanted())) throw new PlanOvertakenError(); }
+        beforeCall: async () => { if (!(await isWanted())) throw new PlanOvertakenError(); },
+        isRetry: trigger.retry === true
       }
     );
     const planned = await autoPlanStore.updateUser(userId, (user) => {
@@ -353,7 +354,7 @@ async function generateAutoPlan(
   storedPlan: AutoPlanGeneratedPlan | null = null,
   fresh = false,
   access: CoachAccess = serverCoach,
-  forTrigger: { season?: (context: CoachContext) => Promise<SeasonOutline | null>; beforeCall?: () => Promise<void> } = {}
+  forTrigger: { season?: (context: CoachContext) => Promise<SeasonOutline | null>; beforeCall?: () => Promise<void>; isRetry?: boolean } = {}
 ): Promise<Omit<AutoPlanGeneratedPlan, "planRevisionId" | "generatedAt" | "localDate" | "source">> {
   const model = resolveCoachModel(payload.model);
 
@@ -363,7 +364,7 @@ async function generateAutoPlan(
   const enriched = access.mode === "paid-test" ? base : await enrichWithGarmin(base, payload.userId);
   const withEarlierPlan = withStoredCurrentPlan(enriched, payload, storedPlan && { ...storedPlan, ...storedPlan.combinedWeek }, now);
   const context = fresh ? withoutCurrentPlan(withEarlierPlan) : withEarlierPlan;
-  const { season, beforeCall } = forTrigger;
+  const { season, beforeCall, isRetry } = forTrigger;
   const seasonOutline = season ? await season(context) : null;
 
   if (!payload.running) {
@@ -388,7 +389,7 @@ async function generateAutoPlan(
   const runningSkill = await loadRunningSkillBundle();
   const result = await runCombinedWeekPipeline({
     ...combinedPipelineDeps(access, model, skill, runningSkill, context, payload, seasonOutline),
-    beforeCall
+    beforeCall, isRetry
   });
   if (!result.ok) {
     throw new Error(pipelineFailureMessage(result));

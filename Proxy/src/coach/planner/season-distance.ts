@@ -118,9 +118,9 @@ export type HeldBackBy = { complaint: Complaint; text: string };
  * of the reason decide nothing. "To avoid an injury" and "to avoid making your
  * calf worse" look the same to code, in any language.
  */
-export function heldBack(reason: HeldBackBy | null | undefined, context: CoachContext): string | undefined {
+export function heldBack(reason: HeldBackBy | null | undefined, context: CoachContext, dataHoldsOne = mayHoldBack(context)): string | undefined {
   const isComplaint = reason?.complaint !== "none" && COMPLAINTS.some((complaint) => complaint === reason?.complaint);
-  const isThere = reason?.complaint === "lasting_limit" ? hasOwnNote(context) : mayHoldBack(context);
+  const isThere = reason?.complaint === "lasting_limit" ? hasOwnNote(context) : dataHoldsOne;
   return (isComplaint && isThere && reason?.text?.trim()) || undefined;
 }
 

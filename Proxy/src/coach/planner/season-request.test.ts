@@ -175,6 +175,9 @@ test("on a rewrite the coach sees the outline of before, how it went and which a
   const pullUps = payloadOf(later, { previous: outline, reasons: [{ kind: "test", text: "Pull-ups tested.", opens: ["pullUps"] }] }).calendar.blocks[0];
   assert.deepEqual(pullUps.stays, { biggestWeekKm: 21, longestRunKm: 8.5, runsPerWeek: 3, pushUps: 165, plankSeconds: 270 });
   assert.deepEqual([pullUps.hardRunWeeks, "leastWeekKm" in pullUps], [[], false], "the running stays as it is, so nothing of it is asked");
+  const lessInEasierWeeks = { ...outline, weeks: outline.weeks.map((week) => (week.kind === "easier" ? { ...week, runs: 2 } : week)) };
+  const { stays } = payloadOf(later, { previous: lessInEasierWeeks, reasons: [{ kind: "test", text: "Pull-ups tested.", opens: ["pullUps"] }] }).calendar.blocks[0];
+  assert.deepEqual(stays, pullUps.stays, "the number of runs is that of the building weeks");
 });
 
 test("an outline made by older rules is no example: the coach writes it afresh", () => {
