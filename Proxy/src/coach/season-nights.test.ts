@@ -57,7 +57,7 @@ test("the runs of a night add up to the half year without another call", async (
   const { km, asked, guidance, runningWeek, adjustments, repairs } = await night(WEDNESDAY, () => SHORT);
   assert.deepEqual(km, [4, 7, 5]);
   assert.deepEqual([asked, repairs], [[], 0]);
-  assert.deepEqual(guidance.season!.map((ask) => ask.lengths), [{ longRunKm: 7, otherRunsKm: "4 to 5.5" }, { otherRunsKm: "5 to 6" }], "the coach was told");
+  assert.deepEqual(guidance.season!.map((ask) => ask.lengths), [{ longRunKm: 7, otherRunsAverageKm: "4 to 5.5" }, { otherRunsAverageKm: "5 to 6" }], "the coach was told");
   assert.ok(runningWeek.sessions.every((session) => session.steps!.reduce((sum, step) => sum + step.meters, 0) === session.distanceKm * 1000), "the app and the watch get the same distance");
   assert.ok(adjustments.some((line) => line.startsWith("Half year, week of 28 December")));
   assert.deepEqual((await night(WEDNESDAY, () => [run(1, "easy", 5), run(3, "long", 7), run(6, "tempo", 5)], null)).guidance.season, undefined, "no half year, no numbers");

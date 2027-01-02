@@ -82,6 +82,15 @@ test("a day that was planned too short is made up for by 15% on a run at most, n
   assert.deepEqual(sizes(asks(short))[0], ["2026-12-28", [1, 2, 3, 4], 7, [5.2, 5.6]]);
 });
 
+test("no run is told shorter than 3 km, so the easy runs beside a long hard run keep a length", () => {
+  // Tuesday took 8 of the 16 to 18 km and the long run takes 7.
+  const request = ran("2026-12-29", 8, on("2026-12-30"));
+  const plan = (km: number) => asks({ ...request, plannedSessions: request.plannedSessions.map((session) => (session.id === "run-2026-12-29" ? { ...session, distanceKm: km } : session)) })[0].lengths;
+  assert.deepEqual(plan(8), { longRunKm: 7, otherRunsAverageKm: "3" });
+  // With 9 km on Tuesday the week is full with its long run.
+  assert.deepEqual(plan(9), { longRunKm: 7 });
+});
+
 test("the last days of a week only hold the runs that are still to come", () => {
   // Friday: Tuesday and Thursday are behind, only the long run is left. The next week has one of its three runs on these days.
   assert.deepEqual(sizes(asks(on("2027-01-01"))), [["2026-12-28", [1, 2], 7, null], ["2027-01-04", [3, 4, 5, 6], null, [5, 6]]]);
@@ -90,8 +99,8 @@ test("the last days of a week only hold the runs that are still to come", () => 
 });
 
 /** The same athlete with every day but Sunday free. */
-function everyDay(today: DayKey): CoachRequest {
-  const request = on(today);
+function everyDay(today: DayKey, weeksKm = WEEKS): CoachRequest {
+  const request = on(today, weeksKm);
   const names = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
   const offsets = [1, 2, 3, 4, 5, 6].filter((offset) => new Date(`${addDays(today, offset)}T12:00:00Z`).getUTCDay() !== 0);
   return { ...request, running: { ...request.running!, runningDays: names, runningDayOffsets: offsets } };
@@ -123,7 +132,7 @@ test("nothing is asked that tonight's limits do not hold", () => {
 
 test("the longest lengths it tells fit tonight's limits together, with the long run that comes later", () => {
   const wide = { ...outline, weeks: outline.weeks.map((week) => ({ ...week, km: { low: 18, high: 40 }, longestRunKm: 7, runs: 5, hardRuns: [] })) };
-  const told = (request: CoachRequest) => asks(request, { from: wide }).map((ask) => ({ ...ask, longest: Number(ask.lengths.otherRunsKm?.split(" to ").at(-1) ?? 0) }));
+  const told = (request: CoachRequest) => asks(request, { from: wide }).map((ask) => ({ ...ask, longest: Number(ask.lengths.otherRunsAverageKm?.split(" to ").at(-1) ?? 0) }));
   const check = (name: string, request: CoachRequest) => {
     const today = dayOfMidnight(request.weekStart, request.timeZone)!;
     const { weeklyVolume, today: todayRun } = runningGuardrails(seasonContext(request));
@@ -143,7 +152,19 @@ test("the longest lengths it tells fit tonight's limits together, with the long 
   // Without today's long run the seven days hold more, and the next week doesn't.
   const saturday = everyDay("2027-01-02");
   check("no long run today", { ...saturday, plannedSessions: saturday.plannedSessions.filter((session) => session.id !== "run-2027-01-02") });
-  assert.deepEqual(told(everyDay("2027-01-03")).map(({ lengths }) => lengths), [{ longRunKm: 7, otherRunsKm: "3 to 3.5" }]);
+  assert.deepEqual(told(everyDay("2027-01-03")).map(({ lengths }) => lengths), [{ longRunKm: 7, otherRunsAverageKm: "3 to 3.5" }]);
+});
+
+test("where tonight's limits hold less than the week, the long run gives way before the others get too short to run", () => {
+  // 19 km in five runs: 6.5 km and four of 3.1 km. After weeks of 15 km the seven days hold 18 km, and 95% of that is asked.
+  const fiveRuns = { ...outline, weeks: outline.weeks.map((week) => ({ ...week, km: { low: 19, high: 24 }, longestRunKm: 6.5, runs: 5, hardRuns: [] })) };
+  const told = (weekKm: number) => {
+    const weeks = { ...WEEKS, "2026-12-07": weekKm, "2026-12-14": weekKm, "2026-12-21": weekKm, "2026-12-28": weekKm };
+    return asks(everyDay("2027-01-03", weeks), { from: fiveRuns }).map((ask) => ask.lengths);
+  };
+  assert.deepEqual(told(15), [{ longRunKm: 5, otherRunsAverageKm: "3" }]);
+  // With less than that the long run would be as short as the others, so the coach finds its own way.
+  assert.equal(told(12)[0].otherRunsAverageKm, undefined);
 });
 
 test("nothing is asked of an athlete who is not ready, in the week of a timed 5K, or when the calendar moved", () => {
@@ -168,7 +189,7 @@ test("without a day for the long run its place follows from the plan", () => {
   const free = { ...request, running: { ...request.running!, longRunDay: undefined, longRunDayOffset: undefined } };
   assert.equal(least(free, [run(1, "easy", 4), run(3, "long", 6)])[0], 10.6);
   // Of the next week only Tuesday is in the plan. Its long run can wait, so it takes no room from the runs before it.
-  assert.deepEqual(asks(free).map((ask) => ask.lengths), [{ longRunKm: 7, otherRunsKm: "4 to 5.5" }, { longRunKm: 8, otherRunsKm: "5 to 6" }]);
+  assert.deepEqual(asks(free).map((ask) => ask.lengths), [{ longRunKm: 7, otherRunsAverageKm: "4 to 5.5" }, { longRunKm: 8, otherRunsAverageKm: "5 to 6" }]);
   assert.equal(dayOfMidnight(free.weekStart, free.timeZone), "2026-12-30");
 });
 
@@ -232,6 +253,13 @@ test("recovery runs grow last, and a day that has to stay easy or a timed run ne
   assert.deepEqual(tonight(fresh(on("2026-12-30")), { sessions: [trial, ...SHORT.slice(1)] }).km, [3, 7, 5]);
 });
 
+test("a hard run on the day of the long run is never stretched into the long run", () => {
+  const { km, wishes } = tonight(fresh(on("2026-12-30")), { sessions: [run(1, "easy", 4), run(3, "tempo", 5), run(6, "easy", 5)] });
+  // Every other run of this week is 3.6 to 5.6 km.
+  assert.deepEqual(km, [5.5, 5.5, 5]);
+  assert.match(wishes.join(" "), /10\.6 km of it belong on offset 1, 2, 3 or 4, and the plan has 11 km there: the long run is missing\. The long run is 7 km/);
+});
+
 test("a longer run never breaks a rule of tonight", () => {
   // The long run has to be the longest: an easy run stops where it would pass the one on Saturday.
   const request = fresh(on("2027-01-03"));
@@ -257,7 +285,7 @@ test("what runs can't reach by growing is asked of the coach, with the run that 
   const { wishes, adjustments } = tonight(fresh(on("2026-12-30")), { sessions: [run(3, "long", 6), run(6, "tempo", 5)] });
   assert.equal(wishes.length, 1);
   assert.match(wishes[0], /^The week of 28 December has 16 to 18 km in the half year, in 3 runs\. 10\.6 km of it belong on offset 1, 2, 3 or 4, and the plan has 7 km there: 1 run is missing beside the long run\. /);
-  assert.match(wishes[0], /The long run is 7 km and every other run 4 to 5\.5 km\./);
+  assert.match(wishes[0], /The long run is 7 km, the other runs 4 to 5\.5 km on average\./);
   assert.match(wishes[0], /`heldBackBy`/);
   assert.deepEqual(adjustments, ["Half year, week of 28 December: 6 km became 7 km, 10.6 km belong on these days."]);
 });
@@ -267,7 +295,7 @@ test("a run that is missing is asked for, also when the other runs hold the dist
   const wishes = (...sessions: RunningWeek["sessions"]) => tonight(fresh(everyDay("2027-01-03")), { sessions }, undefined, fourRuns).wishes;
   const [wish, ...more] = wishes(run(2, "tempo", 5), run(4, "easy", 5), run(6, "long", 8));
   assert.deepEqual(more, []);
-  assert.match(wish, /^The week of 4 January has 18 to 24 km in the half year, in 4 runs\. 17\.9 km of it belong on offset 1, 2, 3, 4, 5 or 6, and the plan has 18 km there: 1 run is missing beside the long run\. The long run is 8 km and every other run 3\.5 to 4 km\. /);
+  assert.match(wish, /^The week of 4 January has 18 to 24 km in the half year, in 4 runs\. 17\.9 km of it belong on offset 1, 2, 3, 4, 5 or 6, and the plan has 18 km there: 1 run is missing beside the long run\. The long run is 8 km, the other runs 3\.5 to 4 km on average\. /);
   assert.deepEqual(wishes(run(2, "tempo", 5), run(3, "easy", 4), run(4, "easy", 4), run(6, "long", 8)), []);
   assert.match(wishes(run(2, "tempo", 5), run(3, "easy", 5), run(4, "easy", 5))[0], /: the long run is missing\. /);
   assert.match(wishes(run(2, "tempo", 5), run(4, "easy", 5))[0], /: the long run and 1 other run are missing\. /);

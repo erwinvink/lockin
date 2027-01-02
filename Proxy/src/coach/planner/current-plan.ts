@@ -7,7 +7,7 @@ import { NORMAL_READINESS_STATES, readinessStateAt } from "./readiness-state";
 import { describeSteps } from "./run-steps";
 import { computeSpeedBlock, daysSinceTest, isSpeedGoal, isTimedRun, speedFocusAt, speedFocusText } from "./speed-goal";
 import { computeSeason, daysBetween, postRaceDaysFor, seasonPhaseText } from "./season";
-import { PLAN_WEEK_OFFSET, planWeekOf, trainingWeekAt } from "./training-weeks";
+import { dayOfInstant, dayOfMidnight, PLAN_WEEK_OFFSET, planWeekOf, trainingWeekAt } from "./training-weeks";
 import type {
   CoachContext,
   CoachRequest,
@@ -261,6 +261,7 @@ export function planChangeSignals(
   const weekStart = Date.parse(request.weekStart);
   const since = generatedAt ? Date.parse(generatedAt) : nowMs - CONTINUITY_LIMITS.defaultLookbackHours * 60 * 60 * 1000;
   const signals: string[] = [];
+  const day = (iso: string) => dayOfInstant(iso, request.timeZone);
   const after = (iso: string) => {
     const at = Date.parse(iso);
     return Number.isFinite(at) && at > since && at <= nowMs;
@@ -286,7 +287,7 @@ export function planChangeSignals(
     const scheduled = Date.parse(session.scheduledDate);
     if (!Number.isFinite(scheduled) || scheduled < missedFrom || scheduled >= weekStart) continue;
     if (session.status === "missed" || session.status === "planned") {
-      signals.push(`Missed session: ${session.title} on ${day(session.scheduledDate)}.`);
+      signals.push(`Missed session: ${session.title} on ${dayOfMidnight(session.scheduledDate, request.timeZone)}.`);
     }
   }
 
@@ -525,10 +526,6 @@ function isRunSession(session: PlannedSession): boolean {
 
 function metricName(metric: string): string {
   return Object.hasOwn(METRIC_LABEL, metric) ? METRIC_LABEL[metric as GoalMetric] : metric;
-}
-
-function day(iso: string): string {
-  return iso.slice(0, 10);
 }
 
 function validIso(value: string | undefined): string | null {

@@ -92,15 +92,17 @@ export type SeasonWeekAsk = {
   lengths: RunLengths;
   /** The long run while it is still to come: on one of these days, on a later one, or on any day when the athlete chose none. */
   long: { km: number; on: "these" | "later" | "any"; dayOffset: number | null } | null;
-  /** The other runs that are still to come: how long each is, how many, and how many running days after these may hold one. */
-  other: { km: SeasonRange; runs: number; laterDays: number };
+  /** The other runs that are still to come: how long each is, how many, and how many running days may hold one: these, and the ones after them. */
+  other: { km: SeasonRange; runs: number; days: number; laterDays: number };
   /** What the week still needs to reach its range, and the most that still fits in it and in a recovery week's limit. */
   needKm: number;
   roomKm: number;
   /** The hard runs beside the long run: what the outline has, how many the days up to today had, and how many belong on these days. */
   hardRuns: { texts: string[]; soFar: number; due: number };
 };
-export type RunLengths = { longRunKm?: number; otherRunsKm?: string };
+type WithoutLengths = Omit<SeasonWeekAsk, "lengths">;
+/** An average for the other runs: a hard run with its warm-up is longer, the easy runs beside it are shorter. */
+export type RunLengths = { longRunKm?: number; otherRunsAverageKm?: string };
 
 export type SeasonWeekInput = {
   outline: SeasonOutline;
@@ -122,10 +124,8 @@ export function seasonWeekAsks({ outline, request, context, guardrails, through 
   const chosen = weekdayNumbers(running.runningDays);
   const runs = (weekday: number) => chosen.length === 0 || chosen.includes(weekday);
   const longWeekday = weekdayNumbers([running.longRunDay ?? ""]).find(runs);
-  const capKm = weeklyBudgetAfterToday(guardrails) ?? Number.POSITIVE_INFINITY;
-  let askedKm = 0;
 
-  const weeks = outlinedWeeks(outline, request, context).flatMap(({ week, planned, dayOffsets: days, underWay, counts, timed }) => {
+  const asks = outlinedWeeks(outline, request, context).flatMap(({ week, planned, dayOffsets: days, underWay, counts, timed }): WithoutLengths[] => {
     const dayOffsets = days.filter((offset) => offset <= through);
     if (!counts || timed || !planned.km || !planned.runs || planned.longestRunKm === null || dayOffsets.length === 0) return [];
     const { low, high } = planned.km;
@@ -150,49 +150,76 @@ export function seasonWeekAsks({ outline, request, context, guardrails, through 
     const lowKm = each(low, behind.plannedKm);
     // A week that comes holds no more than seven days may now, its long run included, also when that is on a later day.
     const mostKm = underWay || guardrails.weeklyVolume.kind !== "capped" ? high : Math.min(high, guardrails.weeklyVolume.capKm);
-    const other = { km: { low: round1(lowKm), high: round1(Math.max(lowKm, each(mostKm, Math.max(behind.plannedKm, behind.doneKm)))) }, runs: runsToCome, laterDays: later.length };
+    const other = { km: { low: round1(lowKm), high: round1(Math.max(lowKm, each(mostKm, Math.max(behind.plannedKm, behind.doneKm)))) }, runs: runsToCome, days: otherDays.length - later.length, laterDays: later.length };
     const long: SeasonWeekAsk["long"] = longIsToCome ? { km: round1(longKm), on: longDay === null ? "any" : longDay <= through ? "these" : "later", dayOffset: longDay } : null;
 
     const recovery = partialRecoveryWeeks(guardrails).find((light) => dayOffsets.some((offset) => light.dayOffsets.includes(offset)));
     const roomKm = round1(Math.max(0, Math.min(high - behind.doneKm, recovery?.kmLeft ?? Number.POSITIVE_INFINITY)));
-    const longHereKm = long && long.on !== "later" ? long.km : 0;
-    // Without a day of its own the long run can wait while the week has later days, so it takes no room yet.
-    const longCanWait = long?.on === "any" && later.length > 0;
-    const othersHere = Math.min(runsToCome, otherDays.length - later.length);
-    const expectedKm = (longCanWait ? 0 : longHereKm) + othersHere * lowKm;
-    const leftKm = Math.min(roomKm, capKm * SEASON_WEEK_LIMITS.capShare - askedKm);
-    const fits = Math.min(1, leftKm / Math.max(expectedKm, 1));
-    askedKm += expectedKm * fits;
-
     const hardRuns = planned.hardRuns ?? [];
     const hardLater = apart(later.filter((offset) => longDay === null || Math.abs(offset - longDay) > 1));
-    const ask = {
+    return [{
       monday: week.monday, dayOffsets, weekKm: planned.km, weekRuns: planned.runs, long, other,
       needKm: round1(Math.max(0, low - behind.plannedKm)), roomKm,
       hardRuns: { texts: hardRuns.map(hardRunText), soFar: behind.hardRuns, due: Math.max(0, hardRuns.length - behind.hardRuns - hardLater) }
-    };
-    return [{ ask, othersHere, leastKm: lowKm * fits, longTonightKm: Math.min(longHereKm * fits, leftKm), spareKm: fits < 1 ? 0 : roomKm - expectedKm }];
+    }];
   });
+  return withLengths(asks, weeklyBudgetAfterToday(guardrails) ?? Number.POSITIVE_INFINITY);
+}
 
-  // The least of both weeks went first. What the cap still holds is for the longer end of their ranges, the same for every run.
-  const spareEach = (capKm - askedKm) / Math.max(1, weeks.reduce((sum, { othersHere }) => sum + othersHere, 0));
-  return weeks.map(({ ask, othersHere, leastKm, longTonightKm, spareKm }) => {
-    const mostKm = leastKm + Math.max(0, Math.min(spareEach, spareKm / Math.max(1, othersHere)));
-    return { ...ask, lengths: lengthsToTell(longTonightKm, ask.other.runs > 0 ? { leastKm, mostKm, highKm: ask.other.km.high } : null) };
+/**
+ * How long tonight's runs are. The least of both weeks goes first. Where
+ * tonight's limits don't hold that, every run is as much shorter, and the long
+ * run gives way first when the others would get too short to run. What the cap
+ * then still holds is for the longer end of the ranges, the same for every run.
+ */
+function withLengths(asks: WithoutLengths[], capKm: number): SeasonWeekAsk[] {
+  const shortest = RUNNING_LIMITS.easyRunMinimumKm;
+  let askedKm = 0;
+  const tonight = asks.map(({ long, other, roomKm }) => {
+    const runs = Math.min(other.runs, other.days);
+    const longKm = long && long.on !== "later" ? long.km : 0;
+    // Without a day of its own the long run can wait while the week has later days, so it takes no room yet.
+    const canWait = long?.on === "any" && other.laterDays > 0;
+    const needKm = (canWait ? 0 : longKm) + runs * other.km.low;
+    const leftKm = Math.min(roomKm, capKm * SEASON_WEEK_LIMITS.capShare - askedKm);
+    const fits = Math.min(1, leftKm / Math.max(needKm, 1));
+    askedKm += needKm * fits;
+    const staysLongest = leftKm - runs * shortest >= shortest / OUTLINE_LIMITS.otherRunShare;
+    const leastKm = Math.max(other.km.low * fits, other.km.low >= shortest && staysLongest ? shortest : 0);
+    return {
+      runs, leastKm, longKm: canWait ? Math.min(longKm * fits, leftKm) : Math.min(longKm, leftKm - runs * leastKm),
+      spareKm: fits < 1 ? 0 : (roomKm - needKm) / Math.max(1, runs)
+    };
+  });
+  const spareKm = (capKm - askedKm) / Math.max(1, tonight.reduce((sum, { runs }) => sum + runs, 0));
+  return asks.map((ask, index) => {
+    const { leastKm, longKm, spareKm: inThisWeek } = tonight[index];
+    const mostKm = leastKm + Math.max(0, Math.min(spareKm, inThisWeek));
+    return { ...ask, lengths: lengthsToTell(longKm, ask.other.runs > 0 ? { leastKm, mostKm, highKm: ask.other.km.high } : null) };
   });
 }
 
-/** In half kilometres: round numbers that reach the least of the week where `mostKm`, what tonight's limits hold, allows it. Too short for a run is not told. */
-function lengthsToTell(longKm: number, others: { leastKm: number; mostKm: number; highKm: number } | null): RunLengths {
-  const down = (km: number) => Math.floor(km * 2 + 1e-6) / 2;
-  const up = (km: number) => Math.ceil(km * 2 - 1e-6) / 2;
-  const tellable = (km: number) => km >= RUNNING_LIMITS.easyRunMinimumKm;
-  const long = down(longKm);
-  const low = others ? (up(others.leastKm) <= others.mostKm + 1e-6 ? up(others.leastKm) : down(others.leastKm)) : 0;
+const halfDown = (km: number) => Math.floor(km * 2 + 1e-6) / 2;
+const halfUp = (km: number) => Math.ceil(km * 2 - 1e-6) / 2;
+
+/** In half kilometres, and nothing that is too short for a run. */
+function lengthsToTell(longKm: number, others: OtherRuns | null): RunLengths {
+  const long = halfDown(longKm);
+  const average = others && averageToTell(others);
   return {
-    ...(tellable(long) ? { longRunKm: long } : {}),
-    ...(others && tellable(low) ? { otherRunsKm: rangeText({ low, high: Math.max(low, down(Math.min(others.highKm, others.mostKm))) }) } : {})
+    ...(long >= RUNNING_LIMITS.easyRunMinimumKm ? { longRunKm: long } : {}),
+    ...(average ? { otherRunsAverageKm: rangeText(average) } : {})
   };
+}
+
+/** What each other run has in the least of the week, the most tonight's limits hold, and what it has at the top of the week. */
+type OtherRuns = { leastKm: number; mostKm: number; highKm: number };
+/** Rounded up to reach the least of the week, and never under the shortest run while the week holds one; down where tonight's limits don't hold that. */
+function averageToTell({ leastKm, mostKm, highKm }: OtherRuns): SeasonRange | null {
+  const shortest = RUNNING_LIMITS.easyRunMinimumKm;
+  const least = Math.max(halfUp(leastKm), highKm >= shortest ? shortest : 0);
+  const low = least <= mostKm + 1e-6 ? least : halfDown(leastKm);
+  return low >= shortest ? { low, high: Math.max(low, halfDown(Math.min(highKm, mostKm))) } : null;
 }
 
 /** How many of these days can hold a hard run with a day between them. */
@@ -237,7 +264,8 @@ type Run = Sessions[number];
 /** The plan's training runs on the days of this week. */
 const runsOn = (ask: SeasonWeekAsk, sessions: Sessions, guardrails: RunningGuardrails) =>
   sessions.filter((run) => ask.dayOffsets.includes(run.dayOffset) && !isRaceDaySession(run, guardrails));
-const isLongRun = ({ long }: SeasonWeekAsk, run: Run) => (typeof long?.dayOffset === "number" ? run.dayOffset === long.dayOffset : run.kind === "long");
+/** A hard run on the day of the long run is a hard run: making it that long would be another workout. */
+const isLongRun = ({ long }: SeasonWeekAsk, run: Run) => !QUALITY_RUN_KINDS.has(run.kind) && (typeof long?.dayOffset === "number" ? run.dayOffset === long.dayOffset : run.kind === "long");
 const kmOf = (runs: Sessions) => round1(runs.reduce((sum, run) => sum + run.distanceKm, 0));
 
 /**
@@ -333,7 +361,7 @@ function gapsOf(week: RunningWeek, asks: SeasonWeekAsk[], context: CoachContext,
     const hardDay = hardRuns < ask.hardRuns.due ? runs.find(canBeHard)?.dayOffset : undefined;
     const { missing } = runsDue(ask, week.sessions, guardrails);
     const tooShort = least - km >= SEASON_WEEK_LIMITS.askedFromKm - 0.05;
-    const tooFew = (missing.long && ask.lengths.longRunKm !== undefined) || (missing.others > 0 && ask.lengths.otherRunsKm !== undefined);
+    const tooFew = (missing.long && ask.lengths.longRunKm !== undefined) || (missing.others > 0 && ask.lengths.otherRunsAverageKm !== undefined);
     return [
       ...(tooShort || tooFew ? [{ ask, km, leastKm: least, tooShort, missing }] : []),
       ...(hardDay !== undefined ? [{ ask, hardRuns: ask.hardRuns.soFar + hardRuns, onOffset: hardDay }] : [])
@@ -374,9 +402,10 @@ export function seasonNotes(week: RunningWeek, asks: SeasonWeekAsk[], context: C
   ];
 }
 
-function lengthsText({ longRunKm, otherRunsKm }: RunLengths): string[] {
-  if (!longRunKm) return otherRunsKm ? [`Every other run is ${otherRunsKm} km.`] : [];
-  return [`The long run is ${longRunKm} km${otherRunsKm ? ` and every other run ${otherRunsKm} km` : ""}.`];
+function lengthsText({ longRunKm, otherRunsAverageKm }: RunLengths): string[] {
+  if (longRunKm && otherRunsAverageKm) return [`The long run is ${longRunKm} km, the other runs ${otherRunsAverageKm} km on average.`];
+  if (longRunKm) return [`The long run is ${longRunKm} km.`];
+  return otherRunsAverageKm ? [`The other runs are ${otherRunsAverageKm} km on average.`] : [];
 }
 
 /**

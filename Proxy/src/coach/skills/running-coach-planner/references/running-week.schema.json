@@ -1,10 +1,19 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["summary", "safetyFlags", "sessions"],
+  "required": ["summary", "safetyFlags", "heldBackBy", "sessions"],
   "properties": {
     "summary": { "type": "string" },
     "safetyFlags": { "type": "array", "items": { "type": "string" } },
+    "heldBackBy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["complaint", "text"],
+      "properties": {
+        "complaint": { "type": "string", "enum": ["none", "pain_or_injury", "illness", "poor_recovery", "lasting_limit"] },
+        "text": { "type": "string" }
+      }
+    },
     "sessions": {
       "type": "array",
       "items": {

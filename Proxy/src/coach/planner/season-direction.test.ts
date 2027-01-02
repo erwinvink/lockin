@@ -52,10 +52,10 @@ test("the running coach reads how long the runs on tonight's days are, so that t
     return seasonDirection(outline, request, context, "running", asks)!.weeks.map((week) => week.runsOnTheseDays);
   };
   // 5.4 km was planned for Tuesday: with these the week holds 16 to 18 km.
-  assert.deepEqual(lengths("2026-12-30"), [{ longRunKm: 7, otherRunsKm: "4 to 5.5" }, { otherRunsKm: "5 to 6" }]);
-  assert.deepEqual(lengths("2027-01-01"), [{ longRunKm: 7 }, { otherRunsKm: "5 to 6" }], "Friday: only the long run is left of this week");
+  assert.deepEqual(lengths("2026-12-30"), [{ longRunKm: 7, otherRunsAverageKm: "4 to 5.5" }, { otherRunsAverageKm: "5 to 6" }]);
+  assert.deepEqual(lengths("2027-01-01"), [{ longRunKm: 7 }, { otherRunsAverageKm: "5 to 6" }], "Friday: only the long run is left of this week");
   // After two weeks without running the limits of tonight hold less than the half year: the runs are as long as fits.
-  assert.deepEqual(lengths("2027-01-06", { ...weeks, "2026-12-21": 0, "2026-12-28": 0, "2027-01-04": 0 })[0], { longRunKm: 5.5, otherRunsKm: "4" });
+  assert.deepEqual(lengths("2027-01-06", { ...weeks, "2026-12-21": 0, "2026-12-28": 0, "2027-01-04": 0 })[0], { longRunKm: 5.5, otherRunsAverageKm: "4" });
   assert.ok(on("2026-12-30", "running")!.weeks.every((week) => week.runsOnTheseDays === undefined), "nothing to ask, nothing to say");
 });
 
