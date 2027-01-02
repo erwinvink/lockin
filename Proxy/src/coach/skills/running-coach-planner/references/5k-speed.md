@@ -14,7 +14,7 @@ For a race of 10 km or shorter (`season.speedGoal`).
 
 ## The 12-week block
 
-While the race is more than 16 weeks away, `season.speedBlock` says where the athlete is. Each block starts from a higher level than the last.
+While the race is more than 16 weeks away, `season.speedBlock` says where the athlete is. Each block starts from a higher level than the last. When the half-year outline names the week's hard runs, start from those and use this table to adapt them.
 
 | `focus` | Weeks | Quality session, to choose from and adapt |
 |---|---|---|
@@ -41,7 +41,7 @@ When `speedBlock.testDue` is true, plan one run titled exactly "5K test" on `spe
 
 It is due in week 12, and in week 4 as well while the current time is an estimate: threshold and speed work need a measured pace.
 
-- Put it on fresh legs, with the two days before it without hard running or strength, on a flat measured route. It is the plan's only quality session, so the runs before it are easy.
+- Put it on fresh legs, with the two days before it without hard running or strength, on a flat measured route. It is the only quality session of its week, so the runs before it are easy.
 - It replaces the long run, on the long-run day when that is far enough from hard work. Keep it at 7 km or more in total, also in a recovery week; the easy runs give up the kilometres.
 - It is run on feel: the app and the watch show "Best effort" and leave out the `target` you fill in, so nothing you write points at a pace. `notes`: start controlled, run evenly, use what is left in the last kilometre, record the time.
 - When the athlete has not run 5 km in the last 30 days, or the test does not fit the long-run limit, plan "3K time trial" instead and say why.

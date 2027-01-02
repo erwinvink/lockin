@@ -149,6 +149,13 @@ test("a planner reads one answer on keeping the plan, also when the week's own l
   assert.equal(contextForPlanner(context, null), context);
 });
 
+test("a missed session has the day the athlete had it on, not the day before", () => {
+  // The app sends a day as its local midnight, which is the evening before in UTC.
+  const missed = request({ timeZone: "Europe/Amsterdam", weekStart: "2026-05-11T22:00:00.000Z" });
+  missed.plannedSessions.push({ ...plannedStrength("y", -1, "missed"), scheduledDate: "2026-05-10T22:00:00.000Z" });
+  assert.deepEqual(buildCoachContext(missed, NOW).currentPlan?.changeSignals, ["Missed session: Pull strength on 2026-05-11."]);
+});
+
 test("new logs, misses, runs off plan, and readiness changes since the plan are change signals", () => {
   const signals = (overrides: Partial<CoachRequest>) => buildCoachContext(request(overrides), NOW).currentPlan?.changeSignals ?? [];
 

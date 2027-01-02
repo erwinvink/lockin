@@ -4,6 +4,7 @@ import { GOAL_METRICS, metricForExercise, prescribedValue, type GoalMetric } fro
 import { median, round1 } from "./numbers";
 import { runningGuardrails } from "./running-guardrails";
 import { RUNNING_LIMITS } from "./running-limits";
+import { QUALITY_RUN_KINDS } from "./running-phase-limits";
 import { STRENGTH_LIMITS, usefulFloor } from "./strength-limits";
 import { addDays, dayOfInstant, dayOfMidnight, mondayOf, type DayKey } from "./training-weeks";
 import type { CoachContext, CoachRequest } from "./types";
@@ -36,6 +37,8 @@ export type SeasonHistoryWeek = Record<GoalMetric, number> & {
   monday: DayKey;
   km: number;
   runs: number;
+  /** Tempo, intervals, hills and races. */
+  hardRuns: number;
   /** Races left out. */
   longestRunKm: number;
   strengthSessions: number;
@@ -76,7 +79,7 @@ export function seasonHistory(request: CoachRequest, context: CoachContext): Sea
   const thisMonday = mondayOf(today);
   const weeks = Array.from({ length: START_LIMITS.historyWeeks }, (_, index): SeasonHistoryWeek => {
     const monday = addDays(thisMonday, (index + 1 - START_LIMITS.historyWeeks) * 7);
-    return { monday, km: 0, runs: 0, longestRunKm: 0, strengthSessions: 0, pullUps: 0, pushUps: 0, plankSeconds: 0, ...(monday === thisMonday ? { soFar: true as const } : {}) };
+    return { monday, km: 0, runs: 0, hardRuns: 0, longestRunKm: 0, strengthSessions: 0, pullUps: 0, pushUps: 0, plankSeconds: 0, ...(monday === thisMonday ? { soFar: true as const } : {}) };
   });
   const weekOf = (day: DayKey | null) => weeks.find((week) => day !== null && day <= today && week.monday === mondayOf(day));
 
@@ -85,7 +88,9 @@ export function seasonHistory(request: CoachRequest, context: CoachContext): Sea
     if (!week) continue;
     week.km += run.distanceKm;
     week.runs += 1;
-    if (isRaceRun(run, request.running?.raceGoal.raceDate)) week.note = "race";
+    const isRace = isRaceRun(run, request.running?.raceGoal.raceDate);
+    if (isRace || QUALITY_RUN_KINDS.has(run.kind ?? "")) week.hardRuns += 1;
+    if (isRace) week.note = "race";
     else week.longestRunKm = Math.max(week.longestRunKm, round1(run.distanceKm));
   }
   for (const week of weeks) week.km = round1(week.km);

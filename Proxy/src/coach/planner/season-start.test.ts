@@ -21,6 +21,14 @@ test("the history is by calendar week in the athlete's own time, oldest first", 
   assert.equal(history.at(-2)?.soFar, undefined);
 });
 
+test("a week counts its hard runs: tempo, intervals, hills and a race", () => {
+  const recentRuns = [
+    run("2026-12-14", 5, "tempo"), run("2026-12-15", 4), run("2026-12-17", 5, "intervals"), run("2026-12-20", 8, "long"),
+    run("2026-12-22", 5, "hills"), run("2026-12-27", 10, "race"), run("2026-12-29", 4, "easy")
+  ];
+  assert.deepEqual(historyOf(seasonRequest({}, { recentRuns })).slice(-3).map((week) => week.hardRuns), [2, 2, 0]);
+});
+
 test("a week adds up its runs as they were run and rounds once, like the app", () => {
   const week = historyOf(seasonRequest({}, { recentRuns: [run("2026-12-21", 5.44), run("2026-12-23", 5.44), run("2026-12-25", 5.44)] })).at(-2)!;
   assert.equal(week.km, 16.3);

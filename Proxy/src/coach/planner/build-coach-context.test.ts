@@ -566,6 +566,13 @@ test("a run with repetitions reaches the coach as repetitions with their target,
   assert.deepEqual(runs[1].repetitions?.plannedTarget, { type: "pace", low: 255, high: 265 });
 });
 
+test("what the athlete wrote with a run reaches the coach", () => {
+  const recentRuns = [runSummary("2026-05-20T08:00:00Z", { notes: " Left calf hurt\n from km 3. " }), runSummary("2026-05-23T08:00:00Z", { notes: " " }), runSummary("2026-05-24T08:00:00Z")];
+  const runs = buildCoachContext(baseRequest({ running: runningRequest({ recentRuns }) }), new Date("2026-05-27T12:00:00Z")).running!.recentRuns;
+  assert.deepEqual(runs.map((run) => run.notes), ["Left calf hurt from km 3.", undefined, undefined]);
+  assert.equal("notes" in runs[1], false);
+});
+
 test("leaves running context undefined when the payload has no running request", () => {
   const context = buildCoachContext(baseRequest(), new Date("2026-05-27T12:00:00Z"));
 

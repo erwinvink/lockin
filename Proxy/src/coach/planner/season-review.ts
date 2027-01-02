@@ -1,7 +1,9 @@
 import { hasPullUpBar, lastTestOf } from "./assessment";
 import { GOAL_METRICS, METRIC_PLURAL, type GoalMetric } from "./goal-metrics";
+import { mayHoldBack } from "./season-distance";
 import { seasonFrame, type SeasonFrameWeek } from "./season-frame";
 import { OUTLINE_VERSION, SEASON_TOPICS, type SeasonBasis, type SeasonOutline, type SeasonTopic } from "./season-outline";
+import type { SeasonResearch } from "./season-research";
 import { seasonHistory, strengthSessionsPerWeek } from "./season-start";
 import { clock } from "./speed-goal";
 import { dayOfInstant, dayOfMidnight, daysFrom, dayText, mondayOf, WEEKDAYS, type DayKey } from "./training-weeks";
@@ -10,19 +12,22 @@ import type { CoachContext, CoachRequest } from "./types";
 /**
  * When the season outline is written again. An outline that changes every week
  * is no outline: it stays exactly as it is until a fact it was built on
- * changes. A new goal, plan or week pattern counts the same night. What
- * training itself shows (a test, a missed week, two weeks far from the plan)
- * is judged once a week, on the first night of a training week, so results
- * come together in one change. A reason opens only the topics it touches.
+ * changes. A new goal, plan or week pattern counts the same night, and so do
+ * new findings about the goals. What training itself shows (a test, a missed
+ * week, two weeks far from the plan, a body that no longer holds the distance
+ * back) is judged once a week, on the first night of a training week, so
+ * results come together in one change. A reason opens only the topics it touches.
  */
 export const REVIEW_LIMITS = {
   /** The last two normal weeks were both this far from the middle of their range, on the same side. */
   offPlanShare: 0.2,
-  leastWeeksAhead: 20
+  leastWeeksAhead: 20,
+  /** A distance that is held back for the body is looked at again after this long, also when the data still says so. */
+  heldBackDays: 14
 } as const;
 
 export type SeasonReason = {
-  kind: "first" | "new_plan" | "goal" | "days" | "version" | "test" | "calendar" | "training" | "horizon";
+  kind: "first" | "new_plan" | "goal" | "days" | "version" | "research" | "test" | "calendar" | "training" | "recovered" | "horizon";
   /** For the season coach, in plain words. */
   text: string;
   opens: readonly SeasonTopic[];
@@ -56,7 +61,7 @@ export function seasonBasis(request: CoachRequest, context: CoachContext): Seaso
 }
 
 /** Why the outline must be written (again) tonight; empty when it stays. */
-export function seasonReview(outline: SeasonOutline | null, request: CoachRequest, context: CoachContext): SeasonReason[] {
+export function seasonReview(outline: SeasonOutline | null, request: CoachRequest, context: CoachContext, research: SeasonResearch | null = null): SeasonReason[] {
   const today = dayOfMidnight(request.weekStart, request.timeZone);
   const frame = seasonFrame(request, context);
   if (!frame || today === null) return [];
@@ -72,14 +77,18 @@ export function seasonReview(outline: SeasonOutline | null, request: CoachReques
   const isOtherRace = differs({ ...basis.race, day: null }, { ...now.race, day: null }) || isOtherDay(basis.race.day, now.race.day);
   const isOtherPlan = basis.planBlockId && now.planBlockId ? basis.planBlockId !== now.planBlockId : isOtherDay(basis.planStartedOn, now.planStartedOn);
   const reasons: SeasonReason[] = [];
-  if (outline.version !== OUTLINE_VERSION) reasons.push({ kind: "version", text: "The way the outline is made changed.", opens: all });
+  if (outline.version !== OUTLINE_VERSION) reasons.push({ kind: "version", text: "The way the outline is made changed. Write it as a first outline.", opens: all });
   if (isOtherPlan) reasons.push({ kind: "new_plan", text: "The athlete started a new plan.", opens: all });
   if (differs(basis.goals, now.goals) || isOtherRace) reasons.push({ kind: "goal", text: "A goal or the race changed.", opens: all });
   if (differs(basis.days, now.days)) reasons.push({ kind: "days", text: "The training days, the number of strength sessions, the long-run day or the equipment changed.", opens: all });
   if (reasons.length > 0) return reasons;
 
-  if (outline.reviewedOn >= mondayOf(today)) return [];
-  return [...testReasons(basis, now, request, context), ...calendarReason(outline, frame), ...trainingReason(outline, request, context), ...horizonReason(outline, frame)];
+  if (research && research.foundOn !== outline.researchedOn) reasons.push({ kind: "research", text: "The research about these goals is new.", opens: all });
+  if (outline.reviewedOn >= mondayOf(today)) return reasons;
+  return [
+    ...reasons, ...testReasons(basis, now, request, context), ...calendarReason(outline, frame), ...trainingReason(outline, request, context),
+    ...recoveredReason(outline, context, today), ...horizonReason(outline, frame)
+  ];
 }
 
 /** The outline after a review without a reason: the same amounts, with the test dates as they are now. */
@@ -150,6 +159,16 @@ function trainingReason(outline: SeasonOutline, request: CoachRequest, context: 
   }];
 }
 
+/** A distance that was held back for the body gets its room again once nothing in the data says so any more. A note can outlive the pain, so now and then the coach looks for itself. */
+function recoveredReason({ heldBackBy, writtenOn }: SeasonOutline, context: CoachContext, today: DayKey): SeasonReason[] {
+  if (!heldBackBy) return [];
+  const opens = ["running"] as const;
+  if (!mayHoldBack(context)) return [{ kind: "recovered", text: `The distance was held back: "${heldBackBy}" Nothing in the data says so any more.`, opens }];
+  return daysFrom(writtenOn, today) >= REVIEW_LIMITS.heldBackDays
+    ? [{ kind: "recovered", text: `The distance is held back: "${heldBackBy}" Two weeks have passed, so see whether it still has to be.`, opens }]
+    : [];
+}
+
 function horizonReason(outline: SeasonOutline, frame: SeasonFrameWeek[]): SeasonReason[] {
   const ahead = Math.floor(daysFrom(frame[0].monday, outline.weeks.at(-1)?.monday ?? frame[0].monday) / 7) + 1;
   return ahead >= REVIEW_LIMITS.leastWeeksAhead ? [] : [{ kind: "horizon", text: `Only ${ahead} weeks of the outline are left, so it gets new weeks at its end.`, opens: [] }];
@@ -157,7 +176,12 @@ function horizonReason(outline: SeasonOutline, frame: SeasonFrameWeek[]): Season
 
 /** Written for these goals, days and this plan, so the weekly planners can still lean on it while it waits for its rewrite. */
 export function fitsTonight(reasons: SeasonReason[]): boolean {
-  return !reasons.some(({ kind }) => kind === "first" || kind === "version" || kind === "new_plan" || kind === "goal" || kind === "days");
+  return !reasons.some(({ kind }) => kind === "first" || kind === "new_plan" || kind === "goal" || kind === "days");
+}
+
+/** An outline made by older rules is no example for the new one, so the season coach does not get to see it. */
+export function writtenAfresh(reasons: SeasonReason[]): boolean {
+  return reasons.some(({ kind }) => kind === "version");
 }
 
 /** The topics that no reason touches: their weeks stay as they are. */

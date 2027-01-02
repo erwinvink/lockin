@@ -26,7 +26,8 @@ async function startProxy(t: TestContext, hosted: boolean, answers = "() => null
       require("node:fs").appendFileSync("outbound", String(url) + "\\n");
       if (String(url).endsWith("/models")) return Response.json({data: [{id:"gpt-6.1-sol"}]});
       if (init?.body) require("node:fs").appendFileSync("asked", init.body + "\\n");
-      const answer = init?.body && await answers(JSON.parse(init.body).text.format);
+      const body = init?.body && JSON.parse(init.body);
+      const answer = body && await answers(body.text.format, body);
       if (answer) return Response.json({id: "fake", status: "completed", output_text: JSON.stringify(answer)});
       return new Response("mock refusal", {status: 403});
     };`);
@@ -141,12 +142,15 @@ test("the deployment path still uses the upstream transport and records failure"
   assert.deepEqual(asked().slice(2), [["running_initial", "running_week_plan"]]);
 });
 
-/** A season coach for the fake upstream; the weekly planners get no answer from it. */
-const SEASON_ANSWER = `(format) => format.name !== "season_outline" ? null : {
-  summary: "Easy distance first.", whatChanged: "", later: "Then faster.", assumptions: [],
-  blocks: Array.from({length: format.schema.properties.blocks.minItems}, (_, index) => ({
-    block: index + 1, leads: "running_distance", strengthPurpose: "Clean sets.", readyWhen: "Three calm weeks.",
-    running: {biggestWeekKm: 12, longestRunKm: 5, purpose: "Easy distance."},
+/** A season coach for the fake upstream, who does what the request asks; the weekly planners get no answer from it. */
+const SEASON_ANSWER = `(format, body) => format.name !== "season_outline" ? null : {
+  summary: "Easy distance first.", whatChanged: "", later: "Then faster.", assumptions: [], evidence: [], heldBackBy: { complaint: "none", text: "" },
+  blocks: JSON.parse(body.input[1].content).calendar.blocks.map(({ block, leastWeekKm, hardRunWeeks }) => ({
+    block, leads: "running_distance", strengthPurpose: "Clean sets.", readyWhen: "Three calm weeks.",
+    running: {
+      biggestWeekKm: leastWeekKm ?? 12, longestRunKm: 7, runsPerWeek: 3, purpose: "Easy distance.",
+      hardRuns: hardRunWeeks.map((week, place) => ({week, runs: [{effort: "threshold", repeats: 2, meters: 400 + 100 * block + 10 * place, seconds: 0}]}))
+    },
     pullUps: {focus: "strength", weeklyReps: 40}, pushUps: {focus: "volume", weeklyReps: 120}, plank: {focus: "hold", weeklySeconds: 300}
   })),
   expectations: Object.fromEntries(["raceSeconds", "pullUps", "pushUps", "plankSeconds"].map(key => [key, {low: null, high: null, note: "A test will tell."}]))
@@ -157,10 +161,10 @@ const HELD_SEASON_ANSWER = `(() => {
   const answer = ${SEASON_ANSWER};
   const { existsSync, readFileSync } = require("node:fs");
   let seasons = 0;
-  return async (format) => {
-    if (format.name !== "season_outline" || ++seasons > 1) return answer(format);
+  return async (format, body) => {
+    if (format.name !== "season_outline" || ++seasons > 1) return answer(format, body);
     while (!existsSync("released")) await new Promise(resolve => setTimeout(resolve, 20));
-    return readFileSync("released", "utf8") === "refuse" ? null : answer(format);
+    return readFileSync("released", "utf8") === "refuse" ? null : answer(format, body);
   };
 })()`;
 
@@ -296,10 +300,11 @@ test("the half year that is written tonight gives this week's running its direct
   const [outline, running] = asked;
   assert.equal(outline.store, false);
   assert.equal(outline.text.format.strict, true);
-  assert.match(outline.input[0].content, /# Season coach[\s\S]*Reference: by-goal\.md/);
+  assert.match(outline.input[0].content, /# Season coach[\s\S]*Reference: running\.md[\s\S]*Reference: strength\.md/);
   assert.deepEqual(JSON.parse(outline.input[1].content).why, ["This is the first outline."]);
   const { seasonOutline } = JSON.parse(running.input[1].content).outputRules;
   assert.equal(seasonOutline.weeks[0].purpose, "Easy distance.");
+  assert.deepEqual(seasonOutline.weeks[0].hardRuns, ["2 x 500 m at threshold effort"]);
   // Kept on the server, although the week itself failed: tonight's second try does not pay for it again.
   const stored = JSON.parse(readFileSync(join(dir, ".data/auto-plan-state.json"), "utf8")).users["season-user"].season;
   assert.equal(stored.outline.summary, "Easy distance first.");
@@ -313,6 +318,21 @@ test("the half year that is written tonight gives this week's running its direct
   };
   assert.match(await facts(planned), /"halfYear":\{[^}]*"summary":"Easy distance first\."/);
   assert.doesNotMatch(await facts({ ...planned, goals: { ...planned.goals, pullUps: 20 } }), /halfYear/);
+});
+
+test("the running coach reads how long the runs are that make this week the week of the half year", { timeout: 15000 }, async t => {
+  const { dir, request } = await startProxy(t, true, SEASON_ANSWER);
+  // Three runs a week behind them, the last one yesterday.
+  const week = syntheticWeek();
+  const recentRuns = Array.from({ length: 18 }, (_, index) => ({
+    completedAt: new Date(Date.parse(week.weekStart) - (Math.floor((index * 7) / 3) + 0.6) * 24 * 60 * 60 * 1000).toISOString(),
+    distanceKm: index % 3 === 0 ? 7 : 5, movingSeconds: 1800, elevationGainM: 0, kind: index % 3 === 0 ? "long" : "easy"
+  }));
+  await request("/plan/trigger", { source: "manual", force: true, request: { ...week, userId: "season-user", planBlockStartedAt: week.weekStart, running: { ...week.running, recentRuns } } }, 500);
+  const running = readFileSync(join(dir, "asked"), "utf8").trim().split("\n").map(line => JSON.parse(line)).at(-1);
+  assert.equal(running.text.format.name, "running_week_plan");
+  const { weeks } = JSON.parse(running.input[1].content).outputRules.seasonOutline;
+  assert.ok(weeks.some((entry: { runsOnTheseDays?: object }) => entry.runsOnTheseDays), JSON.stringify(weeks));
 });
 
 test("piping approval or mixing modes cannot start a paid run", () => {

@@ -26,7 +26,9 @@ struct CalendarHalfYear: View {
                     VStack(alignment: .leading, spacing: 10) {
                         QuietText("You never have to catch up on a missed workout.")
                         RunningWeeks(words: words, weeks: weeks, now: now, chosen: chosen) { tappedWeek = weeks[$0].start }
-                        StrengthWeeks(words: words, weeks: weeks, now: now, chosen: chosen) { tappedWeek = weeks[$0].start }
+                        if weeks.contains(where: \.outline.hasStrength) {
+                            StrengthWeeks(words: words, weeks: weeks, now: now, chosen: chosen) { tappedWeek = weeks[$0].start }
+                        }
                     }
                     .sensoryFeedback(.selection, trigger: chosen)
                     SeasonSection("The way there") {
@@ -38,6 +40,7 @@ struct CalendarHalfYear: View {
                     }
                     let sources = results.compactMap(\.source) + outline.assumptions
                     SeasonSection("What it is based on") {
+                        ForEach(outline.evidence ?? [], id: \.text) { EvidenceText(evidence: $0) }
                         VStack(alignment: .leading, spacing: 7) {
                             ForEach(sources, id: \.self) { NoteText($0) }
                             NoteText(words.seasonNote)
@@ -98,6 +101,34 @@ private struct SeasonProse: View {
     }
 }
 
+/// What the coach found about the goals, with the pages to read it on.
+private struct EvidenceText: View {
+    var evidence: SeasonOutline.Evidence
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            SeasonProse(evidence.text)
+            Fitting(spacing: 14) {
+                ForEach(evidence.sources, id: \.url) { source in
+                    if let page = source.page {
+                        Link(destination: page) {
+                            HStack(spacing: 4) {
+                                Text(source.site).underline()
+                                Image(systemName: "arrow.up.right").imageScale(.small).accessibilityHidden(true)
+                            }
+                            .font(.lockinMeta.weight(.semibold))
+                            .foregroundStyle(AppTheme.text)
+                            .frame(minHeight: 30)
+                            .contentShape(Rectangle().inset(by: -7))
+                        }
+                        .accessibilityLabel("\(source.title), \(source.site)")
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// What is different in a half year that was written again.
 private struct ChangeCard: View {
     var text: String
@@ -136,19 +167,23 @@ struct ExpectedResult: Equatable {
     var isTime = false
     /// Nobody measured `now` yet.
     var isEstimate = false
+    /// "on 16 Jan", "in February"
+    var nextTest: String?
 
     /// The race first, then the three exercises.
-    static func all(_ expected: SeasonOutline.Expectations, profile: UserProfile, now: StrengthNumbers, race: RaceGoal?) -> [Self] {
+    static func all(
+        _ expected: SeasonOutline.Expectations, profile: UserProfile, now: StrengthNumbers, race: RaceGoal?, nextTest: (SeasonTrack) -> String? = { _ in nil }
+    ) -> [Self] {
         var results = [
-            Self(title: "Push-ups", unit: "in one set", now: now.pushUps, goal: profile.goalPushUps, expected: expected.pushUps),
-            Self(title: "Pull-ups", unit: "in one set", now: now.pullUps, goal: profile.goalPullUps, expected: expected.pullUps),
-            Self(title: "Plank", unit: "in one hold", now: now.plankSeconds, goal: profile.goalPlankSeconds, expected: expected.plankSeconds, isTime: true)
+            Self(title: "Push-ups", unit: "in one set", now: now.pushUps, goal: profile.goalPushUps, expected: expected.pushUps, nextTest: nextTest(.pushUps)),
+            Self(title: "Pull-ups", unit: "in one set", now: now.pullUps, goal: profile.goalPullUps, expected: expected.pullUps, nextTest: nextTest(.pullUps)),
+            Self(title: "Plank", unit: "in one hold", now: now.plankSeconds, goal: profile.goalPlankSeconds, expected: expected.plankSeconds, isTime: true, nextTest: nextTest(.plank))
         ]
         if let race, race.currentSeconds > 0 {
             let km = race.distanceKm
             results.insert(Self(
                 title: km == km.rounded() ? "\(Int(km))K" : runDistanceText(km: km), now: race.currentSeconds, goal: race.goalSeconds,
-                expected: expected.raceSeconds, isTime: true, isEstimate: race.currentMeasuredAt == nil
+                expected: expected.raceSeconds, isTime: true, isEstimate: race.currentMeasuredAt == nil, nextTest: race.isSpeedGoal ? nextTest(.running) : nil
             ), at: 0)
         }
         return results
@@ -162,7 +197,7 @@ struct ExpectedResult: Equatable {
     /// Still open: only a test can tell.
     var isOpen: Bool { range == nil }
 
-    var value: String { range.map { rangeText($0) { text(Int($0)) } } ?? "After a test" }
+    var value: String { range.map { rangeText($0) { text(wholeNumber($0)) } } ?? nextTest.map { "Test \($0)" } ?? "After a test" }
 
     var caption: String {
         "now \(isEstimate ? "about " : "")\(text(now))" + (goal > 0 ? ", goal \(text(goal))" : "")
@@ -224,19 +259,42 @@ private struct RunningWeeks: View {
                 Spacer(minLength: 0)
                 key
             }
-            VStack(alignment: .leading, spacing: 0) {
-                Fitting {
-                    AmountText(track: .running, week: weeks[chosen], size: 22)
-                    DoneText(track: .running, week: weeks[chosen])
+            ChosenWeek(weeks: weeks, chosen: chosen) { week in
+                VStack(alignment: .leading, spacing: 0) {
+                    Fitting {
+                        AmountText(track: .running, week: week, size: 22)
+                        DoneText(track: .running, week: week)
+                    }
+                    WeekText(words: words, week: week, track: .running)
                 }
-                Text(words.about(weeks[chosen], .running))
-                    .font(.lockinMeta.monospacedDigit())
-                    .foregroundStyle(AppTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            .accessibilityHidden(true)
             SeasonChart(track: .running, words: words, weeks: weeks, chosen: chosen, height: 92, onChoose: onChoose)
             MonthNames(weeks: weeks, now: now, onChoose: onChoose)
+            ForEach(words.distanceNotes, id: \.self) { NoteText($0) }
+            if weeks.contains(where: { $0.outline.hardRuns != nil }) {
+                ChosenWeek(weeks: weeks, chosen: chosen, alignment: .bottomLeading) { week in
+                    let hardRuns = week.outline.hardRunTexts
+                    Fitting {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(hardRuns.count > 1 ? "Hard runs" : "Hard run")
+                                .font(.trail(15, .semibold, relativeTo: .subheadline))
+                                .foregroundStyle(AppTheme.text)
+                            Text("km a week")
+                                .font(.trail(14, .regular, relativeTo: .subheadline))
+                                .foregroundStyle(AppTheme.muted)
+                        }
+                        Spacer(minLength: 0)
+                        // Around a race the half year leaves them open.
+                        Text(hardRuns.isEmpty ? week.outline.hardRuns == nil ? "–" : "none" : hardRuns.joined(separator: "\n"))
+                            .font(.trail(17, .bold, relativeTo: .headline).monospacedDigit())
+                            .foregroundStyle(hardRuns.isEmpty ? AppTheme.muted : AppTheme.text)
+                            .multilineTextAlignment(.trailing)
+                    }
+                }
+                .padding(.top, 13)
+                SeasonChart(track: .hardRuns, words: words, weeks: weeks, chosen: chosen, height: 52, onChoose: onChoose)
+                MonthNames(weeks: weeks, now: now, onChoose: onChoose)
+            }
         }
         .card(padding: 14)
     }
@@ -268,13 +326,9 @@ private struct StrengthWeeks: View {
         VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 WeeksTitle(icon: "dumbbell.fill", title: "Strength", unit: "weekly total of all sets")
-                Text(words.about(weeks[chosen], .pushUps))
-                    .font(.lockinMeta.monospacedDigit())
-                    .foregroundStyle(AppTheme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityHidden(true)
+                ChosenWeek(weeks: weeks, chosen: chosen) { WeekText(words: words, week: $0, track: .pushUps) }
             }
-            TestFlags(weeks: weeks, title: "Tests") { week in week.tests.contains(where: \.isOfStrength) }
+            TestFlags(weeks: weeks, title: "Tests", areOfStrength: true)
             ForEach([SeasonTrack.pushUps, .pullUps, .plank], id: \.self) { track in
                 if weeks.contains(where: { track.amount(in: $0.outline) != nil }) {
                     Fitting {
@@ -301,6 +355,42 @@ private struct StrengthWeeks: View {
             MonthNames(weeks: weeks, now: now, onChoose: onChoose)
         }
         .card(padding: 14)
+    }
+}
+
+/// What belongs to the chosen week, in the room of the week that takes the most:
+/// the charts under it stay where they are when a finger slides over the weeks.
+private struct ChosenWeek<Content: View>: View {
+    var weeks: [SeasonWeek]
+    var chosen: Int
+    var alignment = Alignment.topLeading
+    @ViewBuilder var content: (SeasonWeek) -> Content
+
+    var body: some View {
+        ZStack(alignment: alignment) {
+            ForEach(weeks.indices, id: \.self) { index in
+                content(weeks[index]).opacity(index == chosen ? 1 : 0)
+            }
+        }
+        // The charts say it.
+        .accessibilityHidden(true)
+    }
+}
+
+/// Where a week stands, and under it what is in it.
+private struct WeekText: View {
+    var words: CalendarWords
+    var week: SeasonWeek
+    var track: SeasonTrack
+
+    var body: some View {
+        let contents = words.contents(of: week, track)
+        VStack(alignment: .leading, spacing: 0) {
+            Text(words.name(of: week)).foregroundStyle(AppTheme.muted)
+            if !contents.isEmpty { Text(keepingAmountsTogether(contents)).foregroundStyle(AppTheme.text) }
+        }
+        .font(.lockinMeta.monospacedDigit())
+        .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -375,10 +465,10 @@ private struct DoneText: View {
 private struct TestFlags: View {
     var weeks: [SeasonWeek]
     var title = ""
-    var isTested: (SeasonOutline.Week) -> Bool
+    var areOfStrength: Bool
 
     var body: some View {
-        let tested = weeks.indices.filter { isTested(weeks[$0].outline) }
+        let tested = weeks.indices.filter { !weeks[$0].outline.tests(ofStrength: areOfStrength).isEmpty }
         WeekLayout(count: weeks.count) {
             ForEach(tested, id: \.self) { index in
                 RaceIcon(size: 17)
@@ -413,17 +503,20 @@ private struct SeasonChart: View {
 
     var body: some View {
         VStack(spacing: 5) {
-            WeekLayout(count: weeks.count) {
-                ForEach(track.phases(in: weeks), id: \.weeks.lowerBound) { phase in
-                    PhaseLine(title: phase.title, isChosen: phase.weeks.contains(chosen))
-                        .over(phase.weeks)
+            // The hard runs have the aims of the running above them.
+            if track != .hardRuns {
+                WeekLayout(count: weeks.count) {
+                    ForEach(track.phases(in: weeks), id: \.weeks.lowerBound) { phase in
+                        PhaseLine(title: phase.title, isChosen: phase.weeks.contains(chosen))
+                            .over(phase.weeks)
+                    }
                 }
+                .padding(.trailing, Self.axisWidth)
             }
-            .padding(.trailing, Self.axisWidth)
             VStack(spacing: 3) {
                 // The strength tests have one row for the three exercises.
                 if track == .running {
-                    TestFlags(weeks: weeks) { week in week.tests.contains { !$0.isOfStrength } }
+                    TestFlags(weeks: weeks, areOfStrength: false)
                 }
                 bars
             }
@@ -470,6 +563,8 @@ private struct SeasonChart: View {
                     ZStack(alignment: .bottom) {
                         Rectangle().fill(atMostTint).frame(height: high(amount?.high ?? 0))
                         Rectangle().fill(index == chosen ? AppTheme.text : atLeastTint).frame(height: high(amount?.low ?? 0))
+                        // A timed 5K is a test and no heavy week.
+                        Rectangle().fill(AppTheme.sign).frame(height: high(track.tested(in: weeks[index].outline)))
                         Rectangle().fill(AppTheme.markerGreen).frame(height: high(weeks[index].done[track] ?? 0))
                     }
                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 3, topTrailingRadius: 3, style: .continuous))
@@ -625,6 +720,29 @@ struct SeasonPart: Identifiable, Equatable {
     var choice: SeasonOutline.Choice?
 
     var id: Date { weeks[0].start }
+
+    /// "3 building weeks, 1 easier"; around a race only how many weeks it takes.
+    var cycleText: String {
+        let building = weeks.filter { $0.outline.kind == "loading" }.count
+        func count(_ weeks: Int, _ kind: String = "") -> String { "\(weeks) \(kind)\(weeks == 1 ? "week" : "weeks")" }
+        guard building > 0 else { return count(weeks.count) }
+        return count(building, "building ") + (building < weeks.count ? ", \(weeks.count - building) easier" : "")
+    }
+
+    /// How far it goes and how its hard runs grow: "Up to 22 km a week, 3 to 5 × 1 km tempo".
+    var runningText: String? {
+        let building = weeks.map(\.outline).filter { $0.kind == "loading" }
+        let own = building.isEmpty ? weeks.map(\.outline) : building
+        let hardRuns = own.compactMap(\.hardRuns).filter { !$0.isEmpty }
+        var texts: [String] = []
+        if let most = own.compactMap(\.km?.high).max() { texts.append("Up to \(SeasonTrack.running.text(.init(low: most, high: most))) a week") }
+        if var before = hardRuns.first, let last = hardRuns.last {
+            texts.append(listText(last.map { run in
+                before.firstIndex { $0.effort == run.effort }.map { run.text(from: before.remove(at: $0)) } ?? run.text
+            }))
+        }
+        return texts.isEmpty ? nil : texts.joined(separator: ", ")
+    }
 }
 
 /// Along a trail, the part that is under way or comes next opened up.
@@ -681,10 +799,17 @@ private struct SeasonParts: View {
                 Text(part.title)
                     .font(.lockinRowTitle)
                     .foregroundStyle(AppTheme.text)
-                Text(dates(of: part))
-                    .font(.lockinMeta.monospacedDigit())
-                    .foregroundStyle(AppTheme.muted)
+                Group {
+                    Text(dates(of: part))
+                    // Open, its table says it week by week.
+                    if !isOpen, let running = part.runningText { Text(keepingAmountsTogether(running)) }
+                }
+                .font(.lockinMeta.monospacedDigit())
+                .foregroundStyle(AppTheme.muted)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.vertical, 8)
             Spacer(minLength: 0)
             Image(systemName: "chevron.down")
                 .font(.system(size: 13, weight: .semibold))
@@ -697,10 +822,9 @@ private struct SeasonParts: View {
     }
 
     private func dates(of part: SeasonPart) -> String {
-        let count = part.weeks.count
         let first = part.weeks[0].start.formatted(.dateTime.day().month(.abbreviated))
-        let last = lastDay(of: part.weeks[count - 1]).formatted(.dateTime.day().month(.abbreviated))
-        return "\(first) – \(last), \(count) \(count == 1 ? "week" : "weeks")"
+        let last = lastDay(of: part.weeks[part.weeks.count - 1]).formatted(.dateTime.day().month(.abbreviated))
+        return "\(first) – \(last), \(part.cycleText)"
     }
 }
 
@@ -712,11 +836,17 @@ private struct SeasonPartDetails: View {
         VStack(alignment: .leading, spacing: 9) {
             if let choice = part.choice {
                 line("figure.run", choice.runningPurpose, says: "Running")
+            }
+            WeekTable(weeks: part.weeks, today: today, columns: WeekColumn.running, isOfStrength: false)
+                .padding(.vertical, 5)
+            if let choice = part.choice, part.weeks.contains(where: \.outline.hasStrength) {
                 line("dumbbell.fill", choice.strengthPurpose, says: "Strength")
+            }
+            WeekTable(weeks: part.weeks, today: today, columns: WeekColumn.strength, isOfStrength: true)
+                .padding(.vertical, 5)
+            if let choice = part.choice {
                 line("signpost.right.fill", "What shows you are ready: \(choice.readyWhen.prefix(1).lowercased() + choice.readyWhen.dropFirst())", says: "")
             }
-            WeekTable(weeks: part.weeks, today: today)
-                .padding(.top, 5)
         }
     }
 
@@ -734,28 +864,64 @@ private struct SeasonPartDetails: View {
     }
 }
 
+/// One thing the half year says about every week.
+struct WeekColumn {
+    struct Cell: Equatable {
+        var text: String
+        /// Small under it.
+        var note = ""
+    }
+
+    var title: String
+    /// None where the week has nothing of it.
+    var cells: (SeasonOutline.Week) -> [Cell]
+    /// The same on a line of its own, for large text: "16–18 km", "4 runs".
+    var line: (SeasonOutline.Week) -> String?
+
+    static let running = [
+        amount("km", of: .running, line: SeasonTrack.running.text),
+        WeekColumn(title: "Runs") { $0.runs.map { [Cell(text: "\($0)")] } ?? [] } line: { $0.runs.map(runCount) },
+        WeekColumn(title: "Longest") { $0.longestRunKm.map { [Cell(text: kmNumber($0))] } ?? [] } line: { $0.longestRunKm.map { "Longest \(runDistanceText(km: $0))" } },
+        WeekColumn(title: "Hard run") { week in
+            guard let hardRuns = week.hardRuns else { return [] }
+            return (week.isTimed ? [Cell(text: "5K", note: "timed")] : []) + hardRuns.map { Cell(text: $0.amount, note: $0.kind) }
+        } line: { week in
+            week.hardRuns == nil || week.hardRunTexts.isEmpty ? nil : week.hardRunTexts.joined(separator: ", ")
+        }
+    ]
+    static let strength = [SeasonTrack.pushUps, .pullUps, .plank].map { track in amount(track.title, of: track) { "\(track.title) \(track.text($0))" } }
+
+    private static func amount(_ title: String, of track: SeasonTrack, line: @escaping (SeasonOutline.Amount) -> String) -> Self {
+        WeekColumn(title: title) { week in track.amount(in: week).map { [Cell(text: rangeText($0, track.number))] } ?? [] } line: { track.amount(in: $0).map(line) }
+    }
+}
+
 /// The same amounts as the bars, in numbers.
 private struct WeekTable: View {
     var weeks: [SeasonWeek]
     var today: Date
+    var columns: [WeekColumn]
+    var isOfStrength: Bool
 
     var body: some View {
-        let tracks = SeasonTrack.allCases.filter { track in weeks.contains { track.amount(in: $0.outline) != nil } }
-        ViewThatFits(in: .horizontal) {
-            table(of: tracks, size: 12.5, spacing: 11)
-            // For a narrow phone.
-            table(of: tracks, size: 11.5, spacing: 7)
-            list(of: tracks)
+        let columns = columns.filter { column in weeks.contains { !column.cells($0.outline).isEmpty } }
+        if !columns.isEmpty {
+            ViewThatFits(in: .horizontal) {
+                table(of: columns, size: 12.5, spacing: 11)
+                // For a narrow phone.
+                table(of: columns, size: 11.5, spacing: 7)
+                list(of: columns)
+            }
+            .foregroundStyle(AppTheme.bodyText)
         }
-        .foregroundStyle(AppTheme.bodyText)
     }
 
-    private func table(of tracks: [SeasonTrack], size: CGFloat, spacing: CGFloat) -> some View {
+    private func table(of columns: [WeekColumn], size: CGFloat, spacing: CGFloat) -> some View {
         Grid(alignment: .trailingFirstTextBaseline, horizontalSpacing: spacing, verticalSpacing: 6) {
             GridRow {
                 Text("Week")
                     .frame(maxWidth: .infinity, alignment: .leading)
-                ForEach(tracks, id: \.self) { Text($0 == .running ? "km" : $0.title) }
+                ForEach(columns, id: \.title) { Text($0.title) }
             }
             .foregroundStyle(AppTheme.muted)
             ForEach(weeks) { week in
@@ -763,8 +929,16 @@ private struct WeekTable: View {
                 GridRow {
                     name(of: week, size: size)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    ForEach(tracks, id: \.self) { track in
-                        Text(track.amount(in: week.outline).map { rangeText($0, track.number) } ?? "–")
+                    ForEach(columns, id: \.title) { column in
+                        let cells = column.cells(week.outline)
+                        VStack(alignment: .trailing, spacing: 1) {
+                            if cells.isEmpty { Text("–") }
+                            ForEach(Array(cells.enumerated()), id: \.offset) { _, cell in
+                                Text(cell.text)
+                                if !cell.note.isEmpty { small(cell.note) }
+                            }
+                        }
+                        .fixedSize()
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -774,18 +948,22 @@ private struct WeekTable: View {
     }
 
     /// For large text.
-    private func list(of tracks: [SeasonTrack]) -> some View {
+    private func list(of columns: [WeekColumn]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(weeks) { week in
                 VStack(alignment: .leading, spacing: 2) {
                     name(of: week, size: 13)
-                    ForEach(tracks, id: \.self) { track in
-                        Text("\(track.title) \(track.amount(in: week.outline).map(track.text) ?? "–")")
-                    }
+                    ForEach(columns.compactMap { $0.line(week.outline) }, id: \.self) { Text($0) }
                 }
             }
         }
         .font(.lockinMeta.monospacedDigit())
+    }
+
+    private func small(_ text: String) -> some View {
+        Text(text)
+            .font(.trail(11, .regular, relativeTo: .caption2))
+            .foregroundStyle(AppTheme.muted)
     }
 
     private func name(of week: SeasonWeek, size: CGFloat) -> some View {
@@ -794,18 +972,14 @@ private struct WeekTable: View {
                 Text(week.start, format: .dateTime.day().month(.abbreviated))
                     .font(.trail(size, week.contains(today) ? .bold : .regular, relativeTo: .footnote).monospacedDigit())
                     .foregroundStyle(AppTheme.text)
-                if !week.outline.tests.isEmpty {
+                if !week.outline.tests(ofStrength: isOfStrength).isEmpty {
                     RaceIcon(size: 14)
                         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + size / 3 }
                         .accessibilityHidden(false)
                         .accessibilityLabel("Test")
                 }
             }
-            if let kind = weekKindText(week.outline.kind) {
-                Text(kind)
-                    .font(.trail(11, .regular, relativeTo: .caption2))
-                    .foregroundStyle(AppTheme.muted)
-            }
+            if let kind = weekKindText(week.outline.kind) { small(kind) }
         }
         .fixedSize()
     }
@@ -886,6 +1060,8 @@ struct SketchedWeek: View {
 
 // MARK: - Words
 
+private func runCount(_ runs: Int) -> String { "\(runs) \(runs == 1 ? "run" : "runs")" }
+
 private func lastDay(of week: SeasonWeek) -> Date {
     Calendar.current.date(byAdding: .day, value: -1, to: week.days.upperBound) ?? week.start
 }
@@ -893,8 +1069,20 @@ private func lastDay(of week: SeasonWeek) -> Date {
 /// "pull-ups and push-ups", "pull-ups, push-ups and the plank"
 private func testedText(_ metrics: [String]) -> String {
     let names = metrics.compactMap { ["pullUps": "pull-ups", "pushUps": "push-ups", "plankSeconds": "the plank"][$0] }
-    guard let last = names.last, names.count > 1 else { return names.first ?? "your strength" }
-    return "\(names.dropLast().joined(separator: ", ")) and \(last)"
+    return names.isEmpty ? "your strength" : listText(names)
+}
+
+/// "a, b and c"
+private func listText(_ parts: [String]) -> String {
+    guard let last = parts.last, parts.count > 1 else { return parts.first ?? "" }
+    return "\(parts.dropLast().joined(separator: ", ")) and \(last)"
+}
+
+/// So that no line ends inside "3 to 4 × 800 m".
+func keepingAmountsTogether(_ text: String) -> String {
+    text.replacingOccurrences(
+        of: "(?<=[0-9]) (?=×|k?m\\b|sec\\b|min\\b|to [0-9]+ ×)|(?<=×) |(?<=\\bto) (?=[0-9]+ ×)", with: "\u{00A0}", options: .regularExpression
+    )
 }
 
 extension CalendarWords {
@@ -920,38 +1108,74 @@ extension CalendarWords {
         return "\(written.map { "Written on \($0). " } ?? "")It changes after a test, with a new goal, or when your training turns out different."
     }
 
-    /// Under the amount of the chosen week: "This week, longest run about 8 km".
-    func about(_ week: SeasonWeek, _ track: SeasonTrack) -> String {
-        var parts = [relativeWeekName(week.start, today: training.today) ?? weekRangeText(week.start)]
-        if let kind = weekKindText(week.outline.kind) { parts.append("\(kind) week") }
-        // Next to the range the kilometres of the plan, once it has the whole week.
-        let planned = training.trainingWeek(of: week.start)
-        if track == .running, planned.openKm > 0, planned.days.last.map({ training.isPlanned($0.date) }) == true {
-            parts.append("\(runDistanceText(km: planned.ranKm + planned.openKm)) planned")
-        }
-        let tests = week.outline.tests.filter { $0.isOfStrength == (track != .running) }
-        parts += tests.map { event in
+    /// "This week, building week 1 of 3"
+    func name(of week: SeasonWeek) -> String {
+        [relativeWeekName(week.start, today: training.today) ?? weekRangeText(week.start), cycleText(week)].compactMap { $0 }.joined(separator: ", ")
+    }
+
+    /// What is in it: "5 runs, longest 9 km, hard run 4 × 1 km tempo", "Test of pull-ups".
+    func contents(of week: SeasonWeek, _ track: SeasonTrack) -> String {
+        let outline = week.outline
+        let tests = outline.tests(ofStrength: track.isStrength)
+        var parts = tests.map { event in
             if event.isOfStrength { return "test of \(testedText(event.metrics ?? []))" }
             let day = event.date.flatMap(Calendar.current.day).map { " on \($0.formatted(.dateTime.weekday(.wide)))" } ?? ""
             return (event.kind == SketchDay.timedFiveK ? "timed 5K" : event.name ?? "race") + day
         }
-        if track == .running, tests.isEmpty, let longest = week.outline.longestRunKm { parts.append("longest run about \(runDistanceText(km: longest))") }
-        return parts.joined(separator: ", ")
+        if track == .running {
+            if outline.runs == 0 { return "No runs" }
+            if let runs = outline.runs { parts.insert(runCount(runs), at: 0) }
+            if tests.isEmpty, let longest = outline.longestRunKm { parts.append("longest \(runDistanceText(km: longest))") }
+        }
+        if !track.isStrength, let hardRuns = outline.hardRuns, !(hardRuns.isEmpty && outline.isTimed) {
+            let texts = listText(hardRuns.map(\.text))
+            // The chart of the hard runs says itself what it is about.
+            let name = track == .hardRuns ? "" : hardRuns.count > 1 ? "hard runs " : "hard run "
+            parts.append(hardRuns.isEmpty ? track == .hardRuns ? "none" : "no hard run" : name + texts)
+        }
+        let text = parts.joined(separator: ", ")
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    /// Where a week stands between the last easier week and the next one:
+    /// "building week 2 of 3", "easier week".
+    private func cycleText(_ week: SeasonWeek) -> String? {
+        if let kind = weekKindText(week.outline.kind) { return "\(kind) week" }
+        let building = training.seasonWeeks.filter { $0.block != nil && $0.block == week.block && $0.outline.kind == "loading" }
+        guard building.count > 1, let index = building.firstIndex(of: week) else { return nil }
+        return "building week \(index + 1) of \(building.count)"
+    }
+
+    /// Of a strength test only the week is known: the month most of it is in.
+    func nextTest(of track: SeasonTrack) -> String? {
+        if track == .running { return training.nextTimedFiveK.map { "on \($0.formatted(.dateTime.day().month(.abbreviated)))" } }
+        let week = training.seasonWeeks.first { week in
+            week.days.upperBound > training.today && !training.isBehind(testOf: track, in: week)
+                && week.outline.tests(ofStrength: true).contains { $0.metrics?.compactMap(SeasonTrack.init(metric:)).contains(track) == true }
+        }
+        return week.flatMap { Calendar.current.date(byAdding: .day, value: 3, to: $0.start) }.map { "in \($0.formatted(.dateTime.month(.wide)))" }
+    }
+
+    /// What the distance is measured against, and what keeps it low for now.
+    var distanceNotes: [String] {
+        let outline = training.season?.outline
+        return [outline?.usualWeekKm.map { "Runners with your goal usually run \(SeasonTrack.running.text($0)) a week." }, outline?.heldBackBy].compactMap { $0 }
     }
 
     /// The chosen week, read aloud.
     func spokenText(_ week: SeasonWeek, _ track: SeasonTrack) -> String {
-        let amount = track.amount(in: week.outline).map { track.text($0).replacingOccurrences(of: "–", with: " to ") }
-        let done = week.done[track].map { "\(track.number($0)) done" }
-        let aim = track.phases(in: [week]).first?.title ?? ""
-        return [about(week, track), amount ?? "", done ?? "", aim.isEmpty ? "" : "aim: \(aim.lowercased())"].filter { !$0.isEmpty }.joined(separator: ", ")
+        var parts = [name(of: week), contents(of: week, track)]
+        parts.append(track.amount(in: week.outline).map { track.text($0).replacingOccurrences(of: "–", with: " to ") } ?? "")
+        parts.append(week.done[track].map { "\(track.text(.init(low: $0, high: $0))) done" } ?? "")
+        let aim = track == .hardRuns ? "" : track.aim(of: week)
+        parts.append(aim.isEmpty ? "" : "aim: \(aim.lowercased())")
+        return parts.filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     var seasonParts: [SeasonPart] {
-        let weeks = training.seasonWeeks
+        let weeks = Dictionary(grouping: training.seasonWeeks) { $0.block?.from }
         return (training.season?.outline.blocks ?? []).compactMap { block in
-            let own = weeks.filter { $0.block == block }
-            guard let first = own.first, let last = own.last else { return nil }
+            guard let own = weeks[block.from], let first = own.first, let last = own.last else { return nil }
             let aim = SeasonTrack.running.aim(of: first)
             let title = switch block.choice?.leads {
             case nil: first.outline.kind == "after_race" ? "After the race" : "Up to the race"
@@ -979,20 +1203,23 @@ extension CalendarWords {
         guard let outline = week.outline else { return nil }
         let kind = weekKindText(outline.kind).map { "\($0) week" } ?? ""
         // An easier week is easier on purpose; what the coach aims at counts for the others.
-        let choice = kind.isEmpty ? training.seasonWeeks.first { $0.outline == outline }?.block?.choice : nil
+        let choice = kind.isEmpty ? training.seasonWeeks.first { $0.outline.monday == outline.monday }?.block?.choice : nil
         var rows: [WeekSketch.Row] = []
         if let km = outline.km {
+            // As many as there are on the days above it, once those are sketched.
             let isSketched = week.days.contains { $0.sketch?.run != nil && $0.sketch?.isTest == false }
-            let runs = week.days.filter { $0.sketch?.run != nil || $0.entries.contains(where: \.isRun) }.count
-            let count = isSketched ? "\(runs) \(runs == 1 ? "run" : "runs")" : nil
-            let longest = outline.tests.contains { !$0.isOfStrength } ? nil : outline.longestRunKm.map { runDistanceText(km: $0) }
+            let runs = isSketched ? week.days.filter { $0.sketch?.run != nil || $0.entries.contains(where: \.isRun) }.count : outline.runs
+            let count = runs.map(runCount)
+            let longest = !outline.tests(ofStrength: false).isEmpty ? nil : outline.longestRunKm.map { runDistanceText(km: $0) }
             let line = switch (count, longest) {
             case let (count?, longest?): "\(count), the longest about \(longest)"
             case let (count?, nil): count
             case let (nil, longest?): "Longest run about \(longest)"
             case (nil, nil): ""
             }
-            rows.append(.init(icon: .run, title: SeasonTrack.running.text(km), lines: line.isEmpty ? [] : [line], note: choice?.runningPurpose ?? ""))
+            rows.append(.init(
+                icon: .run, title: SeasonTrack.running.text(km), lines: (line.isEmpty ? [] : [line]) + hardRunLines(of: week), note: choice?.runningPurpose ?? ""
+            ))
         }
         rows += outline.tests.map { event in
             guard !event.isOfStrength else {
@@ -1021,9 +1248,16 @@ extension CalendarWords {
         )
     }
 
+    /// "Hard run on Thursday: 4 × 1 km tempo", without a day as long as that is not known.
+    private func hardRunLines(of week: CalendarWeek) -> [String] {
+        let sketched = week.days.compactMap { day in day.sketch?.hardRun.map { (day: " on \(day.date.formatted(.dateTime.weekday(.wide)))", run: $0) } }
+        let runs = sketched.isEmpty ? (week.outline?.hardRuns ?? []).map { (day: "", run: $0) } : sketched
+        return runs.map { "Hard run\($0.day): \($0.run.text)" }
+    }
+
     /// "Probably an easy run and strength"
     func spokenText(_ sketch: SketchDay) -> String? {
-        let run = sketch.run.flatMap {
+        let run = sketch.hardRun?.text ?? sketch.run.flatMap {
             ["easy": "an easy run", "quality": "a faster run", "long": "a long run", SketchDay.timedFiveK: "the timed 5K", SketchDay.race: "the race"][$0]
         }
         let parts = [run, sketch.strength == true ? "strength" : nil].compactMap { $0 }

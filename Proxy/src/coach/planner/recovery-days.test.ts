@@ -119,6 +119,22 @@ function fridayBeforeRace(easierWeekKm: number, extraOnMonday = 0, runningDays =
   return seasonContext(request);
 }
 
+test("the week before an easier week has had its hard run when the days that are over hold one", () => {
+  // Wednesday: Thursday and Saturday are the last runs of the normal week, and Tuesday the 12th is light.
+  const floor = (today: DayKey, kinds: Record<DayKey, string>) => {
+    const request = requestOn(today);
+    const recentRuns = request.running!.recentRuns.map((done) => ({ ...done, kind: kinds[done.completedAt.slice(0, 10)] ?? done.kind }));
+    return runningGuardrails(seasonContext({ ...request, running: { ...request.running!, recentRuns } })).floors.qualityRun;
+  };
+  assert.equal(floor("2027-01-06", {}).required, true, "Tuesday was easy, so Thursday can still be the hard one");
+  assert.equal(floor("2027-01-06", { "2027-01-02": "tempo" }).required, true, "last Saturday belongs to the week before");
+  const had = floor("2027-01-06", { "2027-01-05": "tempo" });
+  assert.equal(had.required, false);
+  assert.match(had.reason, /^the days before the recovery week already had their tempo run/);
+  // In the middle of normal weeks the plan itself holds the next Tuesday.
+  assert.equal(floor("2026-12-30", { "2026-12-29": "tempo" }).required, true);
+});
+
 test("a long run that an easier week keeps short may be shorter than a run of the normal week after it", () => {
   // 12 of the 15 km are done, so 3 km are left for Saturday.
   const context = fridayBeforeRace(20);

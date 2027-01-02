@@ -503,6 +503,23 @@ extension TrainingTests {
         XCTAssertEqual(hard(.intervals), [true, true, false, true, false, true])
     }
 
+    /// Nobody planned it, so the easy legs around it tell whether the rest was hard.
+    func testTheMainPartOfAnExtraRunIsHardWhenItWasFasterThanTheRest() {
+        func hard(_ laps: [RunLap]) -> [Bool?] {
+            let km = laps.reduce(0) { $0 + Double($1.meters) } / 1_000
+            return finishedRunBlocks(of: RunLog(distanceKm: km, movingSeconds: Int(laps.reduce(0) { $0 + $1.seconds }), laps: laps), plannedKind: nil).map(\.isHard)
+        }
+        XCTAssertEqual(hard([lap("warmup", 1_000, 390), lap("work", 10_000, 3_380), lap("cooldown", 500, 200)]), [false, true, false])
+        XCTAssertEqual(hard([lap("work", 400, 120), lap("recover", 0, 60), lap("work", 400, 122)]), [true, false, true])
+        XCTAssertEqual(hard([lap("warmup", 1_400, 600), lap("work", 4_500, 1_800), lap("cooldown", 700, 300)]), [false, false, false], "An easy run of the watch itself")
+        XCTAssertEqual(hard([lap("work", 1_000, 400), lap("work", 1_000, 390)]), [false, false], "Nothing around it")
+        XCTAssertEqual(hard([lap("run", 1_000, 400), lap("run", 1_000, 390)]), [nil, nil], "Its kilometres")
+        // Walking between the strides is no measure of easy running, with a warm-up or without one.
+        let strides = [lap("work", 82, 20), lap("recover", 100, 80), lap("work", 82, 20), lap("recover", 100, 80)]
+        XCTAssertEqual(hard([lap("work", 5_000, 2_000)] + strides + [lap("work", 700, 280)]), [false, true, false, true, false, false])
+        XCTAssertEqual(hard([lap("warmup", 1_000, 400), lap("work", 4_000, 1_580)] + strides), [false, false, true, false, true, false])
+    }
+
     func testABlockIsAsWideAsItLasts() {
         let layout = RunBlocksLayout(seconds: [600, 300, 300], width: 124, gap: 2, narrowest: 3)
 

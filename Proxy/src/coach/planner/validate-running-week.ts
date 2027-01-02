@@ -258,7 +258,9 @@ function runsBesideLongRunDay(sessions: RunningWeek["sessions"], longRunDayOffse
  * guardrails.floors says they are lifted.
  */
 function floorMessages(week: RunningWeek, guardrails: RunningGuardrails): string[] {
-  if (week.sessions.length < RUNNING_FLOOR_LIMITS.minRuns) return [];
+  const todayCounts = todayCountsAsRun(guardrails.today);
+  const runs = week.sessions.length + (todayCounts ? 1 : 0);
+  if (runs < RUNNING_FLOOR_LIMITS.minRuns) return [];
   const { qualityRun, weeklyKm } = guardrails.floors;
   const messages: string[] = [];
   // Every computed relaxation lifts both floors; free text and safety flags never do.
@@ -273,7 +275,7 @@ function floorMessages(week: RunningWeek, guardrails: RunningGuardrails): string
       ? `a later day that is not next to the long run and not in the next ${WELLNESS_GATE_LIMITS.gateHours} hours`
       : "a day that is not next to the long run";
     messages.push(
-      `This week needs at least one quality session (${qualityRun.reason}): it has ${week.sessions.length} runs and none of them is a tempo, interval or hill run that counts. Make an easy run on ${where} a tempo, interval or hill session; ${liftedBy}.`
+      `This week needs at least one quality session (${qualityRun.reason}): it has ${runs} runs${todayCounts ? " over the 7 days" : ""} and none of them is a tempo, interval or hill run that counts. Make an easy run on ${where} a tempo, interval or hill session; ${liftedBy}.`
     );
   }
   if (weeklyKm.minKm !== null) {

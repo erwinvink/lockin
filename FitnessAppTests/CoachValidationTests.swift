@@ -664,6 +664,27 @@ final class CoachValidationTests: XCTestCase {
         XCTAssertEqual(runs.map(\.rpe), [nil, nil, nil, 8])
     }
 
+    /// The run sheet asks for "anything that hurt", so the coach has to read it.
+    func testMakeCoachRequestSendsWhatTheAthleteWroteWithARun() throws {
+        let weekStart = try XCTUnwrap(Calendar.current.date(from: DateComponents(year: 2026, month: 6, day: 8)))
+        let runLogs = [
+            RunLog(completedAt: weekStart.addingTimeInterval(-2 * 86_400), distanceKm: 6, movingSeconds: 2_300, notes: " Left calf hurt from km 3.\n"),
+            RunLog(completedAt: weekStart.addingTimeInterval(-86_400), distanceKm: 5, movingSeconds: 1_900, notes: " ")
+        ]
+
+        let request = makeCoachRequest(
+            profile: runningProfileFixture(runningDays: [.tuesday, .saturday], longRunDay: .saturday),
+            modelID: "gpt-5-mini",
+            logs: [],
+            sessions: [],
+            raceGoal: raceGoalFixture(),
+            runLogs: runLogs,
+            weekStart: weekStart
+        )
+
+        XCTAssertEqual(try XCTUnwrap(request.running).recentRuns.map(\.notes), ["Left calf hurt from km 3.", nil])
+    }
+
     /// Two runs on one day: only the app knows which planned run each one was.
     /// The watch names easy running, strides and repetitions alike.
     func testMakeCoachRequestSendsLapsOnlyForRunsWithRepetitions() throws {

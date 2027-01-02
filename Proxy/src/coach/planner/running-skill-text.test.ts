@@ -7,6 +7,7 @@ import { RECOVERY_CYCLE } from "./periodization";
 import { RECOVERY_RUN_LIMITS, TAPER_LIMITS } from "./running-phase-limits";
 import { fitRunSteps, RUN_STEP_LIMITS } from "./run-steps";
 import { SEASON_LIMITS } from "./season";
+import { COMPLAINTS } from "./season-distance";
 import type { RunWorkoutLine } from "./types";
 import { WELLNESS_GATE_LIMITS } from "./wellness-gate";
 
@@ -16,6 +17,7 @@ const ROOT = join(process.cwd(), "src", "coach", "skills", "running-coach-planne
 const SKILL = readFileSync(join(ROOT, "SKILL.md"), "utf8");
 const LIMITS = readFileSync(join(ROOT, "references", "limits.md"), "utf8");
 const FIVE_K = readFileSync(join(ROOT, "references", "5k-speed.md"), "utf8");
+const SCHEMA = JSON.parse(readFileSync(join(ROOT, "references", "running-week.schema.json"), "utf8"));
 const pct = (ratio: number) => `${Math.round(ratio * 100)}%`;
 
 test("the running limits reference carries the code's numbers", () => {
@@ -58,16 +60,35 @@ test("the running skill stays short and leaves the computed limits to the reques
 });
 
 // season-direction.ts sends these; the skill says how to use them.
-test("the running skill uses the half-year outline as a direction and never as a debt", () => {
+test("the running skill makes the days add up to the half year, and never as a debt", () => {
   const section = SKILL.split("\n## ").find((text) => text.startsWith("The half-year outline"));
   assert.ok(section, "SKILL.md explains the outline");
-  for (const field of ["outputRules.seasonOutline", "purpose", "wholeWeek", "doneAndToday"]) assert.ok(section.includes(`\`${field}\``), field);
-  assert.match(section, /never earns an extra run/);
-  assert.match(section, /missed kilometres stay behind/);
+  for (const field of ["outputRules.seasonOutline", "purpose", "wholeWeek", "doneAndToday", "runsOnTheseDays", "dayOffsets", "hardRuns", "heldBackBy"]) assert.ok(section.includes(`\`${field}\``), field);
+  assert.match(section, /the number of runs, the long run, and the others on average\. A hard run with its warm-up is longer, so the easy runs are shorter, down to 3 km/);
+  assert.match(section, /In a range of runs, the extra ones can come later\./, "a run the week has no room for is not in the number");
+  assert.doesNotMatch(section, /still needs/, "the whole week less what is done is another number of runs after a missed or an extra one");
+  assert.match(section, /Missed and extra runs and tonight's limits are already in it: there is nothing to catch up/, "the number of runs done and told is not always that of the week");
+  assert.match(section, /Start from them: the same effort, about the same work/);
+  assert.match(section, /You choose pace, jogs and day, or a later day of that week/, "the plan may hold only the first days of a week");
+  assert.match(section, /On tired legs or after a bad one: fewer repetitions, not fewer kilometres\./, "only a complaint takes distance off");
+  assert.doesNotMatch(SKILL, /never earns an extra run|a direction, not a target/, "the days have to add up");
+  assert.match(FIVE_K, /When the half-year outline names the week's hard runs, start from those/);
+});
+
+test("the coach can say which complaint keeps the week under the half year, before it writes the runs", () => {
+  const { heldBackBy } = SCHEMA.properties;
+  assert.deepEqual(SCHEMA.required, ["summary", "safetyFlags", "heldBackBy", "sessions"]);
+  assert.deepEqual(Object.keys(SCHEMA.properties), SCHEMA.required);
+  assert.deepEqual(heldBackBy.properties.complaint, { type: "string", enum: [...COMPLAINTS] });
+  assert.deepEqual([heldBackBy.required, heldBackBy.additionalProperties], [Object.keys(heldBackBy.properties), false]);
+  assert.match(SKILL, /a complaint that is there now and touches running/);
+  assert.match(SKILL, /Choose it in `heldBackBy`, name it in its `text`/, "code doesn't believe a complaint without words");
+  assert.match(SKILL, /their usual "weak" and a sore elbow are `none`, with no text/);
 });
 
 test("a timed 5K has two easy days on both sides", () => {
   assert.match(FIVE_K, /two days before it without hard running or strength/);
+  assert.match(FIVE_K, /the only quality session of its week/, "a plan can hold days of the week after it, with a hard run of their own");
   assert.match(FIVE_K, /keep the next two days/);
 });
 
@@ -97,8 +118,7 @@ test("the running skill describes a workout the way run-steps.ts adds it up", ()
 });
 
 test("the schema, the skill and the code know the same workout parts", () => {
-  const schema = JSON.parse(readFileSync(join(ROOT, "references", "running-week.schema.json"), "utf8"));
-  const workout = schema.properties.sessions.items.properties.workout.items;
+  const workout = SCHEMA.properties.sessions.items.properties.workout.items;
   const parts: Record<RunWorkoutLine["part"], true> = { warmup: true, run: true, strides: true, cooldown: true };
   const fields: Record<keyof RunWorkoutLine, true> = { part: true, repeats: true, meters: true, seconds: true, jogMeters: true, jogSeconds: true };
   assert.deepEqual(workout.properties.part.enum, Object.keys(parts));

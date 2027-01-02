@@ -1,8 +1,10 @@
 import { zonedDateTimeToUTC } from "../local-time";
 import { buildCoachContext } from "./build-coach-context";
 import type { SeasonAnswer } from "./season-answer";
+import type { HardRun } from "./season-hard-runs";
 import type { SeasonBlockAnswer } from "./season-outline";
-import { addDays, type DayKey } from "./training-weeks";
+import type { SeasonResearch } from "./season-research";
+import { addDays, dayOfInstant, type DayKey } from "./training-weeks";
 import type { CoachContext, CoachRequest, EffortLabel, PlannedSession, RunningRequest, RunSummary } from "./types";
 
 /**
@@ -49,6 +51,7 @@ export function seasonRequest(overrides: Partial<CoachRequest> = {}, running: Pa
   };
   const today = overrides.weekStart ? addDays(overrides.weekStart.slice(0, 10), overrides.weekStart.includes("T00") ? 0 : 1) : TODAY;
   const runningDays = running.runningDays ?? ["tuesday", "thursday", "saturday"];
+  const longRunDay = "longRunDay" in running ? running.longRunDay : "saturday";
   const trainingDays = overrides.trainingDays ?? ["monday", "wednesday", "friday"];
   return {
     userId: "synthetic",
@@ -72,8 +75,8 @@ export function seasonRequest(overrides: Partial<CoachRequest> = {}, running: Pa
       longestRecentRunKm: 7,
       runningDays,
       runningDayOffsets: offsets(runningDays, today),
-      longRunDay: "saturday",
-      longRunDayOffset: offsets(["saturday"], today)[0],
+      longRunDay,
+      longRunDayOffset: longRunDay ? offsets([longRunDay], today)[0] : undefined,
       recentRuns: [...runWeek("2026-11-30", 12), ...runWeek("2026-12-07", 15), ...runWeek("2026-12-14", 17), ...runWeek("2026-12-21", 19), ...runWeek("2026-12-28", 18).slice(0, 1)],
       ...running
     },
@@ -117,6 +120,20 @@ export function diaryRequest(
   );
 }
 
+/** The same athlete with the runs the plan had for the days that are over, the way the app sends them. */
+export function withPastPlan(request: CoachRequest): CoachRequest {
+  const planned = new Set(request.plannedSessions.map((session) => session.id));
+  const past = request.running!.recentRuns.map((run): PlannedSession => {
+    const day = dayOfInstant(run.completedAt, request.timeZone)!;
+    return { id: `run-${day}`, scheduledDate: localTime(day), title: "Run", focus: "mixed", status: "completed", exercises: [], discipline: "running", runKind: run.kind, distanceKm: run.distanceKm };
+  });
+  return { ...request, plannedSessions: [...past.filter((session) => !planned.has(session.id)), ...request.plannedSessions] };
+}
+/** The same athlete, who wrote this with the run of that day. */
+export const withRunNote = (request: CoachRequest, day: DayKey, notes: string): CoachRequest => ({
+  ...request, running: { ...request.running!, recentRuns: request.running!.recentRuns.map((run) => (dayOfInstant(run.completedAt, request.timeZone) === day ? { ...run, notes } : run)) }
+});
+
 export function seasonContext(request: CoachRequest, hour = 1.5): CoachContext {
   return buildCoachContext(request, new Date(Date.parse(request.weekStart) + hour * 60 * 60 * 1000));
 }
@@ -124,26 +141,48 @@ export function seasonContext(request: CoachRequest, hour = 1.5): CoachContext {
 /** The top of a block: km a week, longest run, strict pull-ups and push-ups a week, plank seconds a week. */
 export type Tops = [km: number, longest: number, pullUps: number, pushUps: number, plank: number];
 
-/** Seven blocks for the half year from 28 December 2026 that stay inside every limit. */
+/** Seven blocks for the half year from 28 December 2026 that stay inside every limit and reach the least distance for the goal from a start of 17 or 18 km. */
 export const STEADY: Tops[] = [
-  [19, 8, 27, 165, 270], [21, 8.5, 28, 165, 270], [22, 9, 29, 170, 270], [24, 10, 30, 175, 280], [26, 10.5, 31, 180, 280], [26, 10.5, 32, 185, 280], [28, 11.5, 33, 190, 280]
+  [19, 8, 27, 165, 270], [21, 8.5, 28, 165, 270], [22, 9, 29, 170, 270], [24, 10, 30, 175, 280], [26, 10.5, 31, 180, 280], [27, 11, 32, 185, 280], [30, 12, 33, 190, 280]
 ];
+
+/** One controlled run, small enough for every week of the fixtures. */
+export const THREE_600: HardRun = { effort: "threshold", repeats: 3, meters: 600, seconds: 0 };
+/** Every Monday a half year of the tests can hold: an outline takes the entries of its own weeks. */
+const MONDAYS: DayKey[] = Array.from({ length: 60 }, (_, index) => addDays("2026-12-07", 7 * index));
+export const everyWeek = (...runs: HardRun[]): SeasonBlockAnswer["running"]["hardRuns"] => MONDAYS.map((week) => ({ week, runs }));
+/** From 3 x 600 m in the week of 28 December on, every week 10 m longer: it never stands still. */
+const growing = MONDAYS.map((week, index) => ({ week, runs: [{ ...THREE_600, meters: THREE_600.meters + 10 * (index - 3) }] }));
 
 export function blockAnswer(number: number, [km, longest, pullUps, pushUps, plank]: Tops): SeasonBlockAnswer {
   return {
     block: number, leads: "running_distance", readyWhen: `Ready after block ${number}.`,
-    running: { biggestWeekKm: km, longestRunKm: longest, purpose: `Running of block ${number}.` },
+    running: { biggestWeekKm: km, longestRunKm: longest, runsPerWeek: 3, purpose: `Running of block ${number}.`, hardRuns: growing },
     pullUps: { focus: "strength", weeklyReps: pullUps }, pushUps: { focus: "volume", weeklyReps: pushUps }, plank: { focus: "hold", weeklySeconds: plank },
     strengthPurpose: `Strength of block ${number}.`
   };
 }
 
+/** What the season coach answers when the body holds nothing back, and when a calf does. */
+export const NOTHING: SeasonAnswer["heldBackBy"] = { complaint: "none", text: "" };
+export const SORE_CALF: SeasonAnswer["heldBackBy"] = { complaint: "pain_or_injury", text: "Your calf hurts." };
+
 export function seasonAnswer(tops: Tops[] = STEADY, overrides: Partial<SeasonAnswer> = {}): SeasonAnswer {
   const open = { low: null, high: null, note: "The next test shows it." };
   return {
     summary: "Running leads until spring, then pull-ups.", whatChanged: "", later: "Build on it in the autumn.", assumptions: ["Four free running days."],
-    blocks: tops.map((top, index) => blockAnswer(index + 1, top)),
+    blocks: tops.map((top, index) => blockAnswer(index + 1, top)), evidence: [], heldBackBy: NOTHING,
     expectations: { raceSeconds: { ...open, note: "After the timed 5K on 16 January." }, pullUps: { low: 6, high: 9, note: "From 5 now." }, pushUps: { low: 34, high: 42, note: "From 30 now." }, plankSeconds: open },
     ...overrides
   };
 }
+
+/** What a search about the fixture's goals brought. */
+export const RESEARCH: SeasonResearch = {
+  about: '{"km":5,"climbM":0,"goal":1050,"pullUps":50,"pushUps":100,"plankSeconds":300}',
+  foundOn: "2026-12-29",
+  findings: [
+    { id: 1, text: "Runners at 17:30 usually run 45 to 70 km a week.", sources: [{ title: "Training of 5 km runners", url: "https://example.org/runners" }] },
+    { id: 2, text: "Most of them do two hard runs a week.", sources: [{ title: "A plan for 18 minutes", url: "https://plans.example/sub-18" }] }
+  ]
+};

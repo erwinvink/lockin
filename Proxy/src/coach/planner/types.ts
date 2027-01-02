@@ -1,3 +1,5 @@
+import type { HeldBackBy } from "./season-distance";
+
 export type ExerciseKind =
   | "pullUp"
   | "negativePullUp"
@@ -59,6 +61,12 @@ export type CoachRequest = {
   targetDate: string;
   trainingLogs: TrainingLog[];
   plannedSessions: PlannedSession[];
+  /**
+   * Runs of the last days that were still planned when the app last spoke, kept
+   * by the nightly plan (auto-plan.ts): whether they were run is not known, but
+   * what was planned for those days is.
+   */
+  unreportedSessions?: PlannedSession[];
   /**
    * Every finished strength test, and per goal exercise the best set since the
    * last one (newer apps). The logs and sessions above only reach back a few
@@ -663,6 +671,8 @@ export type RunRepetitions = {
 export type RunningWeek = {
   summary: string;
   safetyFlags: string[];
+  /** The coach's reason to stay under the half year, when it has one (season-distance.ts says when it counts). */
+  heldBackBy?: HeldBackBy;
   sessions: Array<{
     title: string;
     dayOffset: number;
@@ -693,6 +703,8 @@ export type RunSummary = {
   // 1 very weak ... 5 very strong; omitted when the athlete never set it.
   // Carries catastrophic-run signals that RPE alone can miss (run-feel.ts).
   feelScore?: number;
+  /** What the athlete wrote with the run, in their own words (newer apps). */
+  notes?: string;
   kind?: string;
   /**
    * The legs of a structured run and the target its plan gave them, from the

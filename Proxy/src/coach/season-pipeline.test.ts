@@ -3,10 +3,10 @@ import test from "node:test";
 import { PlanOvertakenError, type Generated } from "./plan-pipeline";
 import type { SeasonAnswer } from "./planner/season-answer";
 import { blocksToDecide } from "./planner/season-answer";
-import { diaryRequest, seasonAnswer, seasonContext, seasonRequest, localTime, TODAY } from "./planner/season-outline.fixtures";
+import { diaryRequest, seasonAnswer, seasonContext, seasonRequest, localTime, RESEARCH, SORE_CALF, STEADY, TODAY, type Tops } from "./planner/season-outline.fixtures";
 import type { DayKey } from "./planner/training-weeks";
 import type { CoachRequest } from "./planner/types";
-import { runSeasonStep, SEASON_CALL_LIMITS, sketchAfterPlan, type SeasonCall, type SeasonState, type SeasonStepDeps } from "./season-pipeline";
+import { researchFor, runSeasonStep, SEASON_CALL_LIMITS, sketchAfterPlan, type SeasonCall, type SeasonState, type SeasonStepDeps } from "./season-pipeline";
 
 // The nightly season step with a scripted season coach. No model is called.
 
@@ -52,7 +52,7 @@ test("the first night asks once and stores the outline; the nights after it ask 
 
   assert.ok(outline);
   assert.equal(outline.weeks.length, 26);
-  assert.deepEqual(desk.state, { outline, asked: [] });
+  assert.deepEqual([desk.state.outline, desk.state.asked], [outline, []]);
   assert.equal(desk.calls.length, 1);
   assert.equal(desk.calls[0].blockCount, blocksToDecide(seasonRequest(), seasonContext(seasonRequest())));
   assert.deepEqual(desk.calls[0].payload.why, ["This is the first outline."]);
@@ -93,7 +93,84 @@ test("an answer with a problem gets one repair, and the messages go with it", as
   assert.deepEqual(desk.recorded.map(([phase]) => phase), ["season_initial_validation"]);
 });
 
-test("a repair that fails leaves an answer that only had untidy texts", async () => {
+test("a distance that stands still goes back once, and is lifted when the coach keeps it", async () => {
+  const flat = () => seasonAnswer(STEADY.map(([, longest, ...strength]): Tops => [19, longest, ...strength]));
+  const desk = seasonDesk();
+  const outline = await desk.night(seasonRequest(), [good(flat()), good(flat())]);
+  assert.match(desk.recorded[0][1].join(" "), /The distance stays too low for this goal: block 3 comes to 19 km and needs at least 21;/);
+  assert.deepEqual(desk.recorded.map(([phase]) => phase), ["season_initial_validation", "season_repair_validation"]);
+  assert.equal(outline?.blocks.at(-1)!.amounts!.weekKm, 28, "halfway to the usual distance, as far as three runs a week hold it");
+  const listens = seasonDesk();
+  const better = await listens.night(seasonRequest(), [good(flat()), good()]);
+  assert.equal(better?.blocks.at(-1)!.amounts!.weekKm, STEADY.at(-1)![0]);
+  assert.equal(listens.recorded.length, 1);
+});
+
+test("an outline that goes nowhere is never stored: the last one stays, and the question comes back the next day", async () => {
+  const nowhere = () => {
+    const answer = seasonAnswer(STEADY.map(([km, longest]): Tops => [km, longest, 27, 160, 270]));
+    for (const block of answer.blocks) block.running.hardRuns = block.running.hardRuns.map(({ week }) => ({ week, runs: [] }));
+    return good(answer);
+  };
+  const desk = seasonDesk();
+  await desk.night(diaryRequest(TODAY, steadyWeeks), [good()]);
+  const before = structuredClone(desk.state.outline);
+  desk.state.outline!.version = 1;
+
+  const outline = await desk.night(diaryRequest("2026-12-31", steadyWeeks), [nowhere(), nowhere()]);
+  assert.deepEqual(outline, { ...before, version: 1 });
+  assert.match(desk.recorded.at(-1)![1].join(" "), /has no hard run\..*pull-ups ends the half year at 27/);
+  const [next] = [await desk.night(diaryRequest("2027-01-01", steadyWeeks), [nowhere(), good()])];
+  assert.deepEqual([next?.version, next?.writtenOn], [before!.version, "2027-01-01"], "a repair that listens is used");
+});
+
+test("the season coach is asked a few times a day at most, whatever changes", async () => {
+  const desk = seasonDesk();
+  const goal = (pullUps: number, day = TODAY) => diaryRequest(day, steadyWeeks, { goals: { pullUps, pushUps: 100, plankSeconds: 300 } });
+  for (let turn = 0; turn < 3; turn += 1) for (const pullUps of [31, 32]) await desk.night(goal(pullUps), desk.calls.length < SEASON_CALL_LIMITS.callsADay ? [good()] : []);
+  assert.equal(desk.calls.length, SEASON_CALL_LIMITS.callsADay);
+  assert.equal(desk.state.outline?.basis.goals.pullUps, 32);
+  assert.equal(await desk.night(goal(31), []), null, "an outline for another goal is no guide");
+  assert.ok(await desk.night(goal(31, "2026-12-31"), [good()]), "and the next day it is asked");
+});
+
+test("a day that the athlete already had is not a new day when they travel back over midnight", async () => {
+  const desk = seasonDesk();
+  const at = (day: DayKey, pullUps: number) => diaryRequest(day, steadyWeeks, { goals: { pullUps, pushUps: 100, plankSeconds: 300 } });
+  // Just past midnight at home it is still the day before in another country.
+  for (let turn = 0; turn < 4; turn += 1) for (const day of ["2026-12-31", "2026-12-30"]) await desk.night(at(day, 31 + turn), desk.calls.length < SEASON_CALL_LIMITS.callsADay ? [refused] : []);
+  assert.equal(desk.calls.length, SEASON_CALL_LIMITS.callsADay);
+  assert.ok(desk.calls.every((call) => call.payload.today === "2026-12-31"), "and no question is asked twice");
+  assert.ok(await desk.night(at("2027-01-01", 31), [good()]));
+});
+
+test("the findings about these goals go to the coach, and new ones write the outline again the same night", async () => {
+  const leaning = () => good(seasonAnswer(undefined, { evidence: [{ finding: 1, text: "Your goal takes more distance." }] }));
+  const desk = seasonDesk({ outline: null, asked: [], research: { found: RESEARCH, tried: null } });
+  const outline = await desk.night(diaryRequest(TODAY, steadyWeeks), [leaning()]);
+  assert.equal((desk.calls[0].payload.research as { foundOn: string }).foundOn, "2026-12-29");
+  assert.deepEqual([outline?.researchedOn, outline?.evidence?.length], ["2026-12-29", 1]);
+  assert.equal(await desk.night(diaryRequest("2026-12-31", steadyWeeks), []), desk.state.outline);
+
+  desk.state.research = { found: { ...RESEARCH, foundOn: "2026-12-31" }, tried: null };
+  const again = await desk.night(diaryRequest("2026-12-31", steadyWeeks), [leaning()]);
+  assert.deepEqual(desk.calls[1].payload.why, ["The research about these goals is new."]);
+  assert.equal(again?.researchedOn, "2026-12-31");
+});
+
+test("findings about other goals stay out, and the first outline does not wait for a search", async () => {
+  const other = { found: { ...RESEARCH, about: "other goals" }, tried: null };
+  assert.equal(researchFor({ outline: null, asked: [], research: other }, seasonRequest()), null);
+  assert.equal(researchFor({ outline: null, asked: [], research: { found: RESEARCH, tried: null } }, seasonRequest()), RESEARCH);
+  assert.equal(researchFor(undefined, seasonRequest()), null);
+  const desk = seasonDesk({ outline: null, asked: [], research: other });
+  const outline = await desk.night(seasonRequest(), [good()]);
+  assert.ok(outline);
+  assert.deepEqual(["research" in desk.calls[0].payload, outline.researchedOn], [false, undefined]);
+  assert.deepEqual(desk.state.research, other, "the season step leaves it alone");
+});
+
+test("a repair that fails leaves an answer that could be better", async () => {
   const wordy = seasonAnswer(undefined, { summary: "word ".repeat(120) });
   for (const second of [refused, good({ ...seasonAnswer(), blocks: [] }), new Error("no answer")]) {
     const desk = seasonDesk();
@@ -205,10 +282,40 @@ test("a plan made at the same time waits for the answer that is already on its w
 
   const outline = await second;
   assert.ok(outline);
-  assert.deepEqual(plans.state, { outline, asked: [] });
+  assert.deepEqual([plans.state.outline, plans.state.asked], [outline, []]);
   await assert.rejects(first, PlanOvertakenError);
   assert.equal(plans.calls.length, 1);
   assert.equal(plans.underway.size, 0);
+});
+
+test("an answer that was asked without the findings does not pass for one that knows them", async () => {
+  const plans = overlappingPlans();
+  const first = plans.start();
+  await plans.settle();
+  plans.state.research = { found: RESEARCH, tried: null };
+  const second = plans.start();
+  await plans.settle();
+  assert.deepEqual(plans.calls.map((call) => "research" in call.payload), [false, true]);
+
+  await plans.answer(seasonAnswer());
+  await assert.rejects(first, PlanOvertakenError);
+  await plans.answer(seasonAnswer(undefined, { evidence: [{ finding: 1, text: "Your goal takes more distance." }] }));
+  const outline = await second;
+  assert.deepEqual([outline?.researchedOn, outline?.evidence?.length], [RESEARCH.foundOn, 1]);
+});
+
+test("an answer that leaned on a sore calf is no good for a newer plan that knows of none", async () => {
+  const plans = overlappingPlans();
+  const resting = seasonAnswer(undefined, { heldBackBy: SORE_CALF });
+  for (const block of resting.blocks.slice(0, 2)) block.running.hardRuns = block.running.hardRuns.map(({ week }) => ({ week, runs: [] }));
+  const first = plans.start(seasonRequest({ profileNotes: "My left calf hurts since last week." }));
+  await plans.settle();
+  const second = plans.start();
+  await plans.settle();
+  await plans.answer(resting);
+  await assert.rejects(first, PlanOvertakenError);
+  assert.equal(await second, null);
+  assert.deepEqual([plans.state.outline, plans.state.asked.length], [null, 1], "the question comes back the next day");
 });
 
 test("an answer that comes in before the newer plan gets to its half year waits for that plan", async () => {
@@ -221,7 +328,7 @@ test("an answer that comes in before the newer plan gets to its half year waits 
 
   const outline = await plans.start(seasonRequest(), newer);
   assert.ok(outline);
-  assert.deepEqual(plans.state, { outline, asked: [] });
+  assert.deepEqual([plans.state.outline, plans.state.asked], [outline, []]);
   assert.equal(plans.calls.length, 1);
   assert.equal(plans.underway.size, 0);
 });
@@ -237,7 +344,7 @@ test("an answer whose outline could not be stored is there for the next plan of 
   plans.disk.full = false;
   const outline = await plans.start();
   assert.ok(outline);
-  assert.deepEqual(plans.state, { outline, asked: [] });
+  assert.deepEqual([plans.state.outline, plans.state.asked], [outline, []]);
   assert.equal(plans.calls.length, 1);
   assert.equal(plans.underway.size, 0);
 });
@@ -394,7 +501,7 @@ test("without a running goal there is no season, and an old outline goes", async
   const desk = seasonDesk();
   await desk.night(seasonRequest(), [good()]);
   assert.equal(await desk.night({ ...seasonRequest(), running: undefined }, []), null);
-  assert.deepEqual(desk.state, { outline: null, asked: [] });
+  assert.deepEqual([desk.state.outline, desk.state.asked], [null, []]);
   // The same for an app that does not send when the plan started.
   assert.equal(await desk.night(seasonRequest({ planBlockStartedAt: undefined }), []), null);
   assert.equal(desk.calls.length, 1);

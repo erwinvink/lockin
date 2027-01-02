@@ -134,7 +134,8 @@ function buildBaseContext(request: CoachRequest, now: Date): CoachContext {
           recentRuns: [...request.running.recentRuns]
             .sort((a, b) => new Date(a.completedAt).getTime() - new Date(b.completedAt).getTime())
             .slice(-30)
-            .map(withRepetitions),
+            .map(withRepetitions)
+            .map(({ notes, ...run }) => ({ ...run, ...(trimNote(notes) ? { notes: trimNote(notes) } : {}) })),
           weeksToRace: weeksToRace(request.running.raceGoal.raceDate, request.weekStart),
           ...(timeGoal ? { timeGoal } : {}),
           // From the whole history the app sent: the last 30 runs stop short of the weeks before the taper.

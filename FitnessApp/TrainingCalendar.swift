@@ -111,7 +111,8 @@ struct TrainingCalendar {
     private let prescriptionsBySession: [UUID: [SetPrescription]]
     private let entriesByDay: [Date: [CalendarEntry]]
     private let intensityByDay: [Date: DayIntensity]
-    private let ranKmByDay: [Date: Double]
+    private let runsByDay: [Date: [RunLog]]
+    private let sessionsById: [UUID: WorkoutSession]
     private let outlineByMonday: [Date: SeasonOutline.Week]
     private let sketchByDay: [Date: SketchDay]
 
@@ -135,7 +136,7 @@ struct TrainingCalendar {
         }
         let runLogsBySession = latest(runLogs, of: \.sessionId, at: \.completedAt)
         let strengthLogsBySession = latest(strengthLogs, of: \.sessionId, at: \.completedAt)
-        let sessionIds = Set(sessions.map(\.id))
+        let sessionsById = Dictionary(sessions.map { ($0.id, $0) }) { first, _ in first }
         let ran = confirmedRunLogs(from: runLogs, calendar: calendar)
 
         var entries: [Date: [CalendarEntry]] = [:]
@@ -146,12 +147,13 @@ struct TrainingCalendar {
                 strengthLog: session.isRun ? nil : strengthLogsBySession[session.id]
             ))
         }
-        for log in ran where !sessionIds.contains(log.sessionId) {
+        for log in ran where sessionsById[log.sessionId] == nil {
             entries[calendar.startOfDay(for: log.completedAt), default: []].append(CalendarEntry(runLog: log))
         }
 
         self.today = startOfToday
         self.calendar = calendar
+        self.sessionsById = sessionsById
         let prescriptionsBySession = Dictionary(grouping: prescriptions, by: \.sessionId)
         self.prescriptionsBySession = prescriptionsBySession
         intensityByDay = Self.intensities(of: entries, calendar: calendar) { session in
@@ -165,7 +167,7 @@ struct TrainingCalendar {
                 return lhs.title < rhs.title
             }
         }
-        ranKmByDay = ran.reduce(into: [:]) { $0[calendar.startOfDay(for: $1.completedAt), default: 0] += $1.distanceKm }
+        runsByDay = Dictionary(grouping: ran) { calendar.startOfDay(for: $0.completedAt) }
         firstDay = min(entries.keys.min() ?? startOfToday, startOfToday)
 
         let lastOpenDay = sessions
@@ -190,7 +192,8 @@ struct TrainingCalendar {
         let start = calendar.startOfDay(for: date)
         let entries = entriesByDay[start] ?? []
         return CalendarDay(
-            date: start, entries: entries, intensity: intensityByDay[start], race: start == raceDay ? race : nil, ranKm: ranKmByDay[start] ?? 0,
+            date: start, entries: entries, intensity: intensityByDay[start], race: start == raceDay ? race : nil,
+            ranKm: (runsByDay[start] ?? []).reduce(0) { $0 + $1.distanceKm },
             sketch: entries.isEmpty && start > today && !isPlanned(start) ? sketchByDay[start] : nil
         )
     }
@@ -276,25 +279,102 @@ struct TrainingCalendar {
         return outline.weeks.filter { $0.monday >= first }.compactMap { week in
             guard let monday = calendar.day(week.monday) else { return nil }
             return SeasonWeek(
-                days: monday..<add(7, to: monday), outline: week, block: outline.blocks.first { $0.from <= week.monday && week.monday <= $0.to },
+                days: monday..<add(7, to: monday), outline: asPlanned(week, from: monday), block: outline.blocks.first { $0.from <= week.monday && week.monday <= $0.to },
                 done: monday > today ? [:] : done(from: monday)
             )
         }
     }
 
+    /// Once the plan has all days of a week, its amounts are those of the plan: what was done and what is
+    /// still open. Today and the month show the same. What was missed does not count, as nobody has to catch up.
+    private func asPlanned(_ outlined: SeasonOutline.Week, from monday: Date) -> SeasonOutline.Week {
+        let sunday = add(6, to: monday)
+        let all = entries(from: monday).compactMap(\.session)
+        guard sunday >= today, isPlanned(sunday), !all.isEmpty else { return outlined }
+        var week = outlined
+        let done = done(from: monday)
+        let sessions = all.filter { $0.status != .missed }
+        let open = sessions.filter { $0.status == .planned }
+        // The runs behind the kilometres: one that was run on another day counts there.
+        let ran = (0..<7).flatMap { runsByDay[add($0, to: monday)] ?? [] }
+        let toRun = open.filter(\.isRun)
+        let test = sessions.first(where: \.isFiveKTest)
+        week.events.removeAll { $0.kind == SketchDay.timedFiveK }
+        if let test { week.events.insert(.init(kind: SketchDay.timedFiveK, date: calendar.text(of: test.scheduledDate)), at: 0) }
+
+        func planned(_ track: SeasonTrack, _ outlined: SeasonOutline.Amount?, _ toDo: Double) -> SeasonOutline.Amount? {
+            let amount = done[track, default: 0] + toDo
+            return outlined.map { _ in .init(low: amount, high: amount) }
+        }
+        let work = open.map(strictWork)
+        func strict(_ track: SeasonTrack) -> Double { work.reduce(0) { $0 + $1[track, default: 0] } }
+        week.km = planned(.running, week.km, toRun.reduce(0) { $0 + $1.plannedDistanceKm })
+        week.pullUps = planned(.pullUps, week.pullUps, strict(.pullUps))
+        week.pushUps = planned(.pushUps, week.pushUps, strict(.pushUps))
+        week.plankSeconds = planned(.plank, week.plankSeconds, strict(.plank))
+        week.longestRunKm = !week.tests(ofStrength: false).isEmpty ? nil : (ran.map(\.distanceKm) + toRun.map(\.plannedDistanceKm)).max()
+        if week.runs != nil { week.runs = ran.count + toRun.count }
+        if week.hardRuns != nil {
+            // The test is counted on its own (SeasonTrack).
+            let hardRuns = sessions.filter { $0.isRun && !$0.isFiveKTest }.flatMap(SeasonOutline.HardRun.all)
+            let km = ran.filter { $0.sessionId != test?.id }.reduce(0) { $0 + hardKm(of: $1) } + toRun.filter { !$0.isFiveKTest }.reduce(0) { $0 + hardKm(of: $1) }
+            week.hardKm = km
+            // A hard run outside the plan has no name, but "none" would be wrong.
+            week.hardRuns = hardRuns.isEmpty && km > 0 ? nil : hardRuns
+        }
+        return week
+    }
+
+    private func entries(from monday: Date) -> [CalendarEntry] {
+        (0..<7).flatMap { day(add($0, to: monday)).entries }
+    }
+
+    /// The test of this exercise in a week of the plan is done, or was missed.
+    func isBehind(testOf track: SeasonTrack, in week: SeasonWeek) -> Bool {
+        let tests = entries(from: week.start).filter { entry in
+            entry.session.map { prescriptions(of: $0).contains { $0.isTest && SeasonTrack($0.exercise) == track } } == true
+        }
+        return !tests.isEmpty && !tests.contains { $0.state == .open }
+    }
+
     /// Kilometres as they were run. Of a finished session the strict work it was
     /// planned with, half of it when it was done in part: the coach counts the same way.
     private func done(from monday: Date) -> [SeasonTrack: Double] {
-        (0..<7).map { day(add($0, to: monday)) }.reduce(into: [.running: 0, .pushUps: 0, .pullUps: 0, .plank: 0]) { done, day in
+        (0..<7).map { day(add($0, to: monday)) }.reduce(into: [.running: 0, .hardRuns: 0, .pushUps: 0, .pullUps: 0, .plank: 0]) { done, day in
             done[.running, default: 0] += day.ranKm
+            done[.hardRuns, default: 0] += (runsByDay[day.date] ?? []).reduce(0) { $0 + hardKm(of: $1) }
             for session in day.entries.filter({ $0.state == .done }).compactMap(\.session) {
-                for work in prescriptions(of: session) {
-                    guard let track = SeasonTrack(work.exercise) else { continue }
-                    let amount = Double(work.sets * (track == .plank ? work.targetSeconds : work.targetReps))
-                    done[track, default: 0] += session.status == .partial ? (amount / 2).rounded() : amount
-                }
+                done.merge(strictWork(of: session), uniquingKeysWith: +)
             }
         }
+    }
+
+    private func strictWork(of session: WorkoutSession) -> [SeasonTrack: Double] {
+        prescriptions(of: session).reduce(into: [:]) { amounts, work in
+            guard let track = SeasonTrack(work.exercise) else { return }
+            let amount = Double(work.sets * (track == .plank ? work.targetSeconds : work.targetReps))
+            amounts[track, default: 0] += session.status == .partial ? (amount / 2).rounded() : amount
+        }
+    }
+
+    /// The fast part of a finished run, as the watch split it up. One it did not
+    /// split counts as it was planned, half of it when it was done in part;
+    /// without steps in the plan nobody knows.
+    private func hardKm(of run: RunLog) -> Double {
+        let session = sessionsById[run.sessionId]
+        guard let session, session.runSteps.count > 1, run.laps.allSatisfy({ $0.kind == "run" }) else {
+            return min(run.distanceKm, hardKm(finishedRunBlocks(of: run, plannedKind: session?.runKind)))
+        }
+        return min(run.distanceKm, hardKm(of: session) * (session.status == .partial ? 0.5 : 1))
+    }
+
+    /// The fast part of a run in the plan. Its time is rounded, so the distance is what counts.
+    private func hardKm(of session: WorkoutSession) -> Double {
+        min(session.plannedDistanceKm, hardKm(plannedRunBlocks(for: session)))
+    }
+
+    private func hardKm(_ blocks: [RunBlock]) -> Double {
+        blocks.filter { $0.isHard == true }.reduce(0) { $0 + $1.seconds * $1.speed } / 1_000
     }
 
     /// As the plan has it, or else as the half year has it.

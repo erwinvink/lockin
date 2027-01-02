@@ -47,6 +47,12 @@ test("the chat sees how fast each repetition was, next to what was planned", () 
   assert.equal("repetitions" in payload.running.recentRuns[1], false);
 });
 
+test("the chat reads what the athlete wrote with a run", () => {
+  const withNote = context();
+  withNote.running!.recentRuns.push({ completedAt: "2026-06-27T07:00:00Z", distanceKm: 5, movingSeconds: 1900, elevationGainM: 5, notes: "Left calf hurt from km 3." });
+  assert.ok(payloadText({ context: withNote }).includes('"notes":"Left calf hurt from km 3."'));
+});
+
 test("the chat knows how every strength test went", () => {
   const withTests = context();
   withTests.history.strengthTests = { pushUps: [{ day: "2026-04-14", result: 26 }, { day: "2026-05-26", result: 28 }] };
@@ -199,12 +205,18 @@ test("the chat knows the half year in short: the periods ahead, their tests and 
   assert.equal(halfYear.summary, outline.summary);
   assert.equal(halfYear.periods.length, 4);
   assert.deepEqual(halfYear.periods[0], {
-    from: "18 January", until: "14 February", kmPerWeek: "17-23", pullUpsPerWeek: "24-31", pushUpsPerWeek: "145-180", plankSecondsPerWeek: "240-290",
+    from: "18 January", until: "14 February", kmPerWeek: "17-23", runsPerWeek: 3, hardRuns: [630, 640, 650].map((meters) => `3 x ${meters} m at threshold effort`),
+    pullUpsPerWeek: "24-31", pushUpsPerWeek: "145-180", plankSecondsPerWeek: "240-290",
     running: "Running of block 2.", strength: "Strength of block 2.", readyWhen: "Ready after block 2."
   });
   assert.deepEqual(halfYear.tests.slice(0, 2), ["pull-ups, push-ups and plank in the week of 15 February", "timed 5K on 13 March"]);
   assert.deepEqual(halfYear.expected, { race: "After the timed 5K on 16 January.", pullUps: "6-9. From 5 now.", pushUps: "34-42. From 30 now.", plankSeconds: "The next test shows it." });
-  assert.ok(JSON.stringify(halfYear).length < 2_500, "a summary, not the 26 weeks");
+  assert.equal(halfYear.usualKmPerWeekForThisGoal, "45-70");
+  assert.deepEqual(["heldBackBy" in halfYear, "basedOn" in halfYear], [false, false]);
+  assert.ok(JSON.stringify(halfYear).length < 2_800, "a summary, not the 26 weeks");
+  const leaning = { ...outline, heldBackBy: "Your calf hurts.", evidence: [{ text: "Your goal takes more distance.", sources: [{ title: "A plan", url: "https://example.org/plan" }] }] };
+  const told = (buildCoachChatContextPayload({ ...input, outline: leaning }) as { halfYear: Record<string, unknown> }).halfYear;
+  assert.deepEqual([told.heldBackBy, told.basedOn], ["Your calf hurts.", ["Your goal takes more distance."]]);
   assert.equal("halfYear" in buildCoachChatContextPayload(input), false);
   assert.match(COACH_CHAT_SYSTEM_PROMPT, /halfYear/);
 });

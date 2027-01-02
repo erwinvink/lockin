@@ -33,8 +33,51 @@ final class SeasonPlanTests: XCTestCase {
         XCTAssertNil(outline.blocks[1].choice, "The weeks around a race")
         XCTAssertEqual(outline.expectations.pushUps, SeasonOutline.Expectation(low: 40, high: 55, note: "From your last tests."))
         XCTAssertNil(outline.expectations.raceSeconds.low)
-        XCTAssertEqual(plan.sketch?.map(\.run), [nil, "timed_5k"])
+        XCTAssertEqual(plan.sketch?.map(\.run), [nil, "quality", "timed_5k"])
         XCTAssertEqual(plan.sketch?.first?.strength, true)
+        XCTAssertNil(outline.weeks[0].hardRuns, "A half year of before the coach planned the hard runs")
+        XCTAssertNil(outline.usualWeekKm)
+        XCTAssertNil(outline.evidence)
+    }
+
+    func testTheAppReadsTheHardRunsAndWhatTheHalfYearIsBasedOn() throws {
+        let season = Self.season
+            .replacingOccurrences(of: #""longestRunKm": 7.5,"#, with: #""longestRunKm": 7.5, "runs": 4, "hardRuns": [{"effort": "steady", "repeats": 1, "meters": 0, "seconds": 1500}], "hardKm": 4.3,"#)
+            .replacingOccurrences(of: #""longestRunKm": null, "pullUps": {"#, with: #""longestRunKm": null, "runs": 4, "hardRuns": [], "hardKm": 0, "pullUps": {"#)
+            .replacingOccurrences(of: #""version": 1,"#, with: #"""
+            "version": 2, "researchedOn": "2027-01-02", "usualWeekKm": {"low": 45, "high": 70}, "heldBackBy": "Your calf is still sore.",
+            "evidence": [{"text": "Runners at your goal run more.", "sources": [{"title": "A plan", "url": "https://www.example.org/plan"}]}],
+            """#)
+            .replacingOccurrences(of: #""run": "quality"}"#, with: #""run": "quality", "hardRun": {"effort": "hills", "repeats": 8, "meters": 0, "seconds": 30}}"#)
+        let plan = try JSONDecoder.coachDecoder.decode(AutoPlanGeneratedPlan.self, from: Data(Self.generatedPlan(season: season).utf8))
+        let outline = try XCTUnwrap(plan.seasonOutline)
+        XCTAssertEqual(outline.weeks[0].runs, 4)
+        XCTAssertEqual(outline.weeks[0].hardRunTexts, ["25 min steady"])
+        XCTAssertEqual(outline.weeks[1].hardRunTexts, ["Timed 5K"])
+        XCTAssertEqual(outline.weeks.map { SeasonTrack.hardRuns.amount(in: $0)?.high }, [4.3, 5, nil], "As the coach counts them, at the athlete's own pace")
+        XCTAssertEqual(outline.usualWeekKm, .init(low: 45, high: 70))
+        XCTAssertEqual(outline.heldBackBy, "Your calf is still sore.")
+        XCTAssertEqual(outline.evidence?.first?.sources.map(\.site), ["example.org"])
+        XCTAssertEqual(plan.sketch?[1].hardRun?.text, "8 × 30 sec uphill")
+    }
+
+    /// Only a web page opens from the half year.
+    func testASourceOnlyOpensAWebPage() {
+        func page(_ url: String) -> URL? { SeasonOutline.Evidence.Source(title: "Page", url: url).page }
+        XCTAssertNotNil(page("https://example.org/a%20plan.pdf#page=5"))
+        for url in ["", "file:///etc/hosts", "fitnessapp://open", "not a page"] { XCTAssertNil(page(url), url) }
+    }
+
+    func testAHardRunIsWrittenLikeTheWorkoutItself() {
+        func text(_ effort: String, _ repeats: Int, meters: Int = 0, seconds: Int = 0) -> String {
+            SeasonOutline.HardRun(effort: effort, repeats: repeats, meters: meters, seconds: seconds).text
+        }
+        XCTAssertEqual(text("fast", 8, meters: 100), "8 × 100 m fast")
+        XCTAssertEqual(text("threshold", 3, meters: 1_600), "3 × \(1.6.formatted()) km tempo")
+        XCTAssertEqual(text("five_k", 6, meters: 400), "6 × 400 m at 5K effort")
+        XCTAssertEqual(text("steady", 1, seconds: 1_500), "25 min steady")
+        XCTAssertEqual(text("hills", 8, seconds: 45), "8 × 45 sec uphill")
+        XCTAssertEqual(text("altitude", 2, meters: 2_000), "2 × 2 km", "A word of a later version of the coach")
     }
 
     func testAHalfYearTheAppCannotReadNeverHoldsThePlanBack() throws {
@@ -44,6 +87,37 @@ final class SeasonPlanTests: XCTestCase {
             XCTAssertNil(plan.seasonOutline, season)
             XCTAssertNil(plan.sketch, season)
         }
+    }
+
+    /// A later version of the coach can write it in a way this app cannot read. Better the half year of
+    /// yesterday than none.
+    func testAHalfYearTheAppCannotReadLeavesTheLastOneItCould() throws {
+        func plan(_ season: String) throws -> AutoPlanGeneratedPlan {
+            try JSONDecoder.coachDecoder.decode(AutoPlanGeneratedPlan.self, from: Data(Self.generatedPlan(season: season).utf8))
+        }
+        let profile = makeProfile()
+        let readable = try plan(Self.season)
+        let halfARepetition = Self.season.replacingOccurrences(
+            of: #""longestRunKm": 7.5,"#, with: #""longestRunKm": 7.5, "hardRuns": [{"effort": "threshold", "repeats": 1.5, "meters": 1000, "seconds": 0}],"#
+        )
+        XCTAssertNotEqual(halfARepetition, Self.season)
+        profile.keepSeason(of: readable)
+        for season in [halfARepetition, #""seasonOutline": {"weeks": "later"}, "#] {
+            profile.keepSeason(of: try plan(season))
+            XCTAssertEqual(profile.season?.outline, readable.seasonOutline, season)
+        }
+        // None at all is an answer too.
+        for season in ["", #""seasonOutline": null, "#] {
+            profile.keepSeason(of: readable)
+            profile.keepSeason(of: try plan(season))
+            XCTAssertNil(profile.season, season)
+        }
+    }
+
+    func testANumberThatCannotBeRightNeverStopsTheApp() {
+        XCTAssertFalse(SeasonTrack.plank.text(.init(low: 240, high: 1e30)).isEmpty)
+        let expected = ExpectedResult(title: "Push-ups", now: 30, goal: 100, expected: .init(low: 40, high: 1e30, note: ""))
+        XCTAssertTrue(expected.value.hasPrefix("40"))
     }
 
     func testTheHalfYearStaysWithThePlanItCameWith() throws {
@@ -260,7 +334,7 @@ final class SeasonPlanTests: XCTestCase {
         outline.weeks[1].events = [.init(kind: "training_camp", date: "2027-01-06", name: "Camp")]
         let words = CalendarWords(training: TrainingCalendar(sessions: [], season: SeasonPlan(outline: outline, sketch: []), today: today, calendar: calendar))
         let week = words.training.seasonWeeks[1]
-        XCTAssertEqual(words.about(week, .running), "Next week, longest run about 8 km")
+        XCTAssertEqual(words.contents(of: week, .running), "Longest 8 km")
         XCTAssertEqual(words.sketch(of: words.training.weeks(ofMonth: date(2027, 1, 1))[1])?.rows.map(\.icon), [.run, .strength])
     }
 
@@ -352,7 +426,7 @@ final class SeasonPlanTests: XCTestCase {
         XCTAssertEqual(weeks.map(\.start).first, date(2026, 12, 28))
         XCTAssertEqual(weeks.count, 11)
         // Half a session counts half, as in the coach's own count (5 and 9 become 3 and 5); only the strict exercise itself counts.
-        XCTAssertEqual(weeks[0].done, [.running: 7.4, .pushUps: 68, .pullUps: 23, .plank: 120])
+        XCTAssertEqual(weeks[0].done, [.running: 7.4, .hardRuns: 0, .pushUps: 68, .pullUps: 23, .plank: 120])
         XCTAssertEqual(weeks[1].done, [:], "Nothing was done in a week ahead")
         XCTAssertEqual(weeks[0].block?.to, "2027-01-11")
         XCTAssertNil(weeks[3].block, "The outline has no block for it")
@@ -427,28 +501,350 @@ final class SeasonPlanTests: XCTestCase {
         XCTAssertEqual([290, 430, 630].map(SeasonTrack.plank.axis), [[150, 300], [240, 480], [300, 600]], "On whole and half minutes")
     }
 
-    func testWhatIsKnownAboutTheChosenWeek() {
-        let words = CalendarWords(training: make())
+    func testTheChosenWeekSaysWhereItStandsAndWhatIsInIt() {
+        let words = laidOut(withHardRuns())
         let weeks = words.training.seasonWeeks
-        XCTAssertEqual(words.about(weeks[0], .running), "This week, longest run about 8 km")
-        XCTAssertEqual(words.about(weeks[1], .running), "Next week, longest run about 8 km")
-        XCTAssertEqual(words.about(weeks[2], .running), "\(weekRangeText(weeks[2].start)), easier week, timed 5K on Saturday", "It takes the place of the long run")
-        let february = weekRangeText(weeks[7].start)
-        XCTAssertEqual(words.about(weeks[7], .pushUps), "\(february), test of pull-ups and push-ups")
-        XCTAssertEqual(words.about(weeks[7], .running), "\(february), longest run about 8 km")
-        XCTAssertEqual(words.about(weeks[2], .plank), "\(weekRangeText(weeks[2].start)), easier week")
+        XCTAssertEqual(words.name(of: weeks[0]), "This week, building week 1 of 2")
+        XCTAssertEqual(words.name(of: weeks[1]), "Next week, building week 2 of 2")
+        XCTAssertEqual(words.name(of: weeks[2]), "\(weekRangeText(weeks[2].start)), easier week")
+        XCTAssertEqual(words.name(of: weeks[7]), weekRangeText(weeks[7].start), "The outline has no block for it, so no cycle")
+
+        XCTAssertEqual(words.contents(of: weeks[1], .running), "4 runs, longest 8 km, hard run 8 × 100 m fast")
+        XCTAssertEqual(words.contents(of: weeks[2], .running), "4 runs, timed 5K on Saturday", "It takes the place of the long run, and it is the hard run of its week")
+        XCTAssertEqual(words.contents(of: weeks[5], .running), "4 runs, longest 8 km, hard runs 4 × 1 km tempo and 6 × 200 m fast")
+        XCTAssertEqual(words.contents(of: weeks[7], .running), "Longest 8 km", "Nothing about the runs of a week of before the coach planned them")
+        XCTAssertEqual(words.contents(of: weeks[7], .pushUps), "Test of pull-ups and push-ups")
+        XCTAssertEqual(words.contents(of: weeks[2], .plank), "", "A timed 5K is no strength test")
+
+        var outline = withHardRuns()
+        (outline.weeks[1].hardRuns, outline.weeks[1].hardKm) = ([], 0)
+        outline.weeks[2].hardRuns = [.init(effort: "fast", repeats: 6, meters: 100, seconds: 0)]
+        outline.weeks[3].runs = 0
+        let other = laidOut(outline)
+        XCTAssertEqual((1...3).map { other.contents(of: other.training.seasonWeeks[$0], .running) }, [
+            "4 runs, longest 8 km, no hard run", "4 runs, timed 5K on Saturday, hard run 6 × 100 m fast", "No runs"
+        ])
+        outline.weeks[1].hardRuns = [("hills", 6), ("threshold", 3), ("fast", 4)].map { .init(effort: $0, repeats: $1, meters: 200, seconds: 0) }
+        XCTAssertEqual(laidOut(outline).contents(of: laidOut(outline).training.seasonWeeks[1], .running), "4 runs, longest 8 km, hard runs 6 × 200 m uphill, 3 × 200 m tempo and 4 × 200 m fast")
     }
 
-    /// The month says "7.4 of 17.4", the half year 16–18 km: the same week.
-    func testAWeekThatIsPlannedToItsEndSaysHowMuchThePlanHas() {
-        func run(_ day: Date, km: Double) -> WorkoutSession {
-            WorkoutSession(scheduledDate: day, title: "Easy run", weekIndex: 0, focus: .mixed, summary: "", discipline: .running, runKind: .easy, plannedDistanceKm: km)
-        }
-        let words = CalendarWords(training: make([run(date(2027, 1, 1, hour: 7), km: 6), run(date(2027, 1, 2, hour: 7), km: 7.2), run(date(2027, 1, 5, hour: 7), km: 5)]))
+    func testALineNeverEndsInsideAnAmount() {
+        XCTAssertEqual(
+            keepingAmountsTogether("5 runs, longest 9,5 km, hard runs 3 to 4 × 800 m at 5K effort and 8 × 30 sec uphill").split(separator: " ").map(String.init),
+            ["5", "runs,", "longest", "9,5\u{00A0}km,", "hard", "runs", "3\u{00A0}to\u{00A0}4\u{00A0}×\u{00A0}800\u{00A0}m", "at", "5K", "effort", "and", "8\u{00A0}×\u{00A0}30\u{00A0}sec", "uphill"]
+        )
+        XCTAssertEqual(keepingAmountsTogether("25 min tempo on 16 May, building week 2 of 3"), "25\u{00A0}min tempo on 16 May, building week 2 of 3")
+    }
+
+    // MARK: This week, as the plan has it
+
+    private func easyRun(_ day: Date, km: Double, strides: Bool = false, status: SessionStatus = .planned) -> WorkoutSession {
+        WorkoutSession(
+            scheduledDate: day, title: "Easy run", weekIndex: 0, focus: .mixed, status: status, summary: "", estimatedDurationMinutes: Int(km * 6.5), discipline: .running,
+            runKind: .easy, plannedDistanceKm: km, runSteps: !strides ? [] : [
+                .init(kind: "run", meters: 3_000), .init(kind: "stride", meters: 80, seconds: 20), .init(kind: "recover", meters: 200), .init(kind: "stride", meters: 80, seconds: 20),
+                .init(kind: "run", meters: 1_640)
+            ]
+        )
+    }
+
+    /// Today and the month show the exact plan of this week, so the half year says the same: what was done and what is still open.
+    func testAWeekThatIsPlannedToItsEndIsTheWeekOfThePlan() {
+        let tempo = tempoRun(date(2026, 12, 29, hour: 7))
+        let runs = [
+            tempo, easyRun(date(2026, 12, 28, hour: 7), km: 4, status: .missed), easyRun(date(2027, 1, 1, hour: 7), km: 5, strides: true),
+            easyRun(date(2027, 1, 2, hour: 7), km: 7.2), easyRun(date(2027, 1, 5, hour: 7), km: 9)
+        ]
+        let split: [(kind: String, meters: Int, seconds: Double)] = [("warmup", 2_000, 800), ("work", 1_000, 330), ("recover", 300, 130), ("work", 1_000, 330), ("cooldown", 1_800, 720)]
+        let words = laidOut(withHardRuns(), runs, runLogs: [log(of: tempo, km: 6.1, split)])
         let weeks = words.training.seasonWeeks
-        XCTAssertEqual(words.about(weeks[0], .running), "This week, \(runDistanceText(km: 13.2)) planned, longest run about 8 km")
-        XCTAssertEqual(words.about(weeks[1], .running), "Next week, longest run about 8 km", "Its last days are not planned yet")
-        XCTAssertEqual(words.about(weeks[0], .pushUps), "This week")
+        XCTAssertEqual(SeasonTrack.running.amount(in: weeks[0].outline).map(SeasonTrack.running.text), runDistanceText(km: 18.3), "6.1 done, 5 and 7.2 still open, and nothing for the one that was missed")
+        XCTAssertEqual(words.contents(of: weeks[0], .running), "3 runs, longest \(runDistanceText(km: 7.2)), hard runs 2 × 1 km tempo and 2 × 20 sec fast")
+        XCTAssertEqual(words.name(of: weeks[0]), "This week, building week 1 of 2", "Where it stands is what the half year knows")
+        XCTAssertEqual(weeks[0].outline.hardKm ?? 0, 2.15, accuracy: 0.05)
+        XCTAssertEqual(weeks[0].done[.hardRuns] ?? 0, 2, accuracy: 0.01)
+        XCTAssertEqual(weeks[1].outline, withHardRuns().weeks[1], "Its last days are not planned yet")
+        XCTAssertEqual(words.seasonParts[0].weeks[0], weeks[0], "The table has the same week")
+    }
+
+    func testTheStrengthOfThisWeekIsWhatThePlanHas() {
+        func strength(_ status: SessionStatus, _ day: Date) -> WorkoutSession {
+            WorkoutSession(scheduledDate: day, title: "Strength", weekIndex: 0, focus: .mixed, status: status, summary: "")
+        }
+        let sessions = [
+            strength(.completed, date(2026, 12, 28, hour: 7)), strength(.partial, date(2026, 12, 29, hour: 7)), strength(.planned, date(2027, 1, 1, hour: 7)),
+            strength(.missed, date(2026, 12, 28, hour: 18))
+        ]
+        let training = TrainingCalendar(
+            sessions: sessions, prescriptions: sessions.map { SetPrescription(sessionId: $0.id, blockId: UUID(), orderIndex: 0, exercise: .pushUp, sets: 5, targetReps: 10, restSeconds: 60, intensity: "") },
+            season: SeasonPlan(outline: withHardRuns(), sketch: []), planStart: today, today: today, calendar: calendar
+        )
+        let week = training.seasonWeeks[0]
+        XCTAssertEqual(week.outline.pushUps, .init(low: 125, high: 125), "50 done, half of 50, and 50 to come")
+        XCTAssertEqual(week.done[.pushUps], 75)
+        XCTAssertEqual(week.outline.pullUps, .init(low: 0, high: 0), "The plan has none this week")
+        XCTAssertEqual(CalendarWords(training: training).contents(of: week, .running), "No runs")
+    }
+
+    func testAWeekKeepsItsOutlineUntilThePlanHasAllOfIt() {
+        let runs = [easyRun(date(2026, 12, 29, hour: 7), km: 6, status: .completed), easyRun(date(2026, 12, 31, hour: 7), km: 5)]
+        func first(on day: Date, _ sessions: [WorkoutSession], planStart: Date?) -> SeasonOutline.Week? {
+            TrainingCalendar(
+                sessions: sessions, season: SeasonPlan(outline: withHardRuns(), sketch: []), planStart: planStart, today: day, calendar: calendar
+            ).seasonWeeks.first?.outline
+        }
+        let outlined = withHardRuns().weeks[0]
+        XCTAssertEqual(first(on: date(2026, 12, 30), runs, planStart: date(2026, 12, 27)), outlined, "Planned to Saturday")
+        XCTAssertNotEqual(first(on: date(2026, 12, 30), runs, planStart: date(2026, 12, 28)), outlined, "And to Sunday")
+        XCTAssertEqual(first(on: date(2026, 12, 30), [], planStart: date(2026, 12, 28)), outlined, "A plan without anything in it")
+        XCTAssertEqual(first(on: date(2027, 1, 4), runs, planStart: date(2027, 1, 4)), outlined, "A week that is over was planned like this")
+    }
+
+    /// Or else this week alone would fill a chart and a column that are empty for all the others.
+    func testAHalfYearWithoutHardRunsGetsNoneForThisWeekEither() {
+        let tempo = tempoRun(date(2026, 12, 31, hour: 7), .planned)
+        let week = laidOut(outline(), [tempo]).training.seasonWeeks[0].outline
+        XCTAssertEqual(week.km, .init(low: 6, high: 6))
+        XCTAssertNil(week.runs)
+        XCTAssertNil(week.hardRuns)
+        XCTAssertNil(week.hardKm)
+    }
+
+    /// The month and the half year are two views of the same week.
+    func testTheMonthAndTheHalfYearCountThisWeekTheSame() {
+        let runs = [
+            easyRun(date(2026, 12, 29, hour: 7), km: 6, status: .completed), easyRun(date(2026, 12, 30, hour: 7), km: 4, status: .partial),
+            easyRun(date(2026, 12, 31, hour: 7), km: 5), easyRun(date(2027, 1, 3, hour: 7), km: 8.4), easyRun(date(2026, 12, 28, hour: 7), km: 7, status: .missed)
+        ]
+        let logs = [log(of: runs[0], km: 6.3), log(of: runs[1], km: 2.1), log(on: date(2026, 12, 30, hour: 19), km: 3.2)]
+        let words = laidOut(withHardRuns(), runs, runLogs: logs)
+        let month = words.training.weeks(ofMonth: date(2027, 1, 1))[0]
+        XCTAssertEqual(month.ranKm + month.openKm, 25, accuracy: 0.001)
+        XCTAssertEqual(words.training.seasonWeeks[0].outline.km?.high ?? 0, month.ranKm + month.openKm, accuracy: 0.001)
+        XCTAssertEqual(words.contents(of: words.training.seasonWeeks[0], .running), "5 runs, longest \(runDistanceText(km: 8.4)), no hard run", "The one outside the plan is a run as well")
+    }
+
+    func testAWeekInWhichEverythingWasMissedHoldsNothingAnyMore() {
+        let runs = [easyRun(date(2026, 12, 28, hour: 7), km: 4, status: .missed), easyRun(date(2026, 12, 29, hour: 7), km: 7, status: .missed)]
+        let words = laidOut(withHardRuns(), runs)
+        XCTAssertEqual(words.training.seasonWeeks[0].outline.km, .init(low: 0, high: 0), "And not what the half year had for it")
+        XCTAssertEqual(words.contents(of: words.training.seasonWeeks[0], .running), "No runs")
+    }
+
+    /// The runs of a week are the ones behind its kilometres, on the day they were run.
+    func testThisWeekCountsTheRunsItsKilometresComeFrom() {
+        func contents(_ runs: [WorkoutSession], _ logs: [RunLog]) -> String {
+            let words = laidOut(withHardRuns(), runs, runLogs: logs)
+            return words.contents(of: words.training.seasonWeeks[0], .running)
+        }
+        let open = easyRun(date(2027, 1, 1, hour: 7), km: 5), sunday = easyRun(date(2026, 12, 27, hour: 7), km: 8, status: .completed)
+        XCTAssertEqual(contents([sunday, open], [log(of: sunday, on: date(2026, 12, 28, hour: 7), km: 8)]), "2 runs, longest 8 km, no hard run", "Planned for Sunday and run on Monday")
+        // The watch has the day, so the distance typed in before it does not count.
+        let typed = easyRun(date(2026, 12, 29, hour: 7), km: 10, status: .completed)
+        let byHand = RunLog(sessionId: typed.id, completedAt: typed.scheduledDate, distanceKm: 10, movingSeconds: 3_900, source: .manual)
+        XCTAssertEqual(contents([typed, open], [byHand, log(on: date(2026, 12, 29, hour: 7), km: 2)]), "2 runs, longest 5 km, no hard run")
+    }
+
+    func testAHardRunOutsideThePlanIsNotCalledNone() {
+        let split: [(kind: String, meters: Int, seconds: Double)] = [("warmup", 2_000, 800), ("work", 2_000, 660), ("cooldown", 2_000, 800)]
+        let words = laidOut(withHardRuns(), [easyRun(date(2027, 1, 1, hour: 7), km: 5)], runLogs: [log(on: date(2026, 12, 29, hour: 7), split)])
+        let week = words.training.seasonWeeks[0]
+        XCTAssertEqual(SeasonTrack.hardRuns.amount(in: week.outline)?.high ?? 0, 2, accuracy: 0.01)
+        XCTAssertEqual(words.contents(of: week, .running), "2 runs, longest 6 km", "The plan has no name for it")
+        XCTAssertEqual(words.contents(of: week, .hardRuns), "")
+    }
+
+    /// 6 km at 4:00 /km with half an hour on the clock: the time is rounded, the distance is what the plan says.
+    func testTheHardKilometresOfAPlannedRunAreNeverMoreThanTheRun() {
+        let tempo = WorkoutSession(
+            scheduledDate: date(2027, 1, 1, hour: 7), title: "Tempo", weekIndex: 0, focus: .mixed, summary: "", estimatedDurationMinutes: 30, discipline: .running, runKind: .tempo,
+            plannedDistanceKm: 6, runTargetType: .pace, runTargetLow: 240, runTargetHigh: 240
+        )
+        XCTAssertEqual(laidOut(withHardRuns(), [tempo]).training.seasonWeeks[0].outline.hardKm ?? 0, 6, accuracy: 0.01)
+    }
+
+    /// The coach can move it: the flag and the words go by the day it is planned on.
+    func testTheTimedFiveKOfThisWeekIsWhereThePlanHasIt() {
+        let test = WorkoutSession(
+            scheduledDate: date(2027, 1, 17, hour: 9), title: "5K test", weekIndex: 0, focus: .mixed, summary: "", discipline: .running, runKind: .intervals, plannedDistanceKm: 8,
+            runSteps: [.init(kind: "warmup", meters: 2_000), .init(kind: "work", meters: 5_000), .init(kind: "cooldown", meters: 1_000)]
+        )
+        func week(_ sessions: [WorkoutSession]) -> (words: CalendarWords, week: SeasonWeek) {
+            let words = CalendarWords(training: TrainingCalendar(
+                sessions: sessions, season: SeasonPlan(outline: withHardRuns(), sketch: []), planStart: date(2027, 1, 12), today: date(2027, 1, 12), calendar: calendar
+            ))
+            return (words, words.training.seasonWeeks[2])
+        }
+        let planned = week([easyRun(date(2027, 1, 14, hour: 7), km: 5), test])
+        XCTAssertEqual(planned.words.contents(of: planned.week, .running), "2 runs, timed 5K on \(date(2027, 1, 17).formatted(.dateTime.weekday(.wide)))")
+        XCTAssertEqual(SeasonTrack.hardRuns.amount(in: planned.week.outline), .init(low: 5, high: 5), "Counted once")
+        let without = week([easyRun(date(2027, 1, 14, hour: 7), km: 5)])
+        XCTAssertEqual(without.words.contents(of: without.week, .running), "1 run, longest 5 km, no hard run", "The plan has it on another day")
+    }
+
+    // MARK: The hard runs
+
+    /// Three building weeks and an easier one, as the coach plans them for a runner of 20 km a week.
+    private func withHardRuns() -> SeasonOutline {
+        var outline = outline()
+        func tempo(_ repeats: Int) -> [SeasonOutline.HardRun] { [.init(effort: "threshold", repeats: repeats, meters: 1_000, seconds: 0)] }
+        for (index, hardRuns) in [[.init(effort: "fast", repeats: 6, meters: 100, seconds: 0)], [.init(effort: "fast", repeats: 8, meters: 100, seconds: 0)], [], tempo(3), tempo(4), tempo(4), tempo(2)].enumerated() {
+            outline.weeks[index].hardRuns = hardRuns
+            outline.weeks[index].runs = 4
+        }
+        outline.weeks[6].kind = "easier"
+        outline.weeks[5].hardRuns?.append(.init(effort: "fast", repeats: 6, meters: 200, seconds: 0))
+        for index in 0..<7 { outline.weeks[index].hardKm = Double((outline.weeks[index].hardRuns ?? []).reduce(0) { $0 + $1.repeats * $1.meters }) / 1_000 }
+        outline.blocks.append(.init(from: "2027-01-18", to: "2027-02-08", choice: outline.blocks[0].choice))
+        return outline
+    }
+
+    private func laidOut(_ outline: SeasonOutline, _ sessions: [WorkoutSession] = [], runLogs: [RunLog] = [], sketch: [SketchDay] = []) -> CalendarWords {
+        CalendarWords(training: TrainingCalendar(
+            sessions: sessions, runLogs: runLogs, season: SeasonPlan(outline: outline, sketch: sketch), planStart: today, today: today, calendar: calendar
+        ))
+    }
+
+    func testEveryWeekSaysWhichHardRunItHasAndWhereItStandsInItsCycle() {
+        let words = laidOut(withHardRuns())
+        let weeks = words.training.seasonWeeks
+        XCTAssertEqual(words.name(of: weeks[4]), "\(weekRangeText(weeks[4].start)), building week 2 of 3")
+        XCTAssertEqual(words.name(of: weeks[6]), "\(weekRangeText(weeks[6].start)), easier week")
+        XCTAssertEqual(weeks.prefix(7).map { $0.outline.hardRunTexts.joined(separator: " + ") }, [
+            "6 × 100 m fast", "8 × 100 m fast", "Timed 5K", "3 × 1 km tempo", "4 × 1 km tempo", "4 × 1 km tempo + 6 × 200 m fast", "2 × 1 km tempo"
+        ])
+        // The timed 5K is the hard run of its week.
+        let km = weeks.prefix(8).map { SeasonTrack.hardRuns.amount(in: $0.outline).map(SeasonTrack.hardRuns.text) }
+        XCTAssertEqual(km, [0.6, 0.8, 5, 3, 4, 5.2, 2].map { "\($0.formatted()) km" } + [nil])
+        XCTAssertEqual(words.spokenText(weeks[5], .hardRuns), "\(weekRangeText(weeks[5].start)), building week 3 of 3, 4 × 1 km tempo and 6 × 200 m fast, \(5.2.formatted()) km")
+        XCTAssertEqual(words.spokenText(weeks[2], .hardRuns), "\(weekRangeText(weeks[2].start)), easier week, Timed 5K on Saturday, 5 km", "Named once")
+        XCTAssertEqual(weeks.prefix(4).map { SeasonTrack.hardRuns.tested(in: $0.outline) }, [0, 0, 5, 0], "Yellow, as all tests are")
+        XCTAssertEqual(SeasonTrack.running.tested(in: weeks[2].outline), 0)
+        XCTAssertEqual(words.seasonParts.map(\.cycleText), ["2 building weeks, 1 easier", "3 building weeks, 1 easier"])
+
+        var sore = withHardRuns()
+        (sore.weeks[4].hardRuns, sore.weeks[4].hardKm) = ([], 0)
+        let without = laidOut(sore)
+        XCTAssertEqual(without.spokenText(without.training.seasonWeeks[4], .hardRuns), "\(weekRangeText(weeks[4].start)), building week 2 of 3, None")
+    }
+
+    func testTheTableOfAPartNamesEveryHardRun() {
+        typealias Cell = WeekColumn.Cell
+        let outline = withHardRuns()
+        func row(_ week: Int, of outline: SeasonOutline) -> [[Cell]] { WeekColumn.running.map { $0.cells(outline.weeks[week]) } }
+        XCTAssertEqual(WeekColumn.running.map(\.title), ["km", "Runs", "Longest", "Hard run"])
+        XCTAssertEqual(row(3, of: outline), [[.init(text: "16–18")], [.init(text: "4")], [.init(text: "8")], [.init(text: "3 × 1 km", note: "tempo")]])
+        XCTAssertEqual(row(5, of: outline)[3], [.init(text: "4 × 1 km", note: "tempo"), .init(text: "6 × 200 m", note: "fast")])
+        XCTAssertEqual(row(2, of: outline)[3], [.init(text: "5K", note: "timed")])
+        XCTAssertEqual(row(2, of: self.outline()), [[.init(text: "15–17")], [], [.init(text: "8")], []], "A half year of before the coach planned them")
+        XCTAssertEqual(WeekColumn.strength.map { $0.cells(outline.weeks[0]) }, [[.init(text: "100–120")], [.init(text: "20–30")], [.init(text: "4:00–4:50")]])
+    }
+
+    /// 2 × 1 km tempo, 6 km in all.
+    private func tempoRun(_ day: Date, _ status: SessionStatus = .completed, kind: RunKind = .tempo, steps: Bool = true) -> WorkoutSession {
+        WorkoutSession(
+            scheduledDate: day, title: "Run", weekIndex: 0, focus: .mixed, status: status, summary: "", discipline: .running, runKind: kind, plannedDistanceKm: 6,
+            runSteps: !steps ? [] : [
+                .init(kind: "warmup", meters: 2_000), .init(kind: "work", meters: 1_000), .init(kind: "recover", meters: 300), .init(kind: "work", meters: 1_000),
+                .init(kind: "cooldown", meters: 1_700)
+            ]
+        )
+    }
+
+    private func log(of session: WorkoutSession? = nil, on day: Date? = nil, km: Double = 6, _ laps: [(kind: String, meters: Int, seconds: Double)] = []) -> RunLog {
+        let log = RunLog(
+            sessionId: session?.id ?? RunLog.unattachedSessionId, completedAt: day ?? session?.scheduledDate ?? today, distanceKm: km, movingSeconds: Int(km * 385),
+            garminActivityId: UUID().uuidString
+        )
+        log.laps = laps.map { RunLap(kind: $0.kind, meters: $0.meters, seconds: $0.seconds, averageHr: 150) }
+        return log
+    }
+
+    /// Kilometres at tempo of the week from 28 December.
+    private func hardKm(_ sessions: [WorkoutSession], _ logs: [RunLog]) -> Double {
+        laidOut(outline(), sessions, runLogs: logs).training.seasonWeeks[0].done[.hardRuns] ?? 0
+    }
+
+    func testWithLargeTextEveryWeekIsAListThatNamesItsUnits() {
+        let outline = withHardRuns()
+        func lines(_ week: Int, _ columns: [WeekColumn], of outline: SeasonOutline) -> [String] { columns.compactMap { $0.line(outline.weeks[week]) } }
+        XCTAssertEqual(lines(3, WeekColumn.running, of: outline), ["16–18 km", "4 runs", "Longest 8 km", "3 × 1 km tempo"])
+        XCTAssertEqual(lines(5, WeekColumn.running, of: outline).last, "4 × 1 km tempo, 6 × 200 m fast")
+        XCTAssertEqual(lines(2, WeekColumn.running, of: outline).last, "Timed 5K")
+        XCTAssertEqual(lines(2, WeekColumn.running, of: self.outline()), ["15–17 km", "Longest 8 km"], "A half year of before the coach planned them")
+        XCTAssertEqual(lines(0, WeekColumn.strength, of: outline), ["Push-ups 100–120", "Pull-ups 20–30", "Plank 4:00–4:50"])
+    }
+
+    func testAWeekKnowsWhetherThereIsStrengthInIt() {
+        var week = outline().weeks[0]
+        XCTAssertTrue(week.hasStrength)
+        (week.pullUps, week.pushUps, week.plankSeconds) = (nil, nil, nil)
+        XCTAssertFalse(week.hasStrength)
+        week.events = [.init(kind: "timed_5k", date: "2027-01-02")]
+        XCTAssertFalse(week.hasStrength)
+        week.events.append(.init(kind: "strength_test", metrics: ["pullUps"]))
+        XCTAssertTrue(week.hasStrength, "Only a test")
+    }
+
+    func testTheHardPartOfARunCountsAsTheWatchMeasuredIt() {
+        let run = tempoRun(date(2026, 12, 29, hour: 7))
+        XCTAssertEqual(hardKm([run], [log(of: run, [("warmup", 2_000, 800), ("work", 1_100, 360), ("cooldown", 2_900, 1_140)])]), 1.1, accuracy: 0.01)
+        XCTAssertEqual(hardKm([run], [log(of: run, km: 1.8, [("warmup", 1_800, 720)])]), 0, "Stopped in the warm-up")
+        XCTAssertEqual(hardKm([run], [log(of: run, km: 1.9, [("work", 2_000, 660)])]), 1.9, accuracy: 0.01, "Never more than the run itself")
+        let easy = tempoRun(date(2026, 12, 29, hour: 7), kind: .easy, steps: false)
+        XCTAssertEqual(hardKm([easy], [log(of: easy)]), 0, "Easy running never does")
+    }
+
+    func testAHardRunTheWatchDidNotSplitCountsAsPlanned() {
+        let run = tempoRun(date(2026, 12, 29, hour: 7)), half = tempoRun(date(2026, 12, 29, hour: 7), .partial)
+        XCTAssertEqual(hardKm([run], [log(of: run)]), 2, accuracy: 0.01, "Only an average")
+        XCTAssertEqual(hardKm([run], [log(of: run, Array(repeating: ("run", 1_000, 385), count: 6))]), 2, accuracy: 0.01, "Run without its steps on the watch")
+        XCTAssertEqual(hardKm([half], [log(of: half, km: 3)]), 1, accuracy: 0.01, "Half a session counts half, as strength does")
+        let withoutSteps = tempoRun(date(2026, 12, 29, hour: 7), steps: false)
+        XCTAssertEqual(hardKm([withoutSteps], [log(of: withoutSteps)]), 0, "Nobody knows")
+    }
+
+    /// The hard kilometres are a part of the kilometres, so they come from the same runs on the same days.
+    func testHardKilometresAreCountedWhereTheRunItselfIs() {
+        let split: [(kind: String, meters: Int, seconds: Double)] = [("warmup", 2_000, 800), ("work", 2_000, 660), ("cooldown", 2_000, 800)]
+        let run = tempoRun(date(2026, 12, 27, hour: 7))
+        XCTAssertEqual(hardKm([run], [log(of: run, on: date(2026, 12, 28, hour: 7), split)]), 2, accuracy: 0.01, "Planned for Sunday and run on Monday")
+        XCTAssertEqual(hardKm([tempoRun(date(2026, 12, 29, hour: 7))], []), 0, "Ticked off without a run: it has no kilometres either")
+        // A run that was not in the plan. The watch calls easy running "work" too.
+        XCTAssertEqual(hardKm([], [log(on: date(2026, 12, 29, hour: 7), split)]), 2, accuracy: 0.01)
+        XCTAssertEqual(hardKm([], [log(on: date(2026, 12, 29, hour: 7), Array(repeating: ("work", 1_000, 385), count: 6))]), 0)
+        // The same run from the watch twice.
+        let twice = (0..<2).map { _ in log(on: date(2026, 12, 29, hour: 7), split) }
+        twice[1].garminActivityId = twice[0].garminActivityId
+        XCTAssertEqual(hardKm([], twice), 2, accuracy: 0.01)
+    }
+
+    func testWhatIsDoneIsReadAloudWithItsUnit() {
+        let words = laidOut(outline(), runLogs: [log(on: date(2026, 12, 29, hour: 7), km: 7.4)])
+        let spoken = words.spokenText(words.training.seasonWeeks[0], .running)
+        XCTAssertTrue(spoken.contains("\(runDistanceText(km: 7.4)) done"), spoken)
+    }
+
+    func testAWeekAheadSaysOnWhichDayItsHardRunProbablyIs() {
+        let run = SeasonOutline.HardRun(effort: "threshold", repeats: 3, meters: 1_000, seconds: 0)
+        let thursday = date(2027, 1, 21).formatted(.dateTime.weekday(.wide))
+        func lines(_ sketch: [SketchDay]) -> [String]? {
+            let words = laidOut(withHardRuns(), sketch: sketch)
+            return words.sketch(of: words.training.weeks(ofMonth: date(2027, 1, 1))[3])?.rows.first?.lines
+        }
+        XCTAssertEqual(lines([]), ["4 runs, the longest about 8 km", "Hard run: 3 × 1 km tempo"])
+        let days = [SketchDay(date: "2027-01-21", run: "quality", hardRun: run, strength: true), SketchDay(date: "2027-01-23", run: "long")]
+        XCTAssertEqual(lines(days), ["2 runs, the longest about 8 km", "Hard run on \(thursday): 3 × 1 km tempo"])
+        let words = laidOut(withHardRuns(), sketch: days)
+        XCTAssertTrue(words.spokenText(words.training.day(date(2027, 1, 21))).contains("Probably 3 × 1 km tempo and strength."))
+    }
+
+    func testTheDistanceSaysWhatItIsMeasuredAgainst() {
+        var outline = outline()
+        XCTAssertEqual(laidOut(outline).distanceNotes, [])
+        outline.usualWeekKm = .init(low: 45, high: 70)
+        outline.heldBackBy = "Your calf is still sore the morning after a run."
+        XCTAssertEqual(laidOut(outline).distanceNotes, ["Runners with your goal usually run 45–70 km a week.", "Your calf is still sore the morning after a run."])
     }
 
     func testAnExpectedResultSaysWhereTheAthleteIsNow() {
@@ -469,6 +865,47 @@ final class SeasonPlanTests: XCTestCase {
         let guess = ExpectedResult(title: "5K", now: 1_725, goal: 1_050, expected: .init(note: "Your timed 5K will tell."), isTime: true, isEstimate: true)
         XCTAssertEqual(guess.value, "After a test")
         XCTAssertEqual(guess.caption, "now about 28:45, goal 17:30")
+        let known = ExpectedResult(title: "5K", now: 1_725, goal: 1_050, expected: .init(note: ""), isTime: true, nextTest: "on 16 Jan")
+        XCTAssertEqual(known.value, "Test on 16 Jan")
+    }
+
+    /// Only a test can tell, so the day of it is the answer. Of a strength test the half year only knows the week.
+    func testAResultThatIsStillOpenSaysWhenItsTestIs() {
+        let style = Date.FormatStyle.dateTime
+        func tests(_ outline: SeasonOutline, on day: Date? = nil) -> [String?] {
+            let words = CalendarWords(training: TrainingCalendar(sessions: [], season: SeasonPlan(outline: outline, sketch: []), today: day ?? today, calendar: calendar))
+            return [.running, .pullUps, .plank].map { words.nextTest(of: $0) }
+        }
+        let february = "in \(date(2027, 2, 18).formatted(style.month(.wide)))"
+        XCTAssertEqual(tests(outline()), ["on \(date(2027, 1, 16).formatted(style.day().month(.abbreviated)))", february, nil], "No test of the plank in sight")
+        XCTAssertEqual(tests(outline(), on: date(2027, 1, 20))[0], "on \(date(2027, 3, 13).formatted(style.day().month(.abbreviated)))", "The next one")
+        XCTAssertEqual(tests(outline(), on: date(2027, 2, 21))[1], february, "Its week is not over yet")
+        XCTAssertNil(tests(outline(), on: date(2027, 2, 22))[1])
+
+        // Once the plan has the week, its own test tells.
+        func pullUps(_ status: SessionStatus?) -> String? {
+            let sessions = status.map { [WorkoutSession(scheduledDate: date(2027, 2, 16, hour: 7), title: "Test", weekIndex: 0, focus: .mixed, status: $0, summary: "")] } ?? []
+            let tests = sessions.map {
+                SetPrescription(
+                    sessionId: $0.id, blockId: UUID(), orderIndex: 0, exercise: .pullUp, sets: 1, targetReps: 8, restSeconds: 0, intensity: "",
+                    plannedEffort: PlannedEffort(label: .maxOutput, targetRPE: 10, targetRIR: 0, stimulus: .test, reason: "")
+                )
+            }
+            return CalendarWords(training: TrainingCalendar(
+                sessions: sessions, prescriptions: tests, season: SeasonPlan(outline: outline(), sketch: []), planStart: date(2027, 2, 17), today: date(2027, 2, 17), calendar: calendar
+            )).nextTest(of: .pullUps)
+        }
+        XCTAssertEqual([pullUps(.planned), pullUps(nil)], [february, february])
+        XCTAssertEqual([pullUps(.completed), pullUps(.missed)], [nil, nil], "It is behind them")
+
+        let race = RaceGoal(name: "5K", raceDate: date(2028, 12, 23), distanceKm: 5, goalSeconds: 1_050, currentSeconds: 1_725, calendar: calendar)
+        func values() -> [String] {
+            let words = CalendarWords(training: make(race: race))
+            return ExpectedResult.all(outline().expectations, profile: makeProfile(), now: StrengthNumbers(pullUps: 5, pushUps: 34, plankSeconds: 60), race: race, nextTest: words.nextTest).map(\.value)
+        }
+        XCTAssertEqual(values(), ["Test on \(date(2027, 1, 16).formatted(style.day().month(.abbreviated)))", "Test \(february)", "Test \(february)", "After a test"])
+        race.distanceKm = 50
+        XCTAssertEqual(values()[0], "After a test", "A timed 5K says little about a long race")
     }
 
     func testAnExpectedResultStartsAtWhatTheAthleteCanDoNow() {
@@ -484,6 +921,31 @@ final class SeasonPlanTests: XCTestCase {
         race.currentSeconds = 0
         XCTAssertEqual(results(race).count, 3)
         XCTAssertEqual(results(nil).count, 3)
+    }
+
+    /// A part that is closed has one line for its running: the kilometres of its building weeks, and its hard runs from the first to the last.
+    func testAClosedPartSaysHowFarAndHowHard() {
+        XCTAssertEqual(laidOut(withHardRuns()).seasonParts.map(\.runningText), [
+            "Up to 20 km a week, 6 to 8 × 100 m fast", "Up to 22 km a week, 3 to 4 × 1 km tempo and 6 × 200 m fast"
+        ])
+        func text(_ change: (inout SeasonOutline) -> Void) -> String? {
+            var outline = withHardRuns()
+            change(&outline)
+            return laidOut(outline).seasonParts[1].runningText
+        }
+        func tempo(_ repeats: Int, seconds: Int) -> [SeasonOutline.HardRun] { [.init(effort: "threshold", repeats: repeats, meters: 0, seconds: seconds)] }
+        XCTAssertEqual(text { for (week, minutes) in [(3, 5), (4, 6), (5, 7)] { $0.weeks[week].hardRuns = tempo(3, seconds: minutes * 60) } }, "Up to 22 km a week, 3 × 5 min to 3 × 7 min tempo")
+        XCTAssertEqual(text { for week in 3...5 { $0.weeks[week].hardRuns = tempo(1, seconds: 1_500) } }, "Up to 22 km a week, 25 min tempo")
+        XCTAssertEqual(text { $0.weeks[3].hardRuns = [.init(effort: "fast", repeats: 8, meters: 100, seconds: 0)] }, "Up to 22 km a week, 4 × 1 km tempo and 8 × 100 m to 6 × 200 m fast")
+        XCTAssertEqual(text { for week in 3...6 { $0.weeks[week].hardRuns = nil } }, "Up to 22 km a week", "Around a race nobody knows them yet")
+        XCTAssertNil(text { for week in 3...6 { ($0.weeks[week].hardRuns, $0.weeks[week].km) = (nil, nil) } })
+
+        func run(_ repeats: Int, _ meters: Int) -> SeasonOutline.HardRun { .init(effort: "threshold", repeats: repeats, meters: meters, seconds: 0) }
+        XCTAssertEqual(text { $0.weeks[3].hardRuns = [run(3, 1_000)]; $0.weeks[5].hardRuns = [run(1, 1_000)] }, "Up to 22 km a week, 3 × 1 km to 1 km tempo")
+        XCTAssertEqual(
+            text { $0.weeks[3].hardRuns = [run(2, 2_000), run(3, 1_000)]; $0.weeks[5].hardRuns = [run(3, 2_000), run(5, 1_000)] },
+            "Up to 22 km a week, 2 to 3 × 2 km tempo and 3 to 5 × 1 km tempo", "Each with its own"
+        )
     }
 
     func testAPartOfTheHalfYearSaysWhatComesFirst() {
@@ -584,6 +1046,18 @@ final class SeasonPlanTests: XCTestCase {
         XCTAssertNil(change(on: today))
     }
 
+    /// What the previews and the pictures show has to be a half year the coach could write.
+    func testTheSampleHalfYearHasNoHardRunBeforeATimedFiveK() throws {
+        let container = try ModelContainerFactory.make(inMemory: true)
+        let profile = makeProfile()
+        container.mainContext.insert(profile)
+        container.mainContext.insert(RaceGoal(name: "5K", raceDate: date(2028, 12, 23), distanceKm: 5, goalSeconds: 1_050, calendar: calendar))
+        try seedHalfYear(in: container.mainContext, now: today, calendar: calendar)
+        let season = try XCTUnwrap(profile.season)
+        XCTAssertEqual(season.sketch.filter { $0.run == "quality" }.map { $0.hardRun == nil }, Array(repeating: false, count: 4))
+        XCTAssertEqual(season.sketch.filter { ("2027-01-11"..."2027-01-17").contains($0.date) }.compactMap(\.run), ["easy", "easy", "timed_5k", "easy"])
+    }
+
     // MARK: Fixtures
 
     private func make(
@@ -672,6 +1146,6 @@ final class SeasonPlanTests: XCTestCase {
         {"from": "2027-02-15", "to": "2027-02-15", "focus": ["speed"], "amounts": null, "choice": null}
       ]
     },
-    "sketch": [{"date": "2027-01-06", "strength": true}, {"date": "2027-01-16", "run": "timed_5k"}],
+    "sketch": [{"date": "2027-01-06", "strength": true}, {"date": "2027-01-07", "run": "quality"}, {"date": "2027-01-16", "run": "timed_5k"}],
     """
 }

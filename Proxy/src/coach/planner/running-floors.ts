@@ -17,7 +17,7 @@ import { WELLNESS_GATE_LIMITS } from "./wellness-gate";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const RUNNING_FLOOR_LIMITS = {
-  /** The floors apply to weeks of at least this many runs. */
+  /** The floors apply to weeks of at least this many runs, today's run included. */
   minRuns: 3,
   /** Weekly-km floor: this share of the four-week training average (and at most last week's training km). */
   weeklyKmRatio: 0.85,
@@ -60,8 +60,9 @@ export const QUALITY_FLOOR_KINDS: ReadonlySet<string> = new Set([...QUALITY_RUN_
  * training run supports. Each says why it is lifted: the taper or
  * post-race transition, a computed relaxation, a starter base or the first
  * week back after a break, no running day away from the long run, the day
- * after a hard run today and a wellness gate (quality), or the race window's
- * own caps or too few free days to hold it under the long-run cap (weekly km).
+ * after a hard run today, a hard run done earlier in a week that ends before a
+ * recovery week and a wellness gate (quality), or the race window's own caps
+ * or too few free days to hold it under the long-run cap (weekly km).
  */
 export type RunningFloors = {
   qualityRun: { required: boolean; reason: string };
@@ -101,7 +102,7 @@ export function runningFloors(
     return lifted("first week back after 4+ weeks without runs: easy running first");
   }
 
-  return { qualityRun: qualityRunFloor(running, season.phase, input), weeklyKm: weeklyKmFloor(context, input) };
+  return { qualityRun: qualityRunFloor(context, running, season.phase, input), weeklyKm: weeklyKmFloor(context, input) };
 }
 
 /**
@@ -110,6 +111,7 @@ export function runningFloors(
  * none is left is the floor lifted.
  */
 function qualityRunFloor(
+  context: CoachContext,
   running: RunningContext,
   phase: SeasonPhase,
   input: { relaxations: RunningRelaxation[]; phase: RunningPhaseLimits; availability: { offsets: number[] }; wellnessGate: RunningGuardrails["wellnessGate"]; today: TodayRun | null }
@@ -121,6 +123,10 @@ function qualityRunFloor(
   // Today's run is part of the week: a quality run or a race today is the week's quality session.
   const todayQuality = input.today?.kinds.find((kind) => QUALITY_FLOOR_KINDS.has(kind));
   if (todayQuality) return { required: false, reason: `${todayRunLabel(todayQuality)} is this week's quality session` };
+  // The normal days before a recovery week are the last of their seven: a hard run on the first of them was that week's.
+  const recoveryFrom = Math.min(...recoveryDays);
+  const had = recoveryDays.length > 0 && offsets.some((offset) => offset < recoveryFrom) ? qualityRunSince(context, recoveryFrom - 7) : undefined;
+  if (had) return { required: false, reason: `the days before the recovery week already had their ${had === "race" ? had : `${had} run`}` };
   const around = { longRunDayOffset: running.longRunDayOffset, today: input.today };
   if (qualityRunDays(offsets, around).length === 0) {
     return {
@@ -135,6 +141,15 @@ function qualityRunFloor(
     return { required: false, reason: `${gate.reason}, and no later running day away from the long run is left for a tempo, interval or hill run` };
   }
   return { required: true, reason: `${rule}; it goes on a later day, not in the next ${WELLNESS_GATE_LIMITS.gateHours} hours (${gate.reason})` };
+}
+
+/** The kind of a hard run that was done on offset `from` (below 0) or later, before today. */
+function qualityRunSince(context: CoachContext, from: number): string | undefined {
+  const start = Date.parse(context.profile.weekStart);
+  return context.running?.recentRuns.find((run) => {
+    const at = Date.parse(run.completedAt);
+    return at >= start + from * DAY_MS && at < start && QUALITY_FLOOR_KINDS.has(run.kind ?? "");
+  })?.kind;
 }
 
 /** What the planned days can hold: every run at the long-run cap, and on a recovery week's days no more than that week has left. */
@@ -232,14 +247,15 @@ function weeklyKmFloor(
 function quietSpellFloor(
   fourWeekAvgKm: number,
   share: number,
-  input: { weeklyVolume: WeeklyVolumeLimit; frequency: RunFrequencyPolicy | null; longRun: LongRunLimit | null }
+  input: { weeklyVolume: WeeklyVolumeLimit; frequency: RunFrequencyPolicy | null; longRun: LongRunLimit | null; today: TodayRun | null }
 ): { minKm: number; reason: string } | null {
   const { weeklyVolume, frequency, longRun } = input;
   const longestKm = longRun?.referenceKm ?? null;
   if (!frequency || longestKm === null || weeklyVolume.kind !== "capped" || fourWeekAvgKm >= longestKm) return null;
   const { quietSpellRunShare, quietSpellCapShare } = RUNNING_FLOOR_LIMITS;
   const runKm = Math.max(RUNNING_LIMITS.easyRunMinimumKm, longestKm * quietSpellRunShare);
-  const minKm = Math.floor(Math.min(frequency.minRuns * runKm, weeklyVolume.capKm * quietSpellCapShare) * share * 2) / 2;
+  const runs = frequency.minRuns + (todayCountsAsRun(input.today) ? 1 : 0);
+  const minKm = Math.floor(Math.min(runs * runKm, weeklyVolume.capKm * quietSpellCapShare) * share * 2) / 2;
   return {
     minKm,
     reason: `a quiet spell (${round1(fourWeekAvgKm)} km a week over four weeks) while a recent training run was ${longestKm} km: the week restarts from runs the athlete already handles, about ${round1(runKm)} km each, inside the weekly cap`

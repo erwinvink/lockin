@@ -114,6 +114,7 @@ export type EasyRunReference = {
  */
 export type LongRunLimit = { referenceKm: number | null; capKm: number; basis: string; demonstratedCapacity: string | null };
 
+/** How many runs to plan beside today's. The least counts over the 7 days, so a run today is one of them. */
 export type RunFrequencyPolicy = { minRuns: number; maxRuns: number; maxReason: string; basis: string };
 
 export type RunningGuardrails = {
@@ -152,6 +153,8 @@ export type RunningGuardrailOptions = {
   /** Reference instant for the rolling windows; defaults to weekStart. */
   now?: Date;
   signals?: TrainingSignals | null;
+  /** The fewest runs the half year has in a week these days are in (season-week.ts): the run count never asks for more. */
+  seasonRuns?: number;
 };
 
 export function runningGuardrails(context: CoachContext, options: RunningGuardrailOptions = {}): RunningGuardrails {
@@ -183,7 +186,7 @@ export function runningGuardrails(context: CoachContext, options: RunningGuardra
     relaxations.push(relaxation("planned_recovery_week", recovery.reason));
   }
   const frequency = running
-    ? feasibleFrequency(runFrequencyPolicy(context, availability.offsets.length, recentRunCountLast6Weeks), weeklyVolume, today, context.season?.speedBlock?.testDue === true, partialRecoveryWeeks({ phase }), availability.offsets)
+    ? feasibleFrequency(runFrequencyPolicy(context, availability.offsets.length, recentRunCountLast6Weeks, today, options.seasonRuns), weeklyVolume, today, context.season?.speedBlock?.testDue === true, partialRecoveryWeeks({ phase }), availability.offsets)
     : null;
   return {
     anchor: now.toISOString(),
@@ -270,7 +273,7 @@ export function runningGuardrailsForPrompt(guardrails: RunningGuardrails): Recor
       qualityRun: guardrails.floors.qualityRun,
       weeklyKm: guardrails.floors.weeklyKm,
       todayRun: guardrails.today,
-      rule: `Enforced with ${RUNNING_FLOOR_LIMITS.minRuns} or more runs planned, over the 7 days of today's run (todayRun, locked: done or planned) plus the planned runs: when qualityRun.required is true, at least one tempo, interval or hill run (the long run does not count; a quality run or a race today already counts, a race being the quality stimulus of its week); when weeklyKm.minKm is a number, todayRun.distanceKm plus the planned km (race-day session excluded) at least minKm (weeklyKm.reason gives its numbers). Each reason says why the floor applies or is lifted.`
+      rule: `Enforced with ${RUNNING_FLOOR_LIMITS.minRuns} or more runs over the 7 days: today's run (todayRun, locked: done or planned, one of them from ${RUNNING_LIMITS.easyRunMinimumKm} km) plus the planned runs. When qualityRun.required is true, at least one tempo, interval or hill run (the long run does not count; a quality run or a race today already counts, a race being the quality stimulus of its week); when weeklyKm.minKm is a number, todayRun.distanceKm plus the planned km (race-day session excluded) at least minKm (weeklyKm.reason gives its numbers). Each reason says why the floor applies or is lifted.`
     },
     computedRelaxations: guardrails.relaxations,
     computedRelaxationRule: `These computed reasons (computedRelaxations) allow fewer runs than frequency.minRuns and lift the quality-run and weekly-km floors: ${labels.slice(0, -1).join(", ")} or ${labels.at(-1)}. The floors also lift on their own, and floors.*.reason says so: both in the taper and the post-race transition, for a starter base and in the first week back after 4+ weeks without runs; the quality run when no running day is left away from the long run, the day after a hard run today and a wellness gate's next ${gateHours} hours; the weekly km when the race window reaches into the week or the free days cannot hold it under the long-run cap. Nothing else lifts a floor: a wellness gate (wellnessGate) only as above, and never a safety flag or the profile note (coachContext.profile.profileNotes), which shapes which runs you choose within the limits; logged pain lowers the plan through readiness.`,
@@ -807,6 +810,18 @@ function computedRelaxations(context: CoachContext, anchorMs: number, raceDayOff
   return relaxations;
 }
 
+/** How many runs of the shortest length fit in so many km. */
+export const easyRunsIn = (km: number) => Math.max(0, Math.floor((km + 1e-9) / RUNNING_LIMITS.easyRunMinimumKm));
+const runsWithTestIn = (km: number) => 1 + easyRunsIn(km - TEST_KM);
+
+/** How many runs these running days hold. The days of a recovery week hold what is left of it, with the timed 5K in it or without; the others are normal. */
+export function runsOnDays(offsets: number[], recoveryWeeks: RecoveryBudget[]): number {
+  return recoveryWeeks.reduce((sum, week) => {
+    const days = offsets.filter((offset) => week.dayOffsets.includes(offset)).length;
+    const runs = week.fitsTimed5K ? Math.min(easyRunsIn(week.kmLeft), runsWithTestIn(week.kmLeft)) : easyRunsIn(week.kmLeft);
+    return sum - days + Math.min(days, runs);
+  }, offsets.length);
+}
 
 /**
  * Keeps the run-count floor reachable under the weekly cap: minRuns easy
@@ -824,19 +839,11 @@ function feasibleFrequency(
   if (weeklyVolume.kind !== "capped") return policy;
   const budget = kmLeftAfterToday(weeklyVolume, today);
   const todayKm = today?.distanceKm ?? 0;
-  const easyRunsIn = (km: number) => Math.max(0, Math.floor((km + 1e-9) / RUNNING_LIMITS.easyRunMinimumKm));
-  const runsWithTestIn = (km: number) => 1 + easyRunsIn(km - TEST_KM);
   const withTest = testDue && budget >= TEST_MIN_KM;
   const fits = withTest ? runsWithTestIn(budget) : easyRunsIn(budget);
-  // A recovery week's days hold what is left of it, with the timed 5K in it or without; the other running days are normal.
-  const easier = recoveryWeeks.map((week) => {
-    const days = runningDays.filter((offset) => week.dayOffsets.includes(offset)).length;
-    const runs = week.fitsTimed5K ? Math.min(easyRunsIn(week.kmLeft), runsWithTestIn(week.kmLeft)) : easyRunsIn(week.kmLeft);
-    return { days, runs: Math.min(days, runs), kmLeft: week.kmLeft };
-  });
-  const daysHold = easier.reduce((sum, { days, runs }) => sum - days + runs, runningDays.length);
-  if (easier.length > 0 && Math.min(fits, daysHold) < policy.minRuns) {
-    return { ...policy, minRuns: Math.min(fits, daysHold), basis: `${policy.basis}; ${easier.map(({ kmLeft }) => `${kmLeft} km`).join(" and ")} are left for the recovery ${easier.length > 1 ? "weeks'" : "week's"} days` };
+  const daysHold = runsOnDays(runningDays, recoveryWeeks);
+  if (recoveryWeeks.length > 0 && Math.min(fits, daysHold) < policy.minRuns) {
+    return { ...policy, minRuns: Math.min(fits, daysHold), basis: `${policy.basis}; ${recoveryWeeks.map(({ kmLeft }) => `${kmLeft} km`).join(" and ")} are left for the recovery ${recoveryWeeks.length > 1 ? "weeks'" : "week's"} days` };
   }
   if (policy.minRuns <= fits) return policy;
   const minRuns = fits;
@@ -999,7 +1006,7 @@ function backToBackLongRunsAllowed(context: CoachContext): boolean {
   );
 }
 
-function runFrequencyPolicy(context: CoachContext, availableDays: number, recentRunCount: number): RunFrequencyPolicy {
+function runFrequencyPolicy(context: CoachContext, availableDays: number, recentRunCount: number, today: TodayRun | null, seasonRuns?: number): RunFrequencyPolicy {
   const running = context.running!;
   if (availableDays <= 0) {
     return { minRuns: 0, maxRuns: 0, maxReason: "No future running days are available.", basis: "no running day left this week" };
@@ -1022,13 +1029,21 @@ function runFrequencyPolicy(context: CoachContext, availableDays: number, recent
     };
   }
 
-  const minRuns = availableDays <= 2 ? availableDays : establishedBase && availableDays >= 4 ? 4 : 3;
+  // Four runs a week on fixed days are three in the six days after a run: today's run is one of the seven days' runs.
+  const todayCounts = todayCountsAsRun(today) ? 1 : 0;
+  const days = availableDays + todayCounts;
+  const ownRuns = days <= 2 ? days : establishedBase && days >= 4 ? 4 : 3;
+  const runs = Math.min(ownRuns, Math.max(RUNNING_FLOOR_LIMITS.minRuns, seasonRuns ?? ownRuns));
   const maxRuns = Math.min(5, availableDays);
   return {
-    minRuns,
+    minRuns: runs - todayCounts,
     maxRuns,
     maxReason: `The combined plan needs one complete rest day; this context supports at most ${maxRuns} runs.`,
-    basis: `${establishedBase ? "established" : "moderate"} base (${basis})`
+    basis: [
+      `${establishedBase ? "established" : "moderate"} base (${basis})`,
+      ...(runs < ownRuns ? [`the half year has ${plural(seasonRuns!, "run")} a week`] : []),
+      ...(todayCounts ? [`${runs} runs over the 7 days, today's run is one of them`] : [])
+    ].join("; ")
   };
 }
 

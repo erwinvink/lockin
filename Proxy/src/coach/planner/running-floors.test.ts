@@ -386,6 +386,18 @@ test("a quality run today satisfies the quality floor, and tomorrow is no hard r
   assert.ok(messages.some((m) => m.startsWith("Run 1 (Tempo blocks) is a tempo run on offset 1, the day after today's intervals run")), messages.join("\n"));
 });
 
+test("the floors hold for a week of three runs, today's run included", () => {
+  const context: CoachContext = { ...contextWith({ recentRuns: steadyWeeks([45, 45, 45, 45]) }), todayPlannedRuns: todayPlanned("easy", 8) };
+  const guardrails = runningGuardrails(context, { seasonRuns: 3 });
+  const messages = (...runs: ReturnType<typeof run>[]) => validateRunningWeek(runningWeek(runs), context, guardrails).messages;
+
+  // Two planned runs beside today's: a whole week, so it has its hard run and its distance.
+  const short = messages(run("Easy aerobic run", 3, "easy", 6), run("Long trail run", 5, "long", 12));
+  assert.ok(short.some((m) => m.includes("needs at least one quality session") && m.includes("3 runs over the 7 days")), short.join("\n"));
+  assert.ok(short.some((m) => m.includes("below this week's floor of 38.3 km")), short.join("\n"));
+  assert.deepEqual(messages(run("Tempo blocks", 3, "tempo", 11), run("Long trail run", 5, "long", 20)), []);
+});
+
 test("after a hard run today, tomorrow cannot hold the week's quality run", () => {
   // Monday, Tuesday and Thursday-Saturday free, long run Saturday: after today's
   // long run, Tuesday (offset 1) is out, so Thursday (offset 3) takes the quality run.

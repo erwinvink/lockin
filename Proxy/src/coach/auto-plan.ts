@@ -8,7 +8,7 @@ import { logChangeReason } from "./planner/current-plan";
 import { feltWorseThanUsual } from "./planner/run-feel";
 import type { SeasonOutline } from "./planner/season-outline";
 import type { SketchDay } from "./planner/season-sketch";
-import type { CoachRequest, RunningWeek, WeeklyPlan } from "./planner/types";
+import type { CoachRequest, PlannedSession, RunningWeek, WeeklyPlan } from "./planner/types";
 import { PlanOvertakenError } from "./plan-pipeline";
 import { SEASON_CALL_LIMITS, type SeasonState } from "./season-pipeline";
 
@@ -546,15 +546,19 @@ export function refreshRequestForNightly(
     ? futureOffsetsForWeekdays([request.running.longRunDay], now, normalizedZone)[0]
     : undefined;
 
+  // Nobody knows whether these were done, so they are no plan any more. What a day had counts for its week (season-week.ts).
+  const isUnreported = (session: PlannedSession) => session.status === "planned" && Date.parse(session.scheduledDate) < localStart.getTime();
+  const weekAgo = zonedDateTimeToUTC(parts.year, parts.month, parts.day - 7, 0, 0, normalizedZone).getTime();
+  const unreported = [...(request.unreportedSessions ?? []), ...request.plannedSessions.filter(isUnreported)]
+    .filter((session) => session.discipline === "running" && Date.parse(session.scheduledDate) >= weekAgo);
+
   return {
     ...request,
     weekStart: localStart.toISOString(),
     timeZone: validTimeZone(request.timeZone) ?? normalizedZone,
     trainingDayOffsets: strengthOffsets,
-    plannedSessions: request.plannedSessions.filter((session) => {
-      const scheduled = Date.parse(session.scheduledDate);
-      return session.status !== "planned" || !Number.isFinite(scheduled) || scheduled >= localStart.getTime();
-    }),
+    plannedSessions: request.plannedSessions.filter((session) => !isUnreported(session)),
+    unreportedSessions: unreported.length > 0 ? unreported : undefined,
     running: request.running
       ? {
           ...request.running,

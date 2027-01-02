@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { diaryRequest, localTime, seasonContext, seasonRequest, strengthSession } from "./season-outline.fixtures";
+import { writeSeason } from "./season-answer";
+import type { HardRun } from "./season-hard-runs";
+import { blockAnswer, diaryRequest, everyWeek, localTime, seasonAnswer, seasonContext, seasonRequest, STEADY, strengthSession, THREE_600 } from "./season-outline.fixtures";
 import { seasonSketch, type SketchDay } from "./season-sketch";
 import { addDays, weekdayOf, type DayKey } from "./training-weeks";
 import type { CoachRequest, PlannedSession, RunKind, RunningRequest, RunningWeek, WeeklyPlan } from "./types";
@@ -43,6 +45,47 @@ test("every week keeps the usual weekdays, with one faster run, the long run on 
 
 test("in the week of the timed 5K it takes the long run's place and there is no other fast run", () => {
   assert.equal(text(sketch(), "2027-01-11"), "Mo strength, Tu easy, We strength, Th easy, Fr strength, Sa timed_5k");
+});
+
+test("with an outline the sketch has its number of runs, and the hard runs on their days", () => {
+  const free = ["monday", "tuesday", "thursday", "friday", "saturday"];
+  const request = diaryRequest(TODAY, weeks, { trainingDays: ["monday", "wednesday"] }, { runningDays: free });
+  const context = seasonContext(request);
+  const second: HardRun = { effort: "fast", repeats: 6, meters: 100, seconds: 0 };
+  const blocks = STEADY.map((top, index) => {
+    const answer = blockAnswer(index + 1, top);
+    return { ...answer, running: { ...answer.running, runsPerWeek: index === 0 ? 4 : 5, hardRuns: everyWeek(THREE_600, second) } };
+  });
+  const { outline } = writeSeason({ request, context, previous: null, reasons: [], answer: { ...seasonAnswer(), blocks } });
+  const days = seasonSketch({ request, context, outline, ...usual });
+  assert.equal(text(days, "2027-01-18"), "Mo easy+strength, Tu quality, We strength, Th quality, Fr easy, Sa long", "five runs, two of them hard");
+  const hard = days.filter((day) => day.hardRun).map((day) => [day.date, day.hardRun!.effort, day.hardRun!.repeats]);
+  assert.deepEqual(hard.slice(0, 2), [["2027-01-19", "threshold", 3], ["2027-01-21", "fast", 6]]);
+  assert.ok(days.every((day) => (day.run === "quality") === (day.hardRun !== undefined)));
+  assert.equal(text(days, "2027-01-11").includes("quality"), false, "the week of the timed 5K has no other hard run");
+
+  const none = { ...outline, weeks: outline.weeks.map((week) => ({ ...week, hardRuns: [] })) };
+  assert.equal(text(seasonSketch({ request, context, outline: none, ...usual }), "2027-01-18"), "Mo easy+strength, Tu easy, We strength, Th easy, Fr easy, Sa long");
+  const older = { ...outline, weeks: outline.weeks.map(({ runs: _, hardRuns: __, ...rest }) => rest) };
+  assert.deepEqual(seasonSketch({ request, context, outline: older, ...usual }), seasonSketch({ request, context, ...usual }), "an outline of before says nothing about them");
+});
+
+test("the hard runs of the outline keep their distance from the long run, and give way with the rest day", () => {
+  const second: HardRun = { effort: "fast", repeats: 6, meters: 100, seconds: 0 };
+  const days = (runningDays: string[], trainingDays: string[], runsPerWeek: number, plan: typeof usual) => {
+    const request = diaryRequest(TODAY, weeks, { trainingDays }, { runningDays });
+    const context = seasonContext(request);
+    const blocks = STEADY.map((top, index) => {
+      const answer = blockAnswer(index + 1, top);
+      return { ...answer, running: { ...answer.running, runsPerWeek: Math.min(runsPerWeek, index + 4), hardRuns: everyWeek(THREE_600, second) } };
+    });
+    const { outline } = writeSeason({ request, context, previous: null, reasons: [], answer: { ...seasonAnswer(), blocks } });
+    return text(seasonSketch({ request, context, outline, ...plan }), "2027-01-18");
+  };
+  const full = ["monday", "tuesday", "thursday", "saturday", "sunday"];
+  assert.equal(days(full, ["wednesday", "friday"], 5, usual), "Mo easy, Tu quality, We strength, Th easy, Fr strength, Sa long", "a free day leaves four runs, so one of them is hard");
+  assert.equal(days(["tuesday", "friday", "saturday"], ["monday", "wednesday"], 3, week([[2, "intervals"], [3, "long"], [6, "easy"]], [5])), "Mo strength, Tu quality, We strength, Fr easy, Sa long", "not on the day before the long run");
+  assert.equal(days(["tuesday", "saturday"], ["monday", "wednesday"], 2, week([[3, "long"], [6, "easy"]], [5])), "Mo strength, Tu quality, We strength, Sa long", "two runs a week have room for it as well");
 });
 
 test("one unusual week does not change the sketch, a day that is used more does", () => {

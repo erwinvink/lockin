@@ -15,6 +15,8 @@ struct SketchDay: Codable, Equatable {
     var date: String
     /// easy, quality, long, timed_5k or race.
     var run: String?
+    /// What a quality day will probably be.
+    var hardRun: SeasonOutline.HardRun?
     var strength: Bool?
 
     static let timedFiveK = "timed_5k"
@@ -43,6 +45,53 @@ struct SeasonOutline: Codable, Equatable {
         var isOfStrength: Bool { kind == Self.strengthTest }
     }
 
+    /// The repetitions of a hard run, without the easy running around them.
+    struct HardRun: Codable, Equatable {
+        /// fast, hills, five_k, threshold or steady; of a run in the plan also intervals.
+        var effort: String
+        var repeats: Int
+        /// How long each one is; the other of the two is 0.
+        var meters: Int
+        var seconds: Int
+
+        /// "4 × 1 km", "8 × 30 sec", "25 min": written as in the workout itself (runWorkoutLines).
+        var amount: String {
+            (repeats > 1 ? "\(repeats) × " : "") + (meters > 0 ? runStepLength(meters: meters) : runStepLength(seconds: seconds))
+        }
+
+        /// Empty for a word of a later version of the coach.
+        var kind: String {
+            ["fast": "fast", "hills": "uphill", "five_k": "at 5K effort", "intervals": "intervals", "threshold": "tempo", "steady": "steady"][effort] ?? ""
+        }
+
+        /// "4 × 1 km tempo"
+        var text: String { kind.isEmpty ? amount : "\(amount) \(kind)" }
+
+        /// How it grew: "3 to 4 × 1 km tempo", "3 × 5 min to 3 × 7 min tempo".
+        func text(from first: Self) -> String {
+            if (first.repeats, first.meters, first.seconds) == (repeats, meters, seconds) { return text }
+            return (first.meters, first.seconds) == (meters, seconds) && repeats > 1 ? "\(first.repeats) to \(text)" : "\(first.amount) to \(text)"
+        }
+
+        /// The hard parts of a run in the plan. One without steps is hard from its first to its last kilometre.
+        static func all(of session: WorkoutSession) -> [Self] {
+            let steps = session.runSteps
+            let effort = switch session.runKind {
+            case .intervals?: "intervals"
+            case .hills?: "hills"
+            case .tempo?: "threshold"
+            default: "steady"
+            }
+            guard steps.count > 1 else {
+                return session.runKind?.isQuality == true ? [.init(effort: effort, repeats: 1, meters: Int(session.plannedDistanceKm * 1_000), seconds: 0)] : []
+            }
+            return runWorkoutLines(for: session).filter(\.isHard).map { line in
+                let step = steps[line.steps.lowerBound]
+                return .init(effort: step.kind == "stride" ? "fast" : effort, repeats: (line.steps.count + 1) / 2, meters: step.seconds == nil ? step.meters : 0, seconds: step.seconds ?? 0)
+            }
+        }
+    }
+
     struct Week: Codable, Equatable {
         var monday: String
         /// loading, easier, taper, race or after_race.
@@ -52,6 +101,12 @@ struct SeasonOutline: Codable, Equatable {
         var km: Amount?
         /// Nil when a timed 5K or the race takes its place.
         var longestRunKm: Double?
+        var runs: Int?
+        /// Beside the long run. Nil around a race, in a half year of before the coach planned them,
+        /// and in this week when only a run outside the plan was hard.
+        var hardRuns: [HardRun]?
+        /// Their repetitions together, as the coach counts them.
+        var hardKm: Double?
         /// Strict reps in all sets together, and seconds for the plank.
         var pullUps: Amount?
         var pushUps: Amount?
@@ -59,6 +114,15 @@ struct SeasonOutline: Codable, Equatable {
 
         /// The events that get a flag: the ones this version of the app knows.
         var tests: [Event] { events.filter { [SketchDay.timedFiveK, SketchDay.race, Event.strengthTest].contains($0.kind) } }
+        func tests(ofStrength: Bool) -> [Event] { tests.filter { $0.isOfStrength == ofStrength } }
+
+        /// A timed 5K is the hard run of its week.
+        var isTimed: Bool { events.contains { $0.kind == SketchDay.timedFiveK } }
+
+        var hasStrength: Bool { pullUps != nil || pushUps != nil || plankSeconds != nil || !tests(ofStrength: true).isEmpty }
+
+        /// The hard runs in words, one for each. A timed 5K comes first.
+        var hardRunTexts: [String] { (isTimed ? ["Timed 5K"] : []) + (hardRuns ?? []).map(\.text) }
     }
 
     /// What the coach decided about a block; nil for the weeks around a race,
@@ -100,6 +164,24 @@ struct SeasonOutline: Codable, Equatable {
         var plankSeconds: Expectation
     }
 
+    /// Something the coach found about the goals, in the coach's words, and the pages it comes from.
+    struct Evidence: Codable, Equatable {
+        struct Source: Codable, Equatable {
+            var title: String
+            var url: String
+
+            var page: URL? { URL(string: url).flatMap { ["https", "http"].contains($0.scheme) ? $0 : nil } }
+            /// "halhigdon.com"
+            var site: String {
+                let host = page?.host() ?? ""
+                return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+            }
+        }
+
+        var text: String
+        var sources: [Source]
+    }
+
     /// What it was written for.
     struct Basis: Codable, Equatable {
         struct Race: Codable, Equatable {
@@ -118,6 +200,11 @@ struct SeasonOutline: Codable, Equatable {
     var later: String
     var assumptions: [String]
     var expectations: Expectations
+    /// What runners with this goal usually run in a week.
+    var usualWeekKm: Amount?
+    /// What in the athlete's body keeps the distance low for now.
+    var heldBackBy: String?
+    var evidence: [Evidence]?
     /// A few weeks that are over, as they were planned, and the weeks ahead.
     var weeks: [Week]
     var blocks: [Block]
@@ -147,8 +234,10 @@ extension UserProfile {
         return season
     }
 
-    /// Keeps the half year that came with a plan. A plan without one clears it.
+    /// Keeps the half year that came with a plan. A plan without one clears it; one this version
+    /// of the app cannot read leaves the last one it could.
     func keepSeason(of plan: AutoPlanGeneratedPlan) {
+        guard !plan.$seasonOutline.isUnreadable else { return }
         let season = plan.seasonOutline.map { SeasonPlan(outline: $0, sketch: plan.sketch ?? []) }
         if self.season != season { self.season = season }
     }
@@ -189,6 +278,9 @@ extension Calendar {
 @propertyWrapper
 struct IfReadable<Value: Codable & Equatable>: Codable, Equatable {
     var wrappedValue: Value?
+    /// There was something, in a form this version of the app does not know.
+    private(set) var isUnreadable = false
+    var projectedValue: Self { self }
 
     init(wrappedValue: Value?) {
         self.wrappedValue = wrappedValue
@@ -196,6 +288,7 @@ struct IfReadable<Value: Codable & Equatable>: Codable, Equatable {
 
     init(from decoder: Decoder) {
         wrappedValue = try? Value(from: decoder)
+        isUnreadable = wrappedValue == nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -247,10 +340,11 @@ struct SeasonPhase: Equatable {
     var weeks: Range<Int>
 }
 
-/// What the half year counts per week: kilometres, strict reps in all sets
-/// together, and seconds of plank.
+/// What the half year counts per week: kilometres, and those of the hard runs
+/// among them, strict reps in all sets together, and seconds of plank.
 enum SeasonTrack: CaseIterable {
     case running
+    case hardRuns
     case pushUps
     case pullUps
     case plank
@@ -264,9 +358,20 @@ enum SeasonTrack: CaseIterable {
         }
     }
 
+    /// As a test names it.
+    init?(metric: String) {
+        switch metric {
+        case "pushUps": self = .pushUps
+        case "pullUps": self = .pullUps
+        case "plankSeconds": self = .plank
+        default: return nil
+        }
+    }
+
     var title: String {
         switch self {
         case .running: "Running"
+        case .hardRuns: "Hard runs"
         case .pushUps: "Push-ups"
         case .pullUps: "Pull-ups"
         case .plank: "Plank"
@@ -276,19 +381,30 @@ enum SeasonTrack: CaseIterable {
     func amount(in week: SeasonOutline.Week) -> SeasonOutline.Amount? {
         switch self {
         case .running: week.km
+        case .hardRuns: hardKm(of: week)
         case .pushUps: week.pushUps
         case .pullUps: week.pullUps
         case .plank: week.plankSeconds
         }
     }
 
+    private func hardKm(of week: SeasonOutline.Week) -> SeasonOutline.Amount? {
+        let km = tested(in: week) + (week.hardKm ?? 0)
+        return km > 0 ? .init(low: km, high: km) : nil
+    }
+
+    /// How much of it is a test: the five kilometres of a timed 5K.
+    func tested(in week: SeasonOutline.Week) -> Double { self == .hardRuns && week.isTimed ? 5 : 0 }
+
+    var isStrength: Bool { self != .running && self != .hardRuns }
+
     /// "16–18 km", "145–175", "4:00–4:50"
     func text(_ amount: SeasonOutline.Amount) -> String {
-        rangeText(amount, number) + (self == .running ? " km" : "")
+        rangeText(amount, number) + (isStrength ? "" : " km")
     }
 
     func number(_ value: Double) -> String {
-        self == .plank ? format(seconds: Int(value)) : kmNumber(value)
+        self == .plank ? format(seconds: wholeNumber(value)) : kmNumber(value)
     }
 
     /// Two round numbers to read the bars by, the second one near the top.
@@ -320,7 +436,7 @@ enum SeasonTrack: CaseIterable {
     /// In a word or two; empty when there is none, or one this version does not
     /// know. The words are short: they stand over three or four narrow bars.
     func aim(of week: SeasonWeek) -> String {
-        guard self != .running else {
+        guard isStrength else {
             switch week.outline.focus {
             case "aerobic_base", "general_preparation", "base": return "Base"
             case "threshold": return "Tempo"
@@ -346,6 +462,11 @@ enum SeasonTrack: CaseIterable {
 }
 
 // MARK: - Words
+
+/// A number of the coach without what is behind the comma. `Int` itself stops the app on one that is too large for it.
+func wholeNumber(_ value: Double) -> Int {
+    Int(exactly: value.rounded(.towardZero)) ?? 0
+}
 
 /// "16–18", or one number when both ends are the same.
 func rangeText(_ amount: SeasonOutline.Amount, _ text: (Double) -> String = { kmNumber($0) }) -> String {

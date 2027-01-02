@@ -2,17 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { runningGuardrails } from "./running-guardrails";
 import { seasonBlocks, seasonFrame } from "./season-frame";
-import { blockAnswer, diaryRequest, localTime, seasonContext, seasonRequest, STEADY, type Tops } from "./season-outline.fixtures";
-import { drawSeason, outlineLimits, type SeasonOutlineWeek } from "./season-outline";
+import type { HardRun } from "./season-hard-runs";
+import { blockAnswer, diaryRequest, everyWeek, localTime, seasonContext, seasonRequest, STEADY, THREE_600, type Tops } from "./season-outline.fixtures";
+import { drawSeason, outlineLimits, type SeasonBlockAnswer, type SeasonDrawing, type SeasonOutline, type SeasonOutlineWeek } from "./season-outline";
 import { seasonHistory, seasonStart } from "./season-start";
 import { addDays, type DayKey } from "./training-weeks";
 import type { CoachRequest } from "./types";
 
-function draw(tops: Tops[], request: CoachRequest = seasonRequest()) {
+type Running = Partial<SeasonBlockAnswer["running"]>;
+/** `running`: what the coach chose beside the distances, for every block or by block. `stays`: the weeks of an older drawing whose running nothing touched. */
+function draw(tops: Tops[], request: CoachRequest = seasonRequest(), { running = () => ({}), leastKm, stays }: { running?: (block: number) => Running; leastKm?: Array<number | null>; stays?: SeasonDrawing } = {}) {
   const context = seasonContext(request);
   const history = seasonHistory(request, context);
   const start = seasonStart(request, context, history);
-  return drawSeason({ frame: seasonFrame(request, context)!, start, history, limits: outlineLimits(request, context), answers: tops.map((top, index) => blockAnswer(index + 1, top)) });
+  const answers = tops.map((top, index) => blockAnswer(index + 1, top)).map((answer) => ({ ...answer, running: { ...answer.running, ...running(answer.block) } }));
+  return drawSeason({ frame: seasonFrame(request, context)!, start, history, limits: outlineLimits(request, context), workPace: 345, answers, leastKm, ...(stays ? { kept: { outline: stays as unknown as SeasonOutline, topics: new Set(["running" as const]) } } : {}) });
 }
 
 const AMBITIOUS: Tops[] = [[60, 30, 90, 900, 2000], [80, 40, 90, 900, 2000], [90, 45, 90, 900, 2000], [99, 50, 90, 900, 2000], [99, 50, 90, 900, 2000], [99, 50, 90, 900, 2000], [99, 50, 90, 900, 2000]];
@@ -151,6 +155,104 @@ for (const [name, tops] of [["steady", STEADY], ["ambitious", AMBITIOUS]] as con
     });
   }
 }
+
+const FREE = seasonRequest({}, { runningDays: ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday"] });
+const run = (effort: HardRun["effort"], repeats: number, meters: number, seconds = 0): HardRun => ({ effort, repeats, meters, seconds });
+
+test("a block may have one run a week more than the block before, up to the free days", () => {
+  const { weeks, notes } = draw(STEADY, FREE, { running: (block) => ({ runsPerWeek: block === 1 ? 3 : 6 }) });
+  const runsOf = (block: number) => [...new Set(weeks.slice(...[[0, 3], [3, 7], [7, 11], [11, 15]][block - 1]).filter((week) => week.kind === "loading").map((week) => week.runs))];
+  assert.deepEqual([1, 2, 3, 4].map(runsOf), [[3], [4], [5], [5]], "five runs is the most a week holds");
+  assert.ok(notes.includes("Block 2: 6 runs a week became 4."), notes.join("\n"));
+  const three = draw(STEADY, seasonRequest(), { running: () => ({ runsPerWeek: 5 }) });
+  assert.ok(three.weeks.every((week) => week.runs === 3), "three free days");
+});
+
+test("an easier week has no more runs than its distance holds, and the next block goes on from the building weeks", () => {
+  const five = { running: () => ({ runsPerWeek: 5 }) };
+  const first = draw(STEADY, FREE, five);
+  const runs = ({ weeks }: SeasonDrawing) => weeks.map((week) => week.runs);
+  // The week of 8 February: 11 to 14 km, with a longest run of 5.5 km and a hard run of 3.5 km.
+  assert.deepEqual([km(first.weeks[6]), first.weeks[6].longestRunKm, first.weeks[6].hardRuns], [[11, 14], 5.5, [{ ...THREE_600, repeats: 2, meters: 650 }]]);
+  assert.deepEqual(runs(first).slice(3, 11), [5, 5, 5, 3, 5, 5, 5, 4]);
+  // The weeks up to that one stay, and the blocks after it are drawn again.
+  assert.deepEqual(runs(draw(STEADY, FREE, { ...five, stays: { ...first, weeks: first.weeks.slice(0, 7) } })), runs(first));
+});
+
+test("a week holds no more than the runs the coach chose", () => {
+  const wide = STEADY.map(([, , ...strength]): Tops => [40, 9, ...strength]);
+  const biggest = (runsPerWeek: number) => draw(wide, FREE, { running: () => ({ runsPerWeek }) }).blocks.at(-1)!.amounts!.weekKm;
+  assert.deepEqual([biggest(2), biggest(3)], [15, 22], "9 km and one or two runs of three quarters of it");
+  assert.ok(biggest(4) > biggest(3));
+});
+
+test("every normal week has the hard runs the coach chose, an easier week half of the last ones, and the week of a timed 5K none", () => {
+  const grows = (block: number): Running => ({ hardRuns: everyWeek(run("threshold", block + 1, 500), run("fast", 4, 100)).map((entry, index) => ({ ...entry, runs: [{ ...entry.runs[0], repeats: block + 1 + (index % 2) }, entry.runs[1]] })) });
+  const { weeks } = draw(STEADY, seasonRequest(), { running: grows });
+  const repeats = (week: SeasonOutlineWeek) => week.hardRuns!.map((entry) => `${entry.repeats}x${entry.meters}`).join("+");
+  assert.deepEqual(weeks.slice(0, 7).map((week) => [week.kind, repeats(week)]), [
+    ["loading", "3x500"], ["loading", "2x500"], ["easier", ""], ["loading", "3x500"], ["loading", "4x500"], ["loading", "3x500"], ["easier", "2x500"]
+  ], "three runs a week have room for one hard run");
+  assert.ok(weeks.filter((week) => week.events.some((event) => event.kind === "timed_5k")).every((week) => week.hardRuns!.length === 0));
+});
+
+test("hard running that a week cannot carry is cut, and the log says so", () => {
+  const { weeks, notes } = draw(STEADY, seasonRequest(), { running: () => ({ hardRuns: everyWeek(run("threshold", 8, 1000)) }) });
+  const share = (week: SeasonOutlineWeek) => week.hardRuns!.reduce((sum, entry) => sum + entry.repeats * entry.meters, 0) / 500 / (week.km!.low + week.km!.high);
+  assert.ok(weeks.every((week) => share(week) <= 0.2), weeks.map(share).join(", "));
+  assert.ok(notes.includes("Block 1: hard runs in the week of 2026-12-28: 8 x 1000 m at threshold effort became 3 x 1000 m at threshold effort."), notes.join("\n"));
+});
+
+test("a distance that stands still is lifted to the least line, with a longest run that carries it", () => {
+  const flat = STEADY.map(([, , ...strength]): Tops => [18, 7, ...strength]);
+  const leastKm = [18, 20, 22, 24, 26, 28, 31];
+  const { blocks, notes } = draw(flat, FREE, { running: () => ({ runsPerWeek: 4 }), leastKm });
+  assert.deepEqual(blocks.map((block) => block.amounts!.weekKm), leastKm);
+  assert.deepEqual(blocks.map((block) => block.amounts!.longestRunKm), [7, 7, 7, 7.5, 8, 9, 10], "4 runs: the longest one and three of three quarters of it");
+  assert.ok(notes.includes("Block 7: biggest week 18 km became 31 km."), notes.join("\n"));
+  // The steps of a block come first: from 17 km the second block holds 23 km at most.
+  assert.deepEqual(draw(flat, FREE, { running: () => ({ runsPerWeek: 5 }), leastKm: [30, 30, 30, 30, 30, 30, 30] }).blocks.map((block) => block.amounts!.weekKm), [19, 23, 27, 30, 30, 30, 30]);
+  assert.deepEqual(draw(flat, FREE, { running: () => ({ runsPerWeek: 4 }), leastKm: [null, null, null, null, null, null, null] }).blocks.map((block) => block.amounts!.weekKm), [18, 18, 18, 18, 18, 18, 18]);
+});
+
+test("too few runs for the least distance become as many as it takes", () => {
+  const leastKm = [18, 20, 22, 24, 26, 28, 31];
+  const { blocks, weeks, notes } = draw(STEADY, FREE, { running: () => ({ runsPerWeek: 1 }), leastKm });
+  assert.ok(blocks.every((block, index) => block.amounts!.weekKm >= leastKm[index]), blocks.map((block) => block.amounts!.weekKm).join(", "));
+  assert.ok(weeks.every((week) => week.runs === 3), "three runs hold it, so the fourth stays the coach's choice");
+  assert.ok(weeks.filter((week) => week.kind === "loading").every((week) => week.hardRuns!.length === 1), "and with them the hard runs are back");
+  assert.ok(notes.includes("Block 1: 1 runs a week became 3."), notes.join("\n"));
+  const runs = (request: CoachRequest) => {
+    const { weeks } = draw(STEADY, request, { running: () => ({ runsPerWeek: 1 }) });
+    return [weeks[0].runs, weeks.at(-1)!.runs];
+  };
+  assert.deepEqual(runs(FREE), [1, 2], "without a least distance one run is enough to begin with, and later two: a hard run needs an easy one beside it");
+  assert.deepEqual(runs(seasonRequest({}, { runningDays: ["saturday"] })), [1, 1], "who has one day runs once");
+});
+
+test("an easier week after a week without a hard run has none either", () => {
+  const only = (...mondays: DayKey[]): Running => ({ hardRuns: everyWeek(THREE_600).map((entry) => (mondays.includes(entry.week) ? entry : { ...entry, runs: [] })) });
+  const easier = (running: Running) => draw(STEADY, seasonRequest(), { running: () => running }).weeks[6];
+  assert.deepEqual(easier(only("2027-01-18")).hardRuns, []);
+  assert.deepEqual(easier(only("2027-02-01")).hardRuns, [{ ...THREE_600, repeats: 2 }]);
+});
+
+test("a week names the km of its hard runs, timed ones at the athlete's pace", () => {
+  const { weeks } = draw(STEADY, seasonRequest(), { running: () => ({ hardRuns: everyWeek(run("hills", 10, 0, 30)) }) });
+  assert.equal(weeks[0].hardKm, 0.9, "300 seconds at 5:45 per km");
+  assert.equal(weeks[2].hardKm, 0, "the week of a timed 5K");
+});
+
+test("around a race no runs are counted: the race rules decide", () => {
+  const request = seasonRequest({}, { raceGoal: { ...seasonRequest().running!.raceGoal, raceDate: localTime("2027-05-01"), distanceKm: 10 } });
+  const training = seasonBlocks(seasonFrame(request, seasonContext(request))!).filter((weeks) => weeks.some((week) => week.kind === "loading")).length;
+  const { weeks } = draw(Array.from({ length: training }, (): Tops => [18, 8, 27, 162, 270]), request);
+  for (const week of weeks) {
+    const counted = week.kind === "loading" || week.kind === "easier";
+    assert.deepEqual([week.runs !== undefined, week.hardRuns !== undefined], [counted, counted], `${week.monday} ${week.kind}`);
+  }
+  assert.deepEqual(weeks[0].hardRuns, [THREE_600]);
+});
 
 test("after a race the running starts from the easy weeks, not from the long runs before it", () => {
   const raceGoal = { ...seasonRequest().running!.raceGoal, raceDate: localTime("2027-05-15"), distanceKm: 42, elevationGainM: 1400, goalSeconds: undefined, currentSeconds: undefined };

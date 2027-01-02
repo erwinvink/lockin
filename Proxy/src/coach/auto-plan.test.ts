@@ -15,7 +15,7 @@ import {
   type AutoPlanTrigger
 } from "./auto-plan";
 import { PlanOvertakenError } from "./plan-pipeline";
-import type { CoachRequest } from "./planner/types";
+import type { CoachRequest, PlannedSession } from "./planner/types";
 
 test("manual trigger always forces generation", async (t) => {
   const { store, cleanup } = await testStore();
@@ -204,6 +204,22 @@ test("nightly refresh reanchors stale dates and recomputes rolling offsets", () 
   assert.equal(refreshed.running?.longRunDayOffset, 5);
   assert.deepEqual(refreshed.plannedSessions.map((session) => session.id), ["history", "future"]);
   assert.equal(refreshRequestForNightly({ ...request, planBlockId: "block-7" }, new Date(), "Europe/Amsterdam").planBlockId, "block-7");
+});
+
+test("the runs that were planned for the last days stay known when the app says nothing", () => {
+  const session = (id: string, day: string, discipline: "running" | "strength" = "running"): PlannedSession =>
+    ({ id, scheduledDate: `${day}T22:00:00.000Z`, title: id, focus: "mixed", status: "planned", discipline, distanceKm: 5 });
+  const request = requestFixture({ plannedSessions: [session("monday", "2026-07-12"), session("push", "2026-07-12", "strength"), session("wednesday", "2026-07-14")] });
+  const night = (day: string, from: CoachRequest) => refreshRequestForNightly(from, new Date(`${day}T00:30:00Z`), "Europe/Amsterdam");
+  const known = (from: CoachRequest) => (from.unreportedSessions ?? []).map(({ id }) => id);
+
+  const tuesday = night("2026-07-14", request);
+  assert.deepEqual([tuesday.plannedSessions.map(({ id }) => id), known(tuesday)], [["wednesday"], ["monday"]]);
+  const thursday = night("2026-07-16", tuesday);
+  assert.deepEqual([thursday.plannedSessions, known(thursday)], [[], ["monday", "wednesday"]]);
+  assert.deepEqual(known(night("2026-07-21", thursday)), ["wednesday"], "a week is enough: no day is in this calendar week any more");
+  assert.deepEqual(known(night("2026-07-13", request)), [], "today's run is no run of the past");
+  assert.deepEqual(known(night("2026-07-16", night("2026-07-16", tuesday))), ["monday", "wednesday"], "a second try that night keeps them once");
 });
 
 test("nightly refresh keeps local midnight and weekday offsets correct across DST", () => {

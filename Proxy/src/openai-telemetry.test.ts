@@ -176,6 +176,16 @@ test("Astra charges the long-context rate on a single large request", () => {
   assert.deepEqual(estimateOpenAICostUSD("gpt-6.3-astra", usage), { usd: 22, model: "gpt-6.3-astra" });
 });
 
+test("a search costs its tokens and every call of the search tool", () => {
+  const usage = extractOpenAIUsage({
+    output: [{ type: "reasoning" }, { type: "web_search_call" }, { type: "web_search_call" }, { type: "message", content: [] }],
+    usage: { input_tokens: 100_000, input_tokens_details: { cached_tokens: 60_000 }, output_tokens: 10_000 }
+  });
+  assert.equal(usage.webSearchCalls, 2);
+  // 40,000 x $2, 60,000 x $0.10 and 10,000 x $10 per million, and two searches of a cent.
+  assert.deepEqual(estimateOpenAICostUSD("gpt-6.2-sol", usage), { usd: 0.206, model: "gpt-6.2-sol" });
+});
+
 test("Astra standard-rate costs add up across two synthetic usage exports", () => {
   // An aggregate can exceed the long-context threshold across many short requests.
   // Distribute each field across the row's request count to test standard rates.
