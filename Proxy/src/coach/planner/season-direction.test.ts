@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { writeSeason } from "./season-answer";
+import { runningGuardrails } from "./running-guardrails";
 import { seasonDirection } from "./season-direction";
-import { diaryRequest, seasonAnswer, seasonContext } from "./season-outline.fixtures";
+import { diaryRequest, seasonAnswer, seasonContext, withPastPlan } from "./season-outline.fixtures";
 import type { SeasonOutline } from "./season-outline";
+import { seasonWeekAsks } from "./season-week";
 import type { DayKey } from "./training-weeks";
 import type { CoachContext, CoachRequest } from "./types";
 
@@ -40,6 +42,21 @@ test("the running coach reads what each calendar week is for, about how much it 
     ],
     next: { from: "2027-01-18", leads: "running_distance", runningFocus: ["threshold"], purpose: "Running of block 2." }
   });
+});
+
+test("the running coach reads how long the runs on tonight's days are, so that they add up to the week", () => {
+  const lengths = (today: DayKey, weeksKm: Record<DayKey, number> = weeks) => {
+    const request = withPastPlan(diaryRequest(today, weeksKm));
+    const context = seasonContext(request);
+    const asks = seasonWeekAsks({ outline, request, context, guardrails: runningGuardrails(context) });
+    return seasonDirection(outline, request, context, "running", asks)!.weeks.map((week) => week.runsOnTheseDays);
+  };
+  // 5.4 km was planned for Tuesday: with these the week holds 16 to 18 km.
+  assert.deepEqual(lengths("2026-12-30"), [{ longRunKm: 7, otherRunsKm: "4 to 5.5" }, { otherRunsKm: "5 to 6" }]);
+  assert.deepEqual(lengths("2027-01-01"), [{ longRunKm: 7 }, { otherRunsKm: "5 to 6" }], "Friday: only the long run is left of this week");
+  // After two weeks without running the limits of tonight hold less than the half year: the runs are as long as fits.
+  assert.deepEqual(lengths("2027-01-06", { ...weeks, "2026-12-21": 0, "2026-12-28": 0, "2027-01-04": 0 })[0], { longRunKm: 5.5, otherRunsKm: "4" });
+  assert.ok(on("2026-12-30", "running")!.weeks.every((week) => week.runsOnTheseDays === undefined), "nothing to ask, nothing to say");
 });
 
 test("the strength coach reads the kind of work per exercise and the strict work of a whole week", () => {

@@ -320,6 +320,21 @@ test("the half year that is written tonight gives this week's running its direct
   assert.doesNotMatch(await facts({ ...planned, goals: { ...planned.goals, pullUps: 20 } }), /halfYear/);
 });
 
+test("the running coach reads how long the runs are that make this week the week of the half year", { timeout: 15000 }, async t => {
+  const { dir, request } = await startProxy(t, true, SEASON_ANSWER);
+  // Three runs a week behind them, the last one yesterday.
+  const week = syntheticWeek();
+  const recentRuns = Array.from({ length: 18 }, (_, index) => ({
+    completedAt: new Date(Date.parse(week.weekStart) - (Math.floor((index * 7) / 3) + 0.6) * 24 * 60 * 60 * 1000).toISOString(),
+    distanceKm: index % 3 === 0 ? 7 : 5, movingSeconds: 1800, elevationGainM: 0, kind: index % 3 === 0 ? "long" : "easy"
+  }));
+  await request("/plan/trigger", { source: "manual", force: true, request: { ...week, userId: "season-user", planBlockStartedAt: week.weekStart, running: { ...week.running, recentRuns } } }, 500);
+  const running = readFileSync(join(dir, "asked"), "utf8").trim().split("\n").map(line => JSON.parse(line)).at(-1);
+  assert.equal(running.text.format.name, "running_week_plan");
+  const { weeks } = JSON.parse(running.input[1].content).outputRules.seasonOutline;
+  assert.ok(weeks.some((entry: { runsOnTheseDays?: object }) => entry.runsOnTheseDays), JSON.stringify(weeks));
+});
+
 test("piping approval or mixing modes cannot start a paid run", () => {
   for (const args of [["--paid-test"], ["--offline", "--paid-test"]]) {
     const result = spawnSync(process.execPath, [...entry, ...args], {

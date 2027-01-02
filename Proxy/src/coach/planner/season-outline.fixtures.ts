@@ -4,7 +4,7 @@ import type { SeasonAnswer } from "./season-answer";
 import type { HardRun } from "./season-hard-runs";
 import type { SeasonBlockAnswer } from "./season-outline";
 import type { SeasonResearch } from "./season-research";
-import { addDays, type DayKey } from "./training-weeks";
+import { addDays, dayOfInstant, type DayKey } from "./training-weeks";
 import type { CoachContext, CoachRequest, EffortLabel, PlannedSession, RunningRequest, RunSummary } from "./types";
 
 /**
@@ -119,6 +119,15 @@ export function diaryRequest(
   );
 }
 
+/** The same athlete with the runs the plan had for the days that are over, the way the app sends them. */
+export function withPastPlan(request: CoachRequest): CoachRequest {
+  const planned = new Set(request.plannedSessions.map((session) => session.id));
+  const past = request.running!.recentRuns.map((run): PlannedSession => {
+    const day = dayOfInstant(run.completedAt, request.timeZone)!;
+    return { id: `run-${day}`, scheduledDate: localTime(day), title: "Run", focus: "mixed", status: "completed", exercises: [], discipline: "running", runKind: run.kind, distanceKm: run.distanceKm };
+  });
+  return { ...request, plannedSessions: [...past.filter((session) => !planned.has(session.id)), ...request.plannedSessions] };
+}
 export function seasonContext(request: CoachRequest, hour = 1.5): CoachContext {
   return buildCoachContext(request, new Date(Date.parse(request.weekStart) + hour * 60 * 60 * 1000));
 }

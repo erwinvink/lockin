@@ -25,6 +25,7 @@ import {
   type PipelineFailure,
   type RepairInput,
   type RunningPlannerGuidance,
+  type StrengthPipelineDeps,
   type StrengthPlannerGuidance
 } from "./coach/plan-pipeline";
 import { evaluateCoachRead } from "./coach/planner/evaluate-coach-read";
@@ -420,9 +421,9 @@ function combinedPipelineDeps(
   payload: CoachRequest,
   outline: SeasonOutline | null
 ): CombinedPipelineDeps {
-  const direction = outline && seasonDirection(outline, payload, context, "running");
   return {
     ...strengthPipelineDeps(access, model, skill, context, payload, outline),
+    season: outline && { outline, request: payload },
     generateRunning: (guidance, repair) => generateRunningWeek(
       access,
       model,
@@ -431,7 +432,7 @@ function combinedPipelineDeps(
       coachTelemetry(payload, model, "/plan/trigger", repair ? "running_repair" : "running_initial", context, Boolean(repair)),
       repair,
       guidance,
-      direction
+      outline && seasonDirection(outline, payload, context, "running", guidance.season)
     )
   };
 }
@@ -443,7 +444,7 @@ function strengthPipelineDeps(
   context: CoachContext,
   payload: CoachRequest,
   outline: SeasonOutline | null = null
-): Omit<CombinedPipelineDeps, "generateRunning"> {
+): StrengthPipelineDeps {
   const direction = outline && seasonDirection(outline, payload, context, "strength");
   return {
     context,

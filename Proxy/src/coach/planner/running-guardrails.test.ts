@@ -434,6 +434,31 @@ test("a safety flag does not lower the run-count floor, and neither does a welln
   assert.ok(validateRunningWeek(week, gated, gatedGuardrails).messages.some((m) => m.includes("too sparse") && m.includes("at least 4")));
 });
 
+// Four runs a week on fixed days are three in the six days after a run.
+test("the run count holds over the same seven days as the other limits, with today's run in it", () => {
+  const rested = contextWith({ recentRuns: steadyWeeks([45, 45, 45, 45]) });
+  const minRuns = (todayKm: number) => runningGuardrails({ ...rested, todayPlannedRuns: todayPlanned("easy", todayKm) }).frequency!;
+  assert.equal(runningGuardrails(rested).frequency!.minRuns, 4);
+  assert.equal(minRuns(8).minRuns, 3);
+  assert.match(minRuns(8).basis, /4 runs over the 7 days, today's run is one of them/);
+  assert.equal(minRuns(2).minRuns, 4, "a short jog is no run of the week");
+
+  const three = runningWeek([run("Easy aerobic run", 1, "easy", 8), run("Tempo blocks", 3, "tempo", 10), run("Long trail run", 5, "long", 20)]);
+  assert.deepEqual(validateRunningWeek(three, { ...rested, todayPlannedRuns: todayPlanned("easy", 8) }), { accepted: true, messages: [] });
+  const two = validateRunningWeek(runningWeek([three.sessions[1], three.sessions[2]]), { ...rested, todayPlannedRuns: todayPlanned("easy", 8) }).messages;
+  assert.ok(two.some((m) => m.includes("too sparse") && m.includes("2 runs planned, at least 3 required")), two.join("\n"));
+});
+
+test("the run count never asks for more runs than the half year has", () => {
+  const rested = contextWith({ recentRuns: steadyWeeks([45, 45, 45, 45]) });
+  const running: CoachContext = { ...rested, todayPlannedRuns: todayPlanned("easy", 8) };
+  const minRuns = (context: CoachContext, seasonRuns?: number) => runningGuardrails(context, { seasonRuns }).frequency!.minRuns;
+  assert.deepEqual([minRuns(rested), minRuns(rested, 3), minRuns(rested, 5)], [4, 3, 4]);
+  assert.deepEqual([minRuns(running), minRuns(running, 3)], [3, 2]);
+  assert.equal(minRuns(rested, 2), 3, "the week's other floors need three runs");
+  assert.match(runningGuardrails(rested, { seasonRuns: 3 }).frequency!.basis, /the half year has 3 runs a week/);
+});
+
 test("a stale wellness day does not trip the gate", () => {
   const context: CoachContext = {
     ...contextWith({ recentRuns: steadyWeeks([45, 45, 45, 45]) }),

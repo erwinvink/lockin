@@ -259,7 +259,7 @@ test("the least number of runs leaves the timed 5K its length", () => {
   assert.equal(minRuns(true, 4.5)?.minRuns, 2, "12.5 km left: the test and one easy run");
   assert.match(minRuns(true, 4.5)?.basis ?? "", /timed 5K/);
   assert.equal(minRuns(true, 9.5)?.minRuns, 1, "7.5 km left: only a shorter test fits");
-  assert.equal(minRuns(false, 4.5)?.minRuns, 4);
+  assert.equal(minRuns(false, 4.5)?.minRuns, 3, "no test: four runs, and today's is one of them");
 });
 
 test("with one hard run too many in a recovery week the timed 5K stays", () => {
